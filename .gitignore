@@ -1,0 +1,41 @@
+# 참고 소스: README.md만 추적하고 외부 저장소 내용은 추적하지 않는다
+/_reference/*
+!/_reference/README.md
+
+# 빌드 산출물 (기술 스택 확정 후 보완)
+/build/
+/build_*/
+/out/
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+
+# CMake 사용자 로컬 설정
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 로컬 비밀정보 (스트림 키, 토큰 등은 절대 커밋하지 않는다)
+.env
+.env.*
+*.local.json
+secrets/
+
+# 로그 및 녹화 테스트 산출물
+*.log
+*.mp4
+*.mkv
+*.flv
