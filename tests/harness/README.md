@@ -72,6 +72,19 @@ Phase 1 기대값(2026-12-05 재현 확인): full 녹화 h264 High 1920x1080 60f
 
 판정 기준: Host 로그의 `RESULT ok ... bnum_allocs=0` + 재수신 결과(`max_gap` ≈ 프레임 간격, `gaps>500ms=0`, `decode_errors=0`). 상태 로그만으로 "송출 유지"를 판단하지 않는다.
 
+## 데스크톱 앱 시나리오 (Phase 5.2)
+
+`apps/desktop/ui`에서 `npm run dev`(127.0.0.1:5173)를 띄우고 `scripts/stage-desktop.ps1`로 실행 폴더를 만든 뒤 실행한다. 시나리오는 UI 코드가 실제 호스트에 명령을 보내고 결과를 호스트 로그(`UI: SCENETEST ...`)에 남긴다.
+
+```powershell
+.\desktop\run-scene-test.ps1 -Preview <실행 폴더> -Mode 1 -Work <작업 폴더> -Fresh                 # 장면·소스 CRUD·속성·방송 중 편집·브라우저 반복
+.\desktop\run-scene-test.ps1 -Preview <실행 폴더> -Mode 2 -Work <작업 폴더> -CleanupCredentials  # 재실행 복원 (+ 가짜 키 삭제)
+.\desktop\run-scene-test.ps1 -Preview <실행 폴더> -Test configTest -Mode 1 -Work <작업 폴더> -Fresh -DialogFile <json> -CleanupCredentials  # Phase 5.1 회귀
+.\desktop\run-shot.ps1 -Preview <실행 폴더> -Shot props -Out <png> -Settings <설정 폴더>   # 우리 창만 PrintWindow 캡처 (fileDialog/export: 실제 파일 대화상자 표시 확인)
+```
+
+`run-shot.ps1`은 직접 실행한 프로세스의 PID와 창 클래스(`BroadcastStudioMainWindow`, 대화상자 `#32770`)를 확인한 창만 캡처·닫는다(CLAUDE.md §13). 화면 복사는 하지 않는다.
+
 ## 결과물 위치 (git 제외)
 
 녹화·로그·자산은 모두 `BS_TEST_ROOT` 아래에 생성된다. 저장소에는 넣지 않는다.

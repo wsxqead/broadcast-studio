@@ -1,0 +1,482 @@
+import { useMemo, useState, type ReactNode } from 'react';
+import { useApp } from '../app/context';
+import { describeError } from '../app/errors';
+import { useLang, useT, type MessageKey } from '../i18n';
+import {
+  CONFIG_KINDS,
+  type AudioPresetDoc,
+  type Command,
+  type ConfigDoc,
+  type ConfigKind,
+  type ProfileDoc,
+  type RecordingPresetDoc,
+  type SceneCollectionDoc,
+  type StreamPresetDoc,
+  type VideoEncoding,
+} from '../protocol/types';
+import { activeOutputCount } from '../state/store';
+import { Badge } from './ui/Badge';
+import { Button } from './ui/Button';
+import { Dialog } from './ui/Dialog';
+
+/**
+ * Profiles & presets manager (Phase 5.1, docs/26). Every change goes to the
+ * host as a command; the list re-renders from the host's config.changed
+ * snapshot (the UI never edits files). Refusals (e.g. on air) come back as
+ * translated reasons.
+ */
+const SIZES = [
+  [3840, 2160],
+  [2560, 1440],
+  [1920, 1080],
+  [1280, 720],
+  [854, 480],
+] as const;
+
+type Draft = Record<string, unknown>;
+const META_KEYS = new Set(['id', 'schema', 'version', 'createdAt', 'updatedAt', 'template']);
+type Msg = { level: 'info' | 'error'; text: string } | null;
+
+function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+  return (
+    <label className="cfg-field">
+      <span className="cfg-field__label small muted">{label}</span>
+      {children}
+      {hint && <span className="small muted">{hint}</span>}
+    </label>
+  );
+}
+
+function SizeSelect({ w, h, onChange }: { w: number; h: number; onChange: (w: number, h: number) => void }) {
+  const value = `${w}x${h}`;
+  const known = SIZES.some(([a, b]) => `${a}x${b}` === value);
+  return (
+    <select
+      value={value}
+      onChange={(e) => {
+        const [a, b] = e.target.value.split('x').map(Number);
+        onChange(a, b);
+      }}
+    >
+      {!known && <option value={value}>{value}</option>}
+      {SIZES.map(([a, b]) => (
+        <option key={`${a}x${b}`} value={`${a}x${b}`}>
+          {a}×{b}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function NumberInput({ value, onChange, min, max }: { value: number; onChange: (v: number) => void; min: number; max: number }) {
+  return <input type="number" value={value} min={min} max={max} onChange={(e) => onChange(Number(e.target.value))} />;
+}
+
+function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: { bitrateKbps: number } }; set: (d: Draft) => void }) {
+  const t = useT();
+  const v = draft.video;
+  const video = (patch: Partial<VideoEncoding>) => set({ ...draft, video: { ...v, ...patch } });
+  return (
+    <>
+      <Field label={t('cfg.encoder')}>
+        <select value={v.encoder} onChange={(e) => video({ encoder: e.target.value as VideoEncoding['encoder'] })}>
+          <option value="nvenc">NVIDIA NVENC H.264</option>
+          <option value="x264">x264 (CPU)</option>
+        </select>
+      </Field>
+      <Field label={t('cfg.outputSize')}>
+        <SizeSelect w={v.width} h={v.height} onChange={(width, height) => video({ width, height })} />
+      </Field>
+      <Field label={t('cfg.fpsDivisor')}>
+        <select value={v.fpsDivisor} onChange={(e) => video({ fpsDivisor: Number(e.target.value) })}>
+          <option value={1}>{t('cfg.fpsFull')}</option>
+          <option value={2}>{t('cfg.fpsHalf')}</option>
+        </select>
+      </Field>
+      <Field label={t('cfg.bitrate')}>
+        <NumberInput value={v.bitrateKbps} min={300} max={50000} onChange={(bitrateKbps) => video({ bitrateKbps })} />
+      </Field>
+      <Field label={t('cfg.keyint')}>
+        <NumberInput value={v.keyintSec} min={1} max={10} onChange={(keyintSec) => video({ keyintSec })} />
+      </Field>
+      <Field label={t('cfg.audioBitrate')}>
+        <select value={draft.audio.bitrateKbps} onChange={(e) => set({ ...draft, audio: { bitrateKbps: Number(e.target.value) } })}>
+          {[96, 128, 160, 192, 256, 320].map((b) => (
+            <option key={b} value={b}>
+              {b}
+            </option>
+          ))}
+        </select>
+      </Field>
+    </>
+  );
+}
+
+export function ConfigManager({ initial, onClose }: { initial?: { kind: ConfigKind; id?: string }; onClose: () => void }) {
+  const { bridge, state } = useApp();
+  const t = useT();
+  const lang = useLang();
+  const cfg = state.config;
+  const [kind, setKind] = useState<ConfigKind>(initial?.kind ?? 'profile');
+  const [selected, setSelected] = useState<string | undefined>(initial?.id);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [keyInput, setKeyInput] = useState('');
+  const [msg, setMsg] = useState<Msg>(null);
+  const [busy, setBusy] = useState(false);
+  const live = activeOutputCount(state) > 0 || (state.recording !== null && state.recording.state !== 'Idle' && state.recording.state !== 'Failed');
+
+  const items = useMemo(() => [...(cfg?.items[kind] ?? [])].sort((a, b) => a.name.localeCompare(b.name)), [cfg, kind]);
+  const current = items.find((i) => i.id === selected) ?? items[0];
+  const doc = draft ?? (current as unknown as Draft | undefined);
+  const readOnly = !!current && !!cfg?.readOnly.some((r) => r.kind === kind && r.id === current.id);
+  const hasKey = (id: string) => !!cfg?.secrets.some((s) => s.id === id);
+
+  const call = async <T,>(cmd: Command, params: Record<string, unknown>, ok?: MessageKey, timeoutMs = 15000) => {
+    setBusy(true);
+    try {
+      const r = await bridge.request<T>(cmd, params, timeoutMs);
+      if (ok) setMsg({ level: 'info', text: t(ok) });
+      return r;
+    } catch (e) {
+      setMsg({ level: 'error', text: describeError(lang, e) });
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const select = (id: string | undefined) => {
+    setSelected(id);
+    setDraft(null);
+    setRenaming(null);
+    setConfirmDelete(false);
+    setKeyInput('');
+  };
+  const set = (d: Draft) => setDraft(d);
+
+  const save = async () => {
+    if (!current || !draft) return;
+    // Only editable fields go to the host (it validates them again).
+    const data = Object.fromEntries(Object.entries(draft).filter(([k]) => !META_KEYS.has(k)));
+    if ((await call('config.update', { kind, id: current.id, data }, 'cfg.saved')) !== undefined) setDraft(null);
+  };
+
+  const form = (): ReactNode => {
+    if (!doc || !current) return <p className="muted">{t('cfg.empty')}</p>;
+    if (kind === 'profile') {
+      const p = doc as unknown as ProfileDoc;
+      const included = new Map(p.outputs.map((o) => [o.streamPresetId, o.enabled]));
+      const setOutputs = (outputs: ProfileDoc['outputs']) => set({ ...doc, outputs });
+      return (
+        <>
+          <h4>{t('cfg.video')}</h4>
+          <div className="cfg-row">
+            <Field label={t('cfg.resolution')}>
+              <SizeSelect w={p.video.baseWidth} h={p.video.baseHeight} onChange={(baseWidth, baseHeight) => set({ ...doc, video: { ...p.video, baseWidth, baseHeight } })} />
+            </Field>
+            <Field label={t('cfg.fps')}>
+              <select value={p.video.fps} onChange={(e) => set({ ...doc, video: { ...p.video, fps: Number(e.target.value) } })}>
+                {[24, 25, 30, 50, 60].map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          {(
+            [
+              ['sceneCollectionId', 'sceneCollection', 'cfg.sceneCollection'],
+              ['recordingPresetId', 'recordingPreset', 'cfg.recordingPreset'],
+              ['audioPresetId', 'audioPreset', 'cfg.audioPreset'],
+            ] as const
+          ).map(([key, k, label]) => (
+            <Field key={key} label={t(label)}>
+              <select value={p[key]} onChange={(e) => set({ ...doc, [key]: e.target.value })}>
+                {(cfg?.items[k] ?? []).map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ))}
+          <h4>{t('cfg.outputs')}</h4>
+          <table className="cfg-table small">
+            <tbody>
+              {(cfg?.items.streamPreset ?? []).map((sp) => (
+                <tr key={sp.id}>
+                  <td>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={included.has(sp.id)}
+                        onChange={(e) =>
+                          setOutputs(e.target.checked ? [...p.outputs, { streamPresetId: sp.id, enabled: true }] : p.outputs.filter((o) => o.streamPresetId !== sp.id))
+                        }
+                      />{' '}
+                      {sp.name}
+                    </label>
+                  </td>
+                  <td>
+                    {included.has(sp.id) && (
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={included.get(sp.id)}
+                          onChange={(e) => setOutputs(p.outputs.map((o) => (o.streamPresetId === sp.id ? { ...o, enabled: e.target.checked } : o)))}
+                        />{' '}
+                        {t('cfg.startAll')}
+                      </label>
+                    )}
+                  </td>
+                  <td>{!hasKey(sp.id) && <Badge tone="warn">{t('outputs.noKey')}</Badge>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      );
+    }
+    if (kind === 'streamPreset') {
+      const s = doc as unknown as StreamPresetDoc;
+      return (
+        <>
+          <Field label={t('cfg.server')}>
+            <input
+              type="text"
+              value={s.service.settings.server}
+              spellCheck={false}
+              onChange={(e) => set({ ...doc, service: { ...s.service, settings: { server: e.target.value } } })}
+            />
+          </Field>
+          <Field label={t('cfg.key')} hint={hasKey(current.id) ? t('cfg.keyStored') : t('cfg.keyMissing')}>
+            <div className="cfg-row">
+              <input
+                type="password"
+                autoComplete="off"
+                value={keyInput}
+                placeholder={t('cfg.keyPlaceholder')}
+                onChange={(e) => setKeyInput(e.target.value)}
+              />
+              <Button
+                small
+                disabled={busy || !keyInput}
+                onClick={() => {
+                  const value = keyInput;
+                  setKeyInput(''); // the key does not stay in the UI
+                  void call('secret.set', { presetId: current.id, value }, 'cfg.keySaved');
+                }}
+              >
+                {t('cfg.keySave')}
+              </Button>
+              <Button small disabled={busy || !hasKey(current.id)} onClick={() => void call('secret.clear', { presetId: current.id })}>
+                {t('cfg.keyClear')}
+              </Button>
+            </div>
+          </Field>
+          <EncodingFields draft={s} set={set} />
+          <Field label={t('cfg.reconnect')}>
+            <input type="checkbox" checked={s.reconnect.enabled} onChange={(e) => set({ ...doc, reconnect: { ...s.reconnect, enabled: e.target.checked } })} />
+          </Field>
+          <div className="cfg-row">
+            <Field label={t('cfg.retryDelay')}>
+              <NumberInput value={s.reconnect.retryDelaySec} min={1} max={30} onChange={(retryDelaySec) => set({ ...doc, reconnect: { ...s.reconnect, retryDelaySec } })} />
+            </Field>
+            <Field label={t('cfg.maxRetries')}>
+              <NumberInput value={s.reconnect.maxRetries} min={0} max={100} onChange={(maxRetries) => set({ ...doc, reconnect: { ...s.reconnect, maxRetries } })} />
+            </Field>
+          </div>
+        </>
+      );
+    }
+    if (kind === 'recordingPreset') {
+      const r = doc as unknown as RecordingPresetDoc;
+      return (
+        <>
+          <Field label={t('cfg.pattern')} hint={t('cfg.patternHint')}>
+            <input type="text" value={r.fileNamePattern} spellCheck={false} onChange={(e) => set({ ...doc, fileNamePattern: e.target.value })} />
+          </Field>
+          <Field label={t('cfg.container')}>
+            <span className="mono">MP4</span>
+          </Field>
+          <EncodingFields draft={r} set={set} />
+        </>
+      );
+    }
+    if (kind === 'audioPreset') {
+      const a = doc as unknown as AudioPresetDoc;
+      return (
+        <>
+          <Field label={t('cfg.sampleRate')}>
+            <span className="mono">{a.sampleRate} Hz</span>
+          </Field>
+          <Field label={t('cfg.devices')}>
+            <span className="small muted">{t('cfg.devicesLater')}</span>
+          </Field>
+        </>
+      );
+    }
+    if (kind === 'sceneCollection') {
+      const sc = doc as unknown as SceneCollectionDoc;
+      return (
+        <>
+          <p className="small">{t('cfg.scenes', { n: sc.scenes?.length ?? 0, m: sc.sources?.length ?? 0 })}</p>
+          <ul className="small">
+            {(sc.scenes ?? []).map((s) => (
+              <li key={s.id}>{s.name}</li>
+            ))}
+          </ul>
+          <p className="small muted">{t('cfg.scenesLater')}</p>
+        </>
+      );
+    }
+    return <p className="small muted">{t('cfg.workspaceHint')}</p>;
+  };
+
+  const editable = kind === 'profile' || kind === 'streamPreset' || kind === 'recordingPreset';
+  const isActive = (i: ConfigDoc) => (kind === 'profile' && i.id === cfg?.activeProfileId) || (kind === 'workspace' && i.id === cfg?.activeWorkspaceId);
+
+  return (
+    <Dialog
+      className="ui-dialog--wide"
+      title={t('cfg.title')}
+      actions={
+        <>
+          <span className="grow small muted cfg-msg" data-level={msg?.level}>
+            {msg?.text ?? (live ? t('cfg.liveHint') : '')}
+          </span>
+          <Button onClick={onClose}>{t('common.close')}</Button>
+        </>
+      }
+    >
+      <div className="cfg" data-testid="config-manager">
+        <nav className="cfg-tabs">
+          {CONFIG_KINDS.map((k) => (
+            <button
+              key={k}
+              type="button"
+              className={`cfg-tab${k === kind ? ' cfg-tab--active' : ''}`}
+              onClick={() => {
+                setKind(k);
+                select(undefined);
+                setMsg(null);
+              }}
+            >
+              {t(`cfg.kind.${k}` as MessageKey)}
+            </button>
+          ))}
+        </nav>
+        <div className="cfg-body">
+          <div className="cfg-list">
+            <ul className="list">
+              {items.map((i) => (
+                <li key={i.id}>
+                  <button type="button" className={`list__item${i.id === current?.id ? ' list__item--selected' : ''}`} onClick={() => select(i.id)}>
+                    {i.name}{' '}
+                    {isActive(i) && <Badge tone="ok">{t('cfg.active')}</Badge>}{' '}
+                    {kind === 'streamPreset' && !hasKey(i.id) && <Badge tone="warn">{t('outputs.noKey')}</Badge>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="cfg-actions">
+              {kind !== 'workspace' && (
+                <Button small disabled={busy} onClick={() => void call<{ id: string }>('config.create', { kind }).then((r) => r && select(r.id))}>
+                  {t('cfg.new')}
+                </Button>
+              )}
+              <Button small disabled={busy || !current} onClick={() => current && void call<{ id: string }>('config.duplicate', { kind, id: current.id }).then((r) => r && select(r.id))}>
+                {t('cfg.duplicate')}
+              </Button>
+              <Button small disabled={busy || !current || readOnly} onClick={() => setRenaming(current?.name ?? '')}>
+                {t('cfg.rename')}
+              </Button>
+              <Button small variant="danger" disabled={busy || !current} onClick={() => setConfirmDelete(true)}>
+                {t('cfg.delete')}
+              </Button>
+            </div>
+            {kind === 'profile' && (
+              <div className="cfg-actions">
+                <Button small disabled={busy || !current} onClick={() => current && void call<{ file: string }>('config.export', { profileId: current.id }, undefined, 600000).then((r) => r && setMsg({ level: 'info', text: t('cfg.exported', { file: r.file }) }))}>
+                  {t('cfg.export')}
+                </Button>
+                <Button small disabled={busy} onClick={() => void call<{ file: string; profileId: string }>('config.import', {}, undefined, 600000).then((r) => { if (r) { select(r.profileId); setMsg({ level: 'info', text: t('cfg.imported', { file: r.file }) }); } })}>
+                  {t('cfg.import')}
+                </Button>
+              </div>
+            )}
+            {cfg?.settingsDir && (
+              <p className="small muted cfg-dir" title={cfg.settingsDir}>
+                {t('cfg.settingsDir')}: {cfg.settingsDir}
+              </p>
+            )}
+          </div>
+          <div className="cfg-form">
+            {current && (
+              <div className="cfg-head">
+                {renaming !== null ? (
+                  <div className="cfg-row">
+                    <input type="text" value={renaming} autoFocus onChange={(e) => setRenaming(e.target.value)} />
+                    <Button small variant="primary" disabled={busy} onClick={() => void call('config.rename', { kind, id: current.id, name: renaming }).then((r) => r !== undefined && setRenaming(null))}>
+                      {t('cfg.save')}
+                    </Button>
+                    <Button small onClick={() => setRenaming(null)}>
+                      {t('close.cancel')}
+                    </Button>
+                  </div>
+                ) : (
+                  <strong>{current.name}</strong>
+                )}
+                {current.template === 'dev-local' && <Badge tone="info">{t('cfg.template')}</Badge>}
+                {readOnly && <Badge tone="warn">{t('cfg.readOnly')}</Badge>}
+                {kind === 'profile' && current.id !== cfg?.activeProfileId && (
+                  <Button small variant="primary" disabled={busy || live} title={live ? t('reason.on_air') : undefined} onClick={() => void call('profile.apply', { id: current.id }, 'cfg.applied', 30000)}>
+                    {t('cfg.apply')}
+                  </Button>
+                )}
+              </div>
+            )}
+            {confirmDelete && current && (
+              <div className="cfg-confirm">
+                <span>{t('cfg.deleteConfirm', { name: current.name })}</span>
+                <Button small variant="danger" disabled={busy} onClick={() => void call('config.delete', { kind, id: current.id }).then((r) => { setConfirmDelete(false); if (r !== undefined) select(undefined); })}>
+                  {t('cfg.delete')}
+                </Button>
+                <Button small onClick={() => setConfirmDelete(false)}>
+                  {t('close.cancel')}
+                </Button>
+              </div>
+            )}
+            <fieldset className="cfg-fields" disabled={readOnly || busy}>
+              {form()}
+            </fieldset>
+            {editable && current && (
+              <div className="cfg-actions">
+                <Button variant="primary" disabled={!draft || busy || readOnly} onClick={() => void save()}>
+                  {t('cfg.save')}
+                </Button>
+                <Button disabled={!draft || busy} onClick={() => setDraft(null)}>
+                  {t('cfg.revert')}
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+        {(cfg?.recovered ?? []).length > 0 && (
+          <ul className="small cfg-recovered">
+            {cfg?.recovered.map((r) => (
+              <li key={r.file + r.action}>{t('cfg.recovered', { file: r.file, action: r.action })}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+/** Name of an item for display elsewhere (output cards, top bar). */
+export function configName(cfg: { items: Record<ConfigKind, ConfigDoc[]> } | null, kind: ConfigKind, id: string): string {
+  return cfg?.items[kind].find((i) => i.id === id)?.name ?? '';
+}

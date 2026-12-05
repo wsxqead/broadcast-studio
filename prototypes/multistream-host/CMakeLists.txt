@@ -3,10 +3,6 @@
 
 add_executable(multistream-host
   src/main.cpp
-  src/encoder_manager.cpp
-  src/output_session.cpp
-  src/multistream_controller.cpp
-  src/serial_worker.cpp
   src/diag_symbols.cpp
   src/diag_handles.cpp
   src/diag_allocs.cpp

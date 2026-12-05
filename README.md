@@ -7,17 +7,21 @@ OBS Studio, XSplit Broadcaster, PRISM Live Studio와 같은 **범용 방송 송�
 
 ## 현재 상태
 
-- Phase 0~3 완료, **Phase 3.1 (엔진 문제 조사 + 직접 실행 환경) 완료 보고 대기**. Phase 4(제품 UI 기술 검증)는 아직 시작하지 않았다.
-- 제품 코드는 아직 없다. `prototypes/`의 코드는 **기술 검증용 PoC**이며 제품 구조가 아니다. 제품 구조 검토안은 [docs/22](docs/22-product-structure-review.md)(Phase 4에서 확정).
-- 직접 실행: `scripts/stage-preview.ps1 -Dest <폴더>`로 만든 폴더에서 `Launch.cmd`(미리보기), `Launch-Multistream.cmd`(로컬 테스트 서버 3대 + 멀티 송출 제어 창). 사용법은 [scripts/preview/README.md](scripts/preview/README.md).
+- Phase 0~4.1 완료, **Phase 5.1 (프리셋·설정 관리) 완료 보고 대기**. "Broadcast Studio"는 임시 개발 이름이다(제품명은 Cycle 2).
+- 제품 코드: 엔진 `core/`(정적 라이브러리 `bs_core`) + 데스크톱 앱 `apps/desktop/`(Win32·WebView2 C++ 호스트 + React/TypeScript UI). 구조와 개발 방법은 [docs/24](docs/24-desktop-app-architecture.md). `prototypes/`는 기술 검증·회귀 시험용이며 같은 `bs_core`를 쓴다.
+- 직접 실행(데스크톱 앱): `scripts/stage-desktop.ps1 -Dest <폴더>`로 만든 폴더의 `Launch.cmd` 더블클릭. 사용법은 [scripts/desktop/README.md](scripts/desktop/README.md). Phase 3.1 콘솔 실행 환경(`scripts/stage-preview.ps1`)은 회귀용으로 유지.
 
 ## 저장소 구조
 
 ```text
-CMakeLists.txt, CMakePresets.json   PoC 빌드 (개인 경로는 CMakeUserPresets.json, git 제외)
+CMakeLists.txt, CMakePresets.json   전체 빌드 (개인 경로는 CMakeUserPresets.json, git 제외)
+core/                               엔진 계층 bs_core: events, media(libobs 수명), encoder, output, multistream, scene, audio
+apps/desktop/native/                데스크톱 앱 C++ 호스트 (Win32 + WebView2 + 네이티브 GPU 미리보기 + 명령 처리)
+apps/desktop/ui/                    데스크톱 앱 UI (React + TypeScript + Vite)
+apps/desktop/protocol/, product.json  UI↔호스트 메시지 계약, 제품명·버전 단일 정의
 prototypes/libobs-host/             Phase 2 PoC: OBS UI 없이 libobs를 직접 제어 (+ 공용 라이브러리 libobs-host-common)
 prototypes/multistream-host/        Phase 3 PoC: 여러 RTMP 대상 동시 송출, 인코더 공유, 대상별 독립 제어·장애 격리
-scripts/                            Host 빌드·런타임 배치 스크립트, 직접 실행 폴더 생성(stage-preview.ps1 + preview/ 템플릿)
+scripts/                            빌드·런타임 배치, 실행 폴더 생성(stage-desktop.ps1 + desktop/, stage-preview.ps1 + preview/)
 tests/harness/                      로컬 검증 도구 (obs-reference: Phase 1, libobs-host: Phase 2, multistream: Phase 3)
 docs/                               개발 문서 (아래 표)
 _reference/                         외부 참고 소스 정책 (소스 자체는 git 제외)
@@ -55,7 +59,11 @@ _reference/                         외부 참고 소스 정책 (소스 자체�
 | [docs/19-phase3-execution-log.md](docs/19-phase3-execution-log.md) | Phase 3 실행 기록 (멀티 송출 검증 결과·장애·장시간·자원) |
 | [docs/20-multistream-engine.md](docs/20-multistream-engine.md) | 멀티 송출 엔진 설계: 인코더 공유, 상태 전이, 스레드 모델, 정지·Watchdog 제약 |
 | [docs/21-phase3_1-execution-log.md](docs/21-phase3_1-execution-log.md) | Phase 3.1 실행 기록 (핸들 증가·할당 누수 원인, 직접 실행 환경, 스크린샷, 회귀, Git·SourceTree, 커밋 구성안) |
-| [docs/22-product-structure-review.md](docs/22-product-structure-review.md) | 제품 소스 구조 검토안 (재사용/실험 코드 분류) |
+| [docs/22-product-structure-review.md](docs/22-product-structure-review.md) | 제품 소스 구조 검토안 (재사용/실험 코드 분류) + Phase 4 적용 결과 |
+| [docs/23-phase4-execution-log.md](docs/23-phase4-execution-log.md) | Phase 4 실행 기록 (WebView2·Qt 비교, GUI 검증, Browser Source·Qt 공존, 회귀, 스크린샷) |
+| [docs/24-desktop-app-architecture.md](docs/24-desktop-app-architecture.md) | 데스크톱 앱 구조·프로토콜·미리보기 통합·보안 경계·개발 방법 |
+| [docs/25-phase4_1-execution-log.md](docs/25-phase4_1-execution-log.md) | Phase 4.1 실행 기록 (메뉴·미리보기 겹침 원인과 해결, 레이아웃, 경고 조사, 회귀, 스크린샷) |
+| [docs/26-preset-profile-design.md](docs/26-preset-profile-design.md) | 프리셋·프로필 데이터 구조 설계 (Phase 5.1 구현 대상) |
 | [_reference/README.md](_reference/README.md) | 참고 소스 확보 정책과 계획 |
 
 ## 라이선스

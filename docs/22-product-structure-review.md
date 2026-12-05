@@ -63,3 +63,17 @@ scripts/ tests/ docs/
 
 - 파일 이동·이름 변경 없음(프로토타입 경로 그대로)
 - CMake 구조 변경 없음
+
+## 6. Phase 4 적용 결과 (2026-12-05, D-40)
+
+| 검토안 | 실제 |
+|---|---|
+| `core/engine` (= `core/media` 후보) | `core/media`(obs_runtime, host_log) — 지시의 이름을 따름 |
+| `core/events`, `core/encoder`, `core/output`, `core/multistream` | 그대로 이동(파일 이동, 동작 변경은 EventQueue 창 깨우기·OutputSession 녹화 kind·`Stats` 이름/종류 추가뿐) |
+| `core/scene`, `core/audio` | 새로 작성(`SceneCatalog`, `AudioMixer`) |
+| `core/recording` | 만들지 않음: 녹화는 `OutputSession` kind=record로 같은 상태 머신·작업 스레드·인코더 공유를 사용 |
+| `apps/desktop/native`, `apps/desktop/ui` | 작성. 추가로 `apps/desktop/protocol/protocol.json`(계약), `apps/desktop/product.json`(제품명·버전) |
+| `resources/` | 만들지 않음(필요한 리소스 없음). 테스트 자산은 `tests/harness/assets` |
+| prototypes | 유지. `libobs-host-common`은 테스트 장면·Win32 미리보기 창만 남기고 엔진 부분은 `bs_core`를 링크 |
+
+구조 설명과 개발 방법: [24](24-desktop-app-architecture.md).

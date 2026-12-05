@@ -1,0 +1,86 @@
+import { useState, type ReactNode } from 'react';
+import { PRODUCT_NAME, PRODUCT_VERSION } from '../app/product';
+import { useT, type Lang } from '../i18n';
+import type { ConfigDoc } from '../protocol/types';
+import { Menu } from './ui/Menu';
+
+export type Theme = 'dark' | 'light';
+
+export function TopBar(props: {
+  onSettings: () => void;
+  onConfig: () => void;
+  profiles: ConfigDoc[];
+  activeProfileId?: string;
+  /** Streaming or recording: the profile cannot change (the host refuses too). */
+  live: boolean;
+  onProfile: (id: string) => void;
+  onQuit: () => void;
+  onAbout: () => void;
+  theme: Theme;
+  onTheme: (t: Theme) => void;
+  lang: Lang;
+  onLang: (l: Lang) => void;
+  previewEnabled: boolean;
+  onPreview: (on: boolean) => void;
+  onResetLayout: () => void;
+  mode?: string;
+  /** Extra content at the right end (diagnostics). */
+  children?: ReactNode;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState<string | null>(null);
+  const setter = (name: string) => (o: boolean) => setOpen(o ? name : null);
+  return (
+    <header className="topbar">
+      <span className="topbar__name">{PRODUCT_NAME}</span>
+      <span className="topbar__version small muted">
+        v{PRODUCT_VERSION} · {t('app.devBuild')}
+        {props.mode === 'dev' ? ' · dev server' : ''}
+      </span>
+      <nav className="topbar__menus">
+        <Menu
+          label={t('menu.file')}
+          open={open === 'file'}
+          onOpenChange={setter('file')}
+          items={[
+            { label: t('cfg.open'), onSelect: props.onConfig },
+            { label: t('menu.settings'), onSelect: props.onSettings },
+            { label: t('menu.quit'), onSelect: props.onQuit, separator: true },
+          ]}
+        />
+        <Menu
+          label={t('menu.view')}
+          open={open === 'view'}
+          onOpenChange={setter('view')}
+          items={[
+            { label: t('menu.preview'), checked: props.previewEnabled, onSelect: () => props.onPreview(!props.previewEnabled) },
+            { label: t('menu.resetLayout'), onSelect: props.onResetLayout },
+            { label: t('menu.theme.dark'), checked: props.theme === 'dark', separator: true, onSelect: () => props.onTheme('dark') },
+            { label: t('menu.theme.light'), checked: props.theme === 'light', onSelect: () => props.onTheme('light') },
+            { label: t('menu.lang.ko'), checked: props.lang === 'ko', separator: true, onSelect: () => props.onLang('ko') },
+            { label: t('menu.lang.en'), checked: props.lang === 'en', onSelect: () => props.onLang('en') },
+          ]}
+        />
+        <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.about'), onSelect: props.onAbout }]} />
+      </nav>
+      {props.children}
+      <div className="profile-switch">
+        <span className="small muted">{t('profile.label')}</span>
+        <Menu
+          label={props.profiles.find((p) => p.id === props.activeProfileId)?.name ?? '-'}
+          open={open === 'profile'}
+          onOpenChange={setter('profile')}
+          items={[
+            ...props.profiles.map((p) => ({
+              label: p.name,
+              checked: p.id === props.activeProfileId,
+              disabled: props.live && p.id !== props.activeProfileId,
+              onSelect: () => p.id !== props.activeProfileId && props.onProfile(p.id),
+            })),
+            { label: t('cfg.open'), separator: true, onSelect: props.onConfig },
+          ]}
+        />
+      </div>
+    </header>
+  );
+}

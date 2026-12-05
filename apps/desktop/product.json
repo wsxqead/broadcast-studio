@@ -1,0 +1,5 @@
+{
+  "name": "Broadcast Studio",
+  "version": "0.1.0-dev",
+  "note": "Temporary development name (D-38). The final product name and brand are decided in Cycle 2. Read by apps/desktop/native/CMakeLists.txt and apps/desktop/ui; do not repeat the name elsewhere."
+}

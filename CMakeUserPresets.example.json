@@ -8,7 +8,9 @@
       "binaryDir": "D:/build/broadcast-studio",
       "cacheVariables": {
         "OBS_SOURCE_DIR": {"type": "PATH", "value": "D:/references/obs-studio"},
-        "OBS_BUILD_DIR": {"type": "PATH", "value": "D:/build/obs-studio-33.0.3"}
+        "OBS_BUILD_DIR": {"type": "PATH", "value": "D:/build/obs-studio-33.0.3"},
+        "BS_WEBVIEW2_SDK": {"type": "PATH", "value": "D:/devtools/webview2-sdk/1.0.4370.26"},
+        "BS_QT_PREFIX": {"type": "PATH", "value": "D:/references/obs-studio/.deps/obs-deps-qt6-2026-10-23-x64"}
       }
     }
   ],

@@ -21,9 +21,11 @@ function Pull([string]$name) {
 	$flv = Join-Path $runs "$name.flv"
 	& $Ffmpeg -hide_banner -loglevel error -y -rw_timeout 5000000 -i $streamUrl -t 5 -c copy $flv
 	$probe = & $Ffprobe -v error -show_entries stream=codec_name,width,height,sample_rate:format=duration -of compact=p=0 $flv 2>$null
-	# Separate real decoder errors from muxer timestamp warnings (duplicate DTS
-	# in the pulled FLV right after a reconnect).
-	$lines = @(& $Ffmpeg -hide_banner -v error -i $flv -f null NUL 2>&1 | ForEach-Object { "$_" })
+	# Separate real decoder errors from timestamp warnings. -enc_time_base:v demux
+	# keeps FLV's ms timestamps: with the default 1/fps time base ffmpeg itself
+	# rounds 16/17 ms steps onto one tick and warns although the packets are in
+	# order (Phase 4.1 analysis, docs/25).
+	$lines = @(& $Ffmpeg -hide_banner -v error -i $flv -enc_time_base:v demux -f null NUL 2>&1 | ForEach-Object { "$_" })
 	$tsWarnings = @($lines | Where-Object { $_ -match 'non monotonically increasing dts' }).Count
 	$decodeErrors = $lines.Count - $tsWarnings
 	$frames = & $Ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 $flv

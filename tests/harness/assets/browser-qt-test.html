@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- Local Browser Source test page (Phase 4, Q-1..Q-7). No external resources.
+     1280x720, transparent background. Fixed regions so a test can point at them:
+       tooltip box  x 60..460,  y 120..260   (title attribute -> Qt tooltip in obs-browser)
+       alert button x 520..760, y 120..200
+       confirm btn  x 780..1020, y 120..200
+       prompt btn   x 520..760, y 220..300
+       popup btn    x 780..1020, y 220..300   (window.open)
+     A 440 Hz WebAudio tone (about -20 dBFS) plays from load (browser source audio). -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 1280px; height: 720px; background: transparent; overflow: hidden;
+               font-family: 'Segoe UI', 'Malgun Gothic', sans-serif; color: #fff; }
+  .panel { position: absolute; left: 40px; top: 40px; width: 1200px; height: 640px;
+           background: rgba(20, 30, 60, 0.55); border: 3px solid #4c8dff; border-radius: 16px; }
+  h1 { position: absolute; left: 60px; top: 40px; margin: 0; font-size: 40px; }
+  .tip { position: absolute; left: 60px; top: 120px; width: 400px; height: 140px; background: #2a6;
+         display: flex; align-items: center; justify-content: center; font-size: 28px; border-radius: 10px; }
+  button { position: absolute; width: 240px; height: 80px; font-size: 26px; border-radius: 10px; border: 0;
+           background: #f5a524; color: #111; }
+  #alert { left: 520px; top: 120px; } #confirm { left: 780px; top: 120px; }
+  #prompt { left: 520px; top: 220px; } #popup { left: 780px; top: 220px; }
+  .bar { position: absolute; left: 60px; top: 360px; width: 160px; height: 60px; background: #e5484d;
+         border-radius: 8px; animation: slide 3s ease-in-out infinite alternate; }
+  @keyframes slide { from { transform: translateX(0); } to { transform: translateX(960px); } }
+  #log { position: absolute; left: 60px; top: 460px; width: 1100px; font-size: 26px; line-height: 1.4; }
+  #clock { position: absolute; right: 80px; top: 50px; font-size: 32px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="panel"></div>
+<h1>Local browser source test</h1>
+<div id="clock"></div>
+<div class="tip" title="Tooltip from the browser source (Qt QToolTip in obs-browser)">hover: tooltip</div>
+<button id="alert">alert()</button>
+<button id="confirm">confirm()</button>
+<button id="prompt">prompt()</button>
+<button id="popup">window.open</button>
+<div class="bar"></div>
+<div id="log">ready</div>
+<script>
+  const log = (m) => { document.getElementById('log').textContent = new Date().toLocaleTimeString() + '  ' + m; };
+  setInterval(() => { document.getElementById('clock').textContent = new Date().toLocaleTimeString(); }, 250);
+  document.getElementById('alert').onclick = () => { log('alert() called'); alert('alert from the browser source'); log('alert() returned'); };
+  document.getElementById('confirm').onclick = () => { const r = confirm('confirm?'); log('confirm() returned ' + r); };
+  document.getElementById('prompt').onclick = () => { const r = prompt('prompt?', 'x'); log('prompt() returned ' + r); };
+  document.getElementById('popup').onclick = () => { const w = window.open('about:blank'); log('window.open returned ' + (w ? 'a window' : 'null')); };
+  document.querySelector('.tip').onmouseenter = () => log('mouse entered tooltip box');
+  try {
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = 440;
+    gain.gain.value = 0.1; // about -20 dBFS
+    osc.connect(gain).connect(ctx.destination);
+    osc.start();
+    log('WebAudio state: ' + ctx.state);
+    setTimeout(() => log('WebAudio state: ' + ctx.state), 1500);
+  } catch (e) { log('WebAudio error: ' + e); }
+</script>
+</body>
+</html>

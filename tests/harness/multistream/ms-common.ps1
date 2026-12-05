@@ -82,7 +82,11 @@ function Test-Pull($pull, [int]$WaitS = 120) {
 	if (-not $pull.Process.WaitForExit($WaitS * 1000)) { Stop-Process -Id $pull.Process.Id -Force; "pull $($pull.Tag): TIMEOUT" ; return }
 	if (-not (Test-Path $pull.File)) { "pull $($pull.Tag): no file (exit $($pull.Process.ExitCode))"; return }
 	$json = & py -I (Join-Path $PSScriptRoot 'analyze-flv.py') $Ffprobe $pull.File 500 | ConvertFrom-Json
-	$lines = @(& $Ffmpeg -hide_banner -v error -i $pull.File -f null NUL 2>&1 | ForEach-Object { "$_" })
+	# -enc_time_base:v demux: keep FLV's millisecond timestamps. With the default
+	# (1/fps) ffmpeg rounds 16/17 ms steps onto the same frame tick when the stream
+	# starts near a rounding boundary and prints "non monotonically increasing dts"
+	# although the received packets are in order (Phase 4.1 analysis, docs/25).
+	$lines = @(& $Ffmpeg -hide_banner -v error -i $pull.File -enc_time_base:v demux -f null NUL 2>&1 | ForEach-Object { "$_" })
 	$dts = @($lines | Where-Object { $_ -match 'non monotonically increasing dts' }).Count
 	$parts = foreach ($s in $json.streams) { "$($s.type):$($s.codec) $($s.size) pkts=$($s.packets) span=$($s.span_s)s max_gap=$($s.max_gap_ms)ms gaps>500ms=$($s.gaps_over_threshold)" }
 	"pull $($pull.Tag): $($parts -join ' | ') decode_errors=$($lines.Count - $dts) dts_warnings=$dts"

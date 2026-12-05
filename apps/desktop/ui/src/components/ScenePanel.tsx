@@ -1,0 +1,141 @@
+import { useState } from 'react';
+import { useApp } from '../app/context';
+import { useT } from '../i18n';
+import type { SceneInfo } from '../protocol/types';
+import { Button } from './ui/Button';
+import { ContextMenu, type MenuItem } from './ui/Menu';
+import { Panel } from './ui/Panel';
+import { ConfirmDialog, NameDialog } from './ui/Prompt';
+
+type SceneDialog = { kind: 'add' | 'rename' | 'duplicate' | 'remove'; scene?: SceneInfo } | null;
+
+/** First "Scene N" that is not taken (the host adds a suffix if it still is). */
+export function nextName(pattern: (n: number) => string, taken: readonly string[]): string {
+  for (let n = 1; ; n += 1) {
+    const name = pattern(n);
+    if (!taken.includes(name)) return name;
+  }
+}
+
+export function ScenePanel() {
+  const { state, run } = useApp();
+  const t = useT();
+  const scenes = state.scenes;
+  const list = scenes?.scenes ?? [];
+  const currentId = scenes?.currentSceneId;
+  const current = list.find((s) => s.id === currentId);
+  const [dialog, setDialog] = useState<SceneDialog>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; scene: SceneInfo } | null>(null);
+  const ready = state.engineReady;
+
+  const move = (s: SceneInfo, delta: number) => {
+    const index = list.findIndex((x) => x.id === s.id) + delta;
+    if (index >= 0 && index < list.length) void run('scene.move', { sceneId: s.id, index });
+  };
+  const menuItems = (s: SceneInfo): MenuItem[] => {
+    const i = list.findIndex((x) => x.id === s.id);
+    return [
+      { label: t('scenes.rename'), onSelect: () => setDialog({ kind: 'rename', scene: s }) },
+      { label: t('scenes.duplicate'), onSelect: () => setDialog({ kind: 'duplicate', scene: s }) },
+      { label: t('scenes.moveUp'), onSelect: () => move(s, -1), disabled: i <= 0, separator: true },
+      { label: t('scenes.moveDown'), onSelect: () => move(s, 1), disabled: i >= list.length - 1 },
+      { label: t('scenes.remove'), onSelect: () => setDialog({ kind: 'remove', scene: s }), disabled: list.length <= 1, separator: true },
+      { label: t('scenes.add'), onSelect: () => setDialog({ kind: 'add' }) },
+    ];
+  };
+
+  const actions = (
+    <span className="panel-tools">
+      <Button small title={t('scenes.add')} aria-label={t('scenes.add')} disabled={!ready} onClick={() => setDialog({ kind: 'add' })}>
+        +
+      </Button>
+      <Button
+        small
+        title={t('scenes.remove')}
+        aria-label={t('scenes.remove')}
+        disabled={!ready || !current || list.length <= 1}
+        onClick={() => current && setDialog({ kind: 'remove', scene: current })}
+      >
+        −
+      </Button>
+      <Button small title={t('scenes.moveUp')} aria-label={t('scenes.moveUp')} disabled={!ready || !current || list[0]?.id === currentId} onClick={() => current && move(current, -1)}>
+        ▲
+      </Button>
+      <Button
+        small
+        title={t('scenes.moveDown')}
+        aria-label={t('scenes.moveDown')}
+        disabled={!ready || !current || list[list.length - 1]?.id === currentId}
+        onClick={() => current && move(current, 1)}
+      >
+        ▼
+      </Button>
+    </span>
+  );
+
+  return (
+    <Panel title={t('scenes.title')} className="area-scenes" actions={actions}>
+      <ul className="list" data-testid="scene-list">
+        {list.map((s) => {
+          const isCurrent = s.id === currentId; // read back from the engine
+          return (
+            <li key={s.id}>
+              <button
+                type="button"
+                className={`list__item${isCurrent ? ' list__item--selected' : ''}`}
+                aria-pressed={isCurrent}
+                title={isCurrent ? t('scenes.current') : undefined}
+                disabled={!ready}
+                onClick={() => void run('scene.select', { sceneId: s.id })}
+                onDoubleClick={() => setDialog({ kind: 'rename', scene: s })}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenu({ x: e.clientX, y: e.clientY, scene: s });
+                }}
+              >
+                {s.name}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.scene)} onClose={() => setMenu(null)} />}
+      {dialog?.kind === 'add' && (
+        <NameDialog
+          title={t('scenes.addTitle')}
+          initial={nextName((n) => t('scenes.defaultName', { n }), list.map((s) => s.name))}
+          onSubmit={(name) => run('scene.create', { name })}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'rename' && dialog.scene && (
+        <NameDialog
+          title={t('scenes.renameTitle')}
+          initial={dialog.scene.name}
+          onSubmit={(name) => run('scene.rename', { sceneId: dialog.scene?.id, name })}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'duplicate' && dialog.scene && (
+        <NameDialog
+          title={t('scenes.duplicateTitle')}
+          initial={t('scenes.copyName', { name: dialog.scene.name })}
+          hint={t('scenes.duplicateHint')}
+          onSubmit={(name) => run('scene.duplicate', { sceneId: dialog.scene?.id, name })}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'remove' && dialog.scene && (
+        <ConfirmDialog
+          title={t('scenes.removeTitle')}
+          confirmLabel={t('cfg.delete')}
+          onConfirm={() => run('scene.remove', { sceneId: dialog.scene?.id })}
+          onCancel={() => setDialog(null)}
+        >
+          <p>{t('scenes.removeBody', { name: dialog.scene.name })}</p>
+          {dialog.scene.id === currentId && <p className="small warning">{t('scenes.removeProgram')}</p>}
+        </ConfirmDialog>
+      )}
+    </Panel>
+  );
+}

@@ -1,0 +1,169 @@
+#pragma once
+
+// The scenes and sources of the loaded scene collection (Phase 4, extended in
+// Phase 5.2: scene/source management). Main thread only.
+//
+// The catalog owns every input source and scene by an application id (stable
+// across restarts, stored in the scene collection file). All information it
+// returns is read back from libobs, never a cached copy of what was asked.
+//
+// Errors use a stable reason key and a detail ("reason|detail") that the UI
+// translates, plus a protocol code (rejected / not_found / invalid_params).
+
+#include <obs.hpp>
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+struct SceneInfo {
+	std::string id; // stable application id (e.g. "pattern")
+	std::string name;
+};
+
+struct SceneItemInfo {
+	int64_t item_id = 0; // obs_sceneitem_get_id, unique within the scene
+	std::string source_id; // application id of the source (input or scene)
+	std::string name;
+	std::string source_type;      // libobs source id, e.g. "image_source" ("scene" for nested scenes)
+	std::string source_type_name; // localized display name from the plugin
+	bool visible = true;
+	bool locked = false;
+	bool has_audio = false;
+	bool is_scene = false;
+	int uses = 1; // scene items (in every scene) that show this source
+	uint32_t width = 0, height = 0; // source size now (0 = no video yet, e.g. audio only or loading)
+};
+
+struct SourceInfo {
+	std::string id;
+	std::string name;
+	std::string type;
+	std::string type_name;
+	bool is_scene = false;
+	bool has_audio = false;
+	int uses = 0;
+};
+
+// Source types offered for "add source" (allow-list; other plugin types are
+// not created through the UI).
+struct SourceTypeInfo {
+	std::string category; // display, window, game, camera, image, media, text, color, browser, scene, audioInput, audioOutput
+	std::string id;       // versioned libobs id, e.g. "color_source_v3" ("scene" for nested scenes)
+	std::string name;     // plugin display name (libobs locale)
+	bool available = false; // registered by a loaded module
+	bool deferred = false;  // listed, but created in a later phase (audio devices: Phase 5.4)
+	bool has_audio = false;
+	bool has_video = false;
+};
+
+struct CatalogError {
+	std::string code = "rejected";
+	std::string message; // "reason|detail"
+};
+
+class SceneCatalog {
+public:
+	using PathFn = std::function<std::string(const std::string &)>;
+	using ItemFn = std::function<void(const std::string &scene_id, obs_sceneitem_t *item)>;
+
+	static constexpr size_t kMaxScenes = 200;
+	static constexpr size_t kMaxSources = 1000;
+
+	SceneCatalog() = default;
+	~SceneCatalog();
+	SceneCatalog(const SceneCatalog &) = delete;
+	SceneCatalog &operator=(const SceneCatalog &) = delete;
+
+	// Scene collection document (docs/26 §5 + Phase 5.2 fields):
+	// {sources:[{id,name,type,settings,role?,volumeDb?,muted?}],
+	//  scenes:[{id,name,items:[{source,x,y,scaleX,scaleY,rot,alignment,bounds*,crop,visible,locked,animate?}]}],
+	//  currentSceneId}. Items are listed bottom to top. `resolve` maps stored
+	// string settings (e.g. "asset:x.png") to runtime values. Bad entries are
+	// skipped and logged. Returns false when no scene could be created.
+	bool load(obs_data_t *collection, const PathFn &resolve);
+	// The same document read back from libobs (`unresolve` is the inverse of `resolve`).
+	obs_data_t *save(const PathFn &unresolve) const;
+
+	// Creates the fade transition and puts it on output channel 0.
+	bool attach_output(const char *transition_id = "fade_transition", uint32_t duration_ms = 300);
+	// The document's currentSceneId as loaded (a remapped id when it collided; empty if missing).
+	const std::string &loaded_current_scene() const { return loaded_current_; }
+
+	// ---- scenes
+	std::vector<SceneInfo> scenes() const;
+	std::string current_scene_id() const;
+	bool select(const std::string &id);
+	bool has_scene(const std::string &id) const;
+	bool create_scene(const std::string &name, std::string &out_id, CatalogError &err);
+	// Refused for the last scene and for a scene other scenes show as a source.
+	bool remove_scene(const std::string &id, std::vector<std::string> &removed_sources, CatalogError &err);
+	bool duplicate_scene(const std::string &id, const std::string &name, std::string &out_id, CatalogError &err);
+	bool move_scene(const std::string &id, size_t index, CatalogError &err);
+
+	// ---- sources and scene items
+	std::vector<SceneItemInfo> items(const std::string &scene_id) const; // top first
+	bool item(const std::string &scene_id, int64_t item_id, SceneItemInfo &out) const;
+	std::vector<SourceInfo> sources() const; // inputs, then scenes
+	static std::vector<SourceTypeInfo> source_types();
+	// Scene or input. Names are unique among all sources and scenes.
+	bool rename(const std::string &source_id, const std::string &name, CatalogError &err);
+	// New input of an offered type. `settings` (may be null) is applied before
+	// the source is shown. `validate` checks the settings against the new
+	// source's properties (false = the source is discarded).
+	using ValidateFn = std::function<bool(obs_source_t *, obs_data_t *, CatalogError &)>;
+	bool create_input(const std::string &scene_id, const std::string &type, const std::string &name, obs_data_t *settings,
+			  const ValidateFn &validate, std::string &out_source_id, int64_t &out_item_id, CatalogError &err);
+	// Existing input or scene (shared source). Nested scenes are checked for cycles.
+	bool add_existing(const std::string &scene_id, const std::string &source_id, int64_t &out_item_id, CatalogError &err);
+	// Removes the item; an input no scene shows any more is removed too.
+	bool remove_item(const std::string &scene_id, int64_t item_id, std::vector<std::string> &removed_sources,
+			 CatalogError &err);
+	// independent=false: another item of the same source (shared);
+	// true: a new input with a copy of the settings.
+	bool duplicate_item(const std::string &scene_id, int64_t item_id, bool independent, const std::string &name,
+			    std::string &out_source_id, int64_t &out_item_id, CatalogError &err);
+	bool set_item_visible(const std::string &scene_id, int64_t item_id, bool visible);
+	bool set_item_locked(const std::string &scene_id, int64_t item_id, bool locked);
+	bool move_item(const std::string &scene_id, int64_t item_id, size_t index, CatalogError &err); // index: top first
+
+	// True when showing `source_id` inside scene `scene_id` would make a scene contain itself.
+	bool would_cycle(const std::string &scene_id, const std::string &source_id) const;
+
+	obs_source_t *source(const std::string &id) const; // input or scene source (borrowed)
+	obs_source_t *input_with_role(const char *role) const; // e.g. "clock" (borrowed)
+	void for_each_item(const ItemFn &fn) const;              // every scene, bottom to top
+	obs_sceneitem_t *find_item(const std::string &scene_id, int64_t item_id) const; // borrowed
+
+	// Detaches channel 0 and releases scenes, inputs and the transition (D-18:
+	// sources are obs_source_remove'd before the last release).
+	void release_all();
+
+private:
+	struct Input {
+		std::string id;
+		OBSSource source;
+	};
+	struct Scene {
+		std::string id;
+		OBSScene scene;
+	};
+	obs_scene_t *find(const std::string &id) const;
+	std::string id_of(obs_source_t *source) const;
+	int uses_of(obs_source_t *source) const;
+	bool name_taken(const std::string &name, obs_source_t *except = nullptr) const;
+	std::string free_name(const std::string &wanted) const; // wanted, or "wanted 2", "wanted 3", ...
+	std::string new_id(const char *prefix) const;
+	bool check_name(const std::string &raw, std::string &clean, CatalogError &err) const;
+	void remove_orphans(const std::vector<obs_source_t *> &candidates, std::vector<std::string> &removed);
+	SceneItemInfo describe(obs_sceneitem_t *item) const;
+
+	std::vector<Input> inputs_;
+	std::vector<Scene> scenes_;
+	OBSSource transition_;
+	uint32_t duration_ms_ = 300;
+	std::string current_;
+	std::string loaded_current_; // currentSceneId of the loaded document (after id remapping)
+	bool attached_ = false;
+};

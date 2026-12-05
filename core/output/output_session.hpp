@@ -1,0 +1,151 @@
+#pragma once
+
+#include "encoder_manager.hpp"
+#include "event_queue.hpp"
+#include "serial_worker.hpp"
+
+#include <obs.hpp>
+
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+// A destination the user registered. The stream key is a secret: it is only
+// handed to the libobs service and never logged.
+struct Destination {
+	std::string id;
+	std::string name;
+	std::string server; // rtmp://host:port/app
+	std::string key;    // test key for the local server; never logged
+	EncoderProfile profile;
+	int retry_count = 25;
+	int retry_delay_s = 2;
+	bool enabled = true;
+	bool use_force_stop = false; // experiment: obs_output_force_stop instead of obs_output_stop
+	// Phase 4: a local recording uses the same session/state machine.
+	// kind "rtmp" (default) streams to server/key; kind "record" writes an
+	// MP4 file to record_path (no service, no reconnect).
+	std::string kind = "rtmp";
+	std::string record_path;
+};
+
+enum class SessionState { Idle, Starting, Connecting, Streaming, Reconnecting, Stopping, Failed };
+const char *to_string(SessionState state);
+
+using Clock = std::chrono::steady_clock;
+
+// libobs objects of one session (one start). Shared between the main thread
+// and the destination's worker; the worker drops the last reference, so a
+// destroy that may block never runs on the main thread.
+struct SessionRuntime {
+	struct Binding {
+		EventQueue *queue;
+		std::string destination;
+		uint64_t generation;
+		const char *signal;
+	};
+	uint64_t generation = 0;
+	OBSOutput output;
+	OBSService service;
+	OBSEncoder video_encoder;
+	OBSEncoder audio_encoder;
+	// Bindings are declared before signals: members are destroyed in reverse
+	// order, and the worker clears `signals` explicitly before anything else.
+	std::vector<std::unique_ptr<Binding>> bindings;
+	std::vector<OBSSignal> signals;
+};
+
+// One destination: its configuration, its current session and its worker.
+// All methods run on the main thread except the tasks posted to `worker_`.
+class OutputSession {
+public:
+	OutputSession(Destination destination, EventQueue &queue, EncoderManager &encoders);
+	~OutputSession();
+	OutputSession(const OutputSession &) = delete;
+	OutputSession &operator=(const OutputSession &) = delete;
+
+	bool start();
+	// Recording sessions: file for the next start. Only while settled.
+	bool set_record_path(const std::string &path);
+	bool stop();
+	void handle(const EngineEvent &event);
+	void watchdog(Clock::time_point now);
+
+	// Idle/Failed and no session resources left (safe to remove or exit).
+	bool settled() const;
+	SessionState state() const { return state_; }
+	const Destination &destination() const { return destination_; }
+	uint64_t generation() const { return generation_; }
+	obs_encoder_t *video_encoder() const { return runtime_ ? runtime_->video_encoder.Get() : nullptr; }
+	obs_encoder_t *audio_encoder() const { return runtime_ ? runtime_->audio_encoder.Get() : nullptr; }
+	size_t worker_pending() const { return worker_.pending(); }
+
+	// Values for a status display. Calling it advances the kbps interval.
+	struct Stats {
+		std::string id;
+		std::string name;
+		std::string kind; // "rtmp" | "record"
+		uint64_t session = 0;
+		SessionState state = SessionState::Idle;
+		double state_elapsed_s = 0.0; // time in the current state (e.g. how long Stopping has taken, O-11)
+		double uptime_s = 0.0;
+		uint64_t bytes_total = 0;
+		uint64_t bytes_current = 0;
+		double kbps_interval = 0.0;
+		int frames = 0;
+		int dropped = 0;
+		float congestion = 0.0f;
+		int reconnects = 0;
+		int connect_ms_libobs = -1;
+		double start_to_streaming_ms = 0.0;
+		double last_stop_ms = 0.0;
+		bool video_shared = false;
+		bool audio_shared = false;
+		std::string video_encoder; // libobs encoder name, empty when idle
+		std::string last_error;
+	};
+	Stats stats();
+	// One JSON object per destination (shape intended for a future UI).
+	std::string stats_json();
+	// Joins the worker; may block if a libobs call is still running.
+	void shutdown_worker() { worker_.shutdown(); }
+
+private:
+	static void on_signal(void *data, calldata_t *cd);
+	void set_state(SessionState next, const char *reason);
+	void try_finalize();
+	double ms_since(Clock::time_point t) const;
+
+	Destination destination_;
+	EventQueue &queue_;
+	EncoderManager &encoders_;
+	SerialWorker worker_;
+
+	std::shared_ptr<SessionRuntime> runtime_;
+	uint64_t generation_ = 0;
+	SessionState state_ = SessionState::Idle;
+	bool stop_requested_ = false;
+	bool stop_returned_ = false;
+	bool releasing_ = false;
+	bool video_shared_ = false;
+	bool audio_shared_ = false;
+
+	// Statistics (host-computed values are marked in stats_json)
+	Clock::time_point start_requested_at_{};
+	Clock::time_point stop_requested_at_{};
+	Clock::time_point streaming_since_{};
+	Clock::time_point state_since_{};
+	uint64_t bytes_before_reconnects_ = 0;
+	uint64_t bytes_at_disconnect_ = 0;
+	uint64_t last_stats_bytes_ = 0;
+	Clock::time_point last_stats_at_{};
+	int reconnects_ = 0;
+	double last_stop_ms_ = 0.0;
+	double last_connect_ms_ = 0.0;
+	std::string last_error_;
+	bool warned_stop_ = false;
+	bool warned_connect_ = false;
+	bool warned_reconnect_ = false;
+};

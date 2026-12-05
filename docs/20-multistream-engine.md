@@ -1,5 +1,7 @@
 # 20. 멀티 송출 엔진 설계 — 구조, 인코더 공유, 상태, 스레드, 장애 격리
 
+> Phase 4 (2026-12-05): 이 문서가 설명하는 엔진 코드(`event_queue`, `host_log`, `obs_runtime`, `encoder_manager`, `output_session`, `serial_worker`, `multistream_controller`)는 `prototypes/`에서 `core/`(정적 라이브러리 `bs_core`)로 옮겨졌다. 내용은 그대로 유효하다([22](22-product-structure-review.md) §6).
+
 - 작성일: 2026-12-05 (Phase 3)
 - 대상 코드: `prototypes/multistream-host/` (PoC). 실제 검증 결과: [19](19-phase3-execution-log.md)
 - 표기: ✅ Phase 3에서 실측 / 💡 설계 판단 / ⚠ 제약 / ❓ 미확인

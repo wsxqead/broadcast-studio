@@ -86,6 +86,8 @@ C++ ⇄ libobs : 같은 프로세스, Engine Adapter (UI 스레드 ≠ 엔진 �
 
 ## 3. PoC 단계와 성공 기준 (Phase 4 진입 시, Phase 2의 엔진 호스트 위에서)
 
+> Phase 4 결과(2026-12-05): W-1·W-2·W-3·W-4·W-8 실측(W-2는 1000회: p50 0.10 ms / p99 0.60 ms, W-4는 대화상자 동안 미리보기 숨김), W-6은 100% 배율만, W-5는 범위 밖, W-7은 소스 2개·20 Hz로만 확인. [23](23-phase4-execution-log.md).
+
 | ID | 단계 | 성공 기준 | 측정 |
 |---|---|---|---|
 | W-1 | Win32 창 + WebView2 + Vite React 페이지 | 개발 모드 HMR 동작, 배포 모드 `https://app.local` 로드 | 시작 시간 |

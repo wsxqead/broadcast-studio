@@ -81,6 +81,8 @@ DLL로 적재되지 않지만 **필요한** 파일:
 - **module config 경로**: `obs_startup`의 두 번째 인자. 이번에는 `..\..\config\libobs-host`(런타임 기준). obs-browser의 CEF 캐시 등 플러그인 설정이 여기에 저장된다(❓ 실제 생성 파일 미조사).
 - **VC++ 런타임**: `VCRUNTIME140/140_1`, `MSVCP140/140_1/140_2`는 시스템(System32)에서 적재됨. 💡 배포 시 VC++ 재배포 패키지 포함 또는 app-local 배치 필요.
 
+> Phase 4 결과(2026-12-05): Q-1~Q-5·Q-7 실측 완료, Q-6은 시작·종료 반복만. QApplication 없이 툴팁 → 크래시 확인, 기본 실행에 최소 QApplication(D-42). [23](23-phase4-execution-log.md) §8.
+
 ## 6. O-9 결정 반영: Qt 통합 설계 결정과 검증 계획 (2026-12-05, Phase 3)
 
 > 소유자 결정(O-9): **Qt DLL을 Browser Source의 내부 런타임 의존성으로 포함하는 방식을 우선 채택**한다. 제품 UI 후보(WebView2 + React + TypeScript)는 유지한다. obs-browser 원본 수정과 자체 CEF 플러그인 개발은 하지 않는다. 이번 단계는 설계와 검증 계획까지만 진행하며, 실제 Qt 통합 실험은 별도 시제품 단계에서 한다.

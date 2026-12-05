@@ -1,0 +1,6 @@
+#pragma once
+// Generated from apps/desktop/product.json by CMake. Do not edit.
+namespace product {
+inline constexpr wchar_t kNameW[] = L"@BS_PRODUCT_NAME@";
+inline constexpr wchar_t kVersionW[] = L"@BS_PRODUCT_VERSION@";
+} // namespace product

@@ -1,0 +1,76 @@
+#pragma once
+
+// Presets, profiles and program settings (Phase 5.1, docs/26, D-46).
+// Owns the SettingsStore, validates every change, keeps ID references
+// consistent, applies the active profile to the engine and refuses changes
+// that the live broadcast does not allow. Main thread only.
+//
+// Errors returned to the UI use protocol code "rejected"/"invalid_params"/
+// "not_found" and a message "reason|detail" (reason = stable key the UI
+// translates, detail = names or text). Stream keys never appear in results,
+// events, logs or exports.
+
+#include "engine_controller.hpp"
+#include "protocol.hpp"
+#include "settings_store.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <set>
+#include <string>
+
+class ConfigService {
+public:
+	using EmitFn = std::function<void(const char *event, obs_data_t *data)>;
+	struct Env {
+		std::filesystem::path root;  // settings folder
+		std::string assets_dir;
+		std::string credential_prefix; // product name (+ " (dev)")
+		bool dev_build = true;         // first run creates the "개발 테스트" template
+	};
+
+	ConfigService(Env env, EmitFn emit) : env_(std::move(env)), store_(env_.root), emit_(std::move(emit)) {}
+
+	void load();                                               // settings files + first-run template
+	bool active_spec(ContentSpec &out, std::string &error);    // for engine start
+	void attach(EngineController *engine) { engine_ = engine; }
+
+	static bool is_config_command(const std::string &cmd);
+	bool handle(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
+	// After scene.select / source.setVisible / audio.* succeeded: remember to
+	// save that state into the active scene collection (on the next tick).
+	void after_engine_command(const std::string &cmd);
+	void tick_1s();
+	void flush(); // before the engine is released
+	// Scene edits are refused when the loaded collection's file is read-only (newer version).
+	bool collection_writable(protocol::Error &err) const;
+	std::string language() const; // UI language ("ko"/"en"), for the libobs locale
+
+	bool export_profile(const std::string &profile_id, const std::filesystem::path &file, std::string &error);
+	bool import_file(const std::filesystem::path &file, std::string &new_profile_id, std::string &error);
+	std::string profile_name(const std::string &id) const;
+
+private:
+	obs_data_t *snapshot() const; // caller releases
+	void changed();               // emits config.changed
+	std::string active_profile_id() const;
+	bool build_spec(obs_data_t *profile, ContentSpec &out, std::string &error) const;
+	Destination stream_destination(obs_data_t *preset, bool enabled, std::string &blocked) const;
+	Destination recording_destination(obs_data_t *preset) const;
+	std::vector<std::string> profiles_using(const std::string &kind, const std::string &id) const;
+	bool in_active_profile(const std::string &stream_preset_id, bool *enabled = nullptr) const;
+	bool save(const std::string &kind, const std::string &id, obs_data_t *doc, protocol::Error &err);
+	bool sanitize(const std::string &kind, obs_data_t *in, obs_data_t *base, obs_data_t *out, protocol::Error &err) const;
+	std::string unique_name(const std::string &kind, const std::string &wanted, const std::string &except_id = "") const;
+	obs_data_t *new_document(const std::string &kind) const; // defaults; caller releases
+	void create_dev_template();
+	void save_content_state();
+	bool apply_active_change(const std::string &kind, const std::string &id, obs_data_t *before, protocol::Error &err);
+
+	Env env_;
+	SettingsStore store_;
+	EmitFn emit_;
+	EngineController *engine_ = nullptr;
+	bool content_dirty_ = false;
+	std::set<std::string> has_secret_; // stream preset ids with a stored key (presence only)
+};

@@ -1,0 +1,642 @@
+#include "desktop_app.hpp"
+
+#include "host_log.hpp"
+#include "product.hpp"
+#include "protocol.hpp"
+
+#include <obs.h>
+
+#include <cmath>
+#include <filesystem>
+
+#include <commdlg.h>
+#include <cstring>
+#include <shobjidl.h>
+
+namespace {
+
+constexpr wchar_t kClassName[] = L"BroadcastStudioMainWindow";
+constexpr UINT kInitEngineMessage = WM_APP + 10;
+constexpr UINT_PTR kTimerTick = 1;   // 100 ms: watchdog, state diff, animation
+constexpr UINT_PTR kTimerLevels = 2; // 50 ms: audio levels
+constexpr UINT_PTR kTimerStats = 3;  // 1 s: engine/output stats, shutdown progress
+
+std::string narrow(const std::wstring &w)
+{
+	const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+	std::string s(static_cast<size_t>(n), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+	return s;
+}
+
+} // namespace
+
+DesktopApp::DesktopApp(AppOptions options) : options_(std::move(options)), queue_(GetCurrentThreadId()) {}
+
+DesktopApp::~DesktopApp() = default;
+
+bool DesktopApp::create()
+{
+	HINSTANCE inst = GetModuleHandleW(nullptr);
+	WNDCLASSEXW wc = {sizeof(wc)};
+	wc.lpfnWndProc = window_proc;
+	wc.hInstance = inst;
+	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	wc.hbrBackground = CreateSolidBrush(RGB(24, 24, 27));
+	wc.lpszClassName = kClassName;
+	wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+	RegisterClassExW(&wc);
+
+	const std::wstring title = std::wstring(product::kNameW) + L"  v" + product::kVersionW + L"  (development build)";
+	// Initial size in physical pixels for the primary monitor's DPI.
+	const UINT dpi = GetDpiForSystem();
+	const int w = MulDiv(1440, static_cast<int>(dpi), 96), h = MulDiv(900, static_cast<int>(dpi), 96);
+	hwnd_ = CreateWindowExW(0, kClassName, title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT,
+				CW_USEDEFAULT, w, h, nullptr, nullptr, inst, this);
+	if (!hwnd_)
+		return false;
+	queue_.set_wake_window(hwnd_);
+
+	// Settings (Phase 5.1): read before the engine so the active profile decides its content.
+	const std::string product = narrow(product::kNameW);
+	const bool dev_build = std::wstring(product::kVersionW).find(L"-dev") != std::wstring::npos;
+	ConfigService::Env env;
+	if (!options_.settings_dir.empty()) {
+		env.root = options_.settings_dir;
+	} else {
+		wchar_t appdata[MAX_PATH] = L".";
+		if (!GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH))
+			wcscpy_s(appdata, L".");
+		env.root = std::filesystem::path(appdata) /
+			   (std::wstring(product::kNameW) + (dev_build ? L" (dev)" : L"")) / L"settings";
+	}
+	env.assets_dir = options_.assets_dir;
+	env.credential_prefix = product + (dev_build ? " (dev)" : "");
+	env.dev_build = dev_build;
+	config_ = std::make_unique<ConfigService>(env, [this](const char *event, obs_data_t *data) { emit(event, data); });
+	config_->load();
+
+	preview_.create(hwnd_, [this](const PreviewHost::Pointer &p) { on_preview_pointer(p); });
+
+	WebViewHost::Config cfg;
+	cfg.user_data_dir = options_.webview_data_dir;
+	cfg.ui_dir = options_.ui_dir;
+	cfg.dev_url = options_.dev_url;
+	if (!web_.create(
+		    hwnd_, cfg, [this](const std::string &json) { on_web_message(json); },
+		    [this](bool ok, HRESULT hr) {
+			    web_ready_ = ok;
+			    if (!ok) {
+				    host_log::error("webview unavailable (0x%08lx): the UI cannot be shown", hr);
+				    MessageBoxW(hwnd_,
+						L"Microsoft Edge WebView2 Runtime could not be started.\nThe UI cannot be shown.",
+						product::kNameW, MB_ICONERROR);
+			    }
+			    layout();
+		    }))
+		return false;
+
+	ShowWindow(hwnd_, SW_SHOWDEFAULT);
+	UpdateWindow(hwnd_);
+	layout();
+	SetTimer(hwnd_, kTimerTick, 100, nullptr);
+	SetTimer(hwnd_, kTimerLevels, 50, nullptr);
+	SetTimer(hwnd_, kTimerStats, 1000, nullptr);
+	// Start the engine after the window is on screen (init blocks ~1 s).
+	PostMessageW(hwnd_, kInitEngineMessage, 0, 0);
+	return true;
+}
+
+void DesktopApp::init_engine()
+{
+	engine_ = std::make_unique<EngineController>(queue_, [this](const char *event, obs_data_t *data) {
+		emit(event, data);
+	});
+	EngineConfig cfg;
+	cfg.assets_dir = options_.assets_dir;
+	cfg.recordings_dir = options_.recordings_dir;
+	cfg.browser = options_.browser;
+	cfg.qt_app = options_.qt_app;
+	cfg.product_name = narrow(product::kNameW);
+	cfg.product_version = narrow(product::kVersionW);
+	// Plugin texts (property labels, source type names) follow the UI language
+	// chosen when the program starts (libobs keeps one locale until shutdown).
+	cfg.locale = config_ && config_->language() == "en" ? "en-US" : "ko-KR";
+	const auto t0 = GetTickCount64();
+	ContentSpec content;
+	std::string spec_error;
+	const bool spec_ok = config_->active_spec(content, spec_error);
+	if (!spec_ok)
+		host_log::error("settings: no usable profile (%s)", spec_error.c_str());
+	const bool ok = spec_ok && engine_->start(cfg, content);
+	config_->attach(engine_.get());
+	if (ok)
+		preview_.attach_display();
+	host_log::info("engine start %s in %llu ms", ok ? "ok" : "FAILED", GetTickCount64() - t0);
+	OBSDataAutoRelease d = obs_data_create();
+	if (ok) {
+		ready_at_ms_ = GetTickCount64();
+		emit("engine.ready", d);
+	} else {
+		obs_data_set_string(d, "message", engine_->start_error().c_str());
+		emit("engine.error", d);
+	}
+}
+
+void DesktopApp::on_preview_pointer(const PreviewHost::Pointer &p)
+{
+	const bool forwarded = engine_ && engine_->ready() && p.in_canvas &&
+			       engine_->forward_pointer(p.kind, p.canvas_x, p.canvas_y, p.button);
+	if (std::strcmp(p.kind, "move") == 0)
+		return; // moves are not sent to the UI (volume)
+	// preview.pointer: canvas coordinates (scene editing) and the position in
+	// the preview area in CSS pixels (e.g. where to open a context menu).
+	const double s = web_.rasterization_scale();
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_string(d, "kind", p.kind);
+	obs_data_set_int(d, "button", p.button);
+	obs_data_set_bool(d, "inCanvas", p.in_canvas);
+	obs_data_set_int(d, "x", p.in_canvas ? p.canvas_x : -1);
+	obs_data_set_int(d, "y", p.in_canvas ? p.canvas_y : -1);
+	obs_data_set_double(d, "viewX", s > 0 ? p.view_x / s : p.view_x);
+	obs_data_set_double(d, "viewY", s > 0 ? p.view_y / s : p.view_y);
+	if (forwarded)
+		obs_data_set_bool(d, "forwardedToBrowser", true);
+	emit("preview.pointer", d);
+}
+
+void DesktopApp::emit(const char *event, obs_data_t *data)
+{
+	if (!web_ready_)
+		return; // the UI asks for engine.getState when it loads (initial sync)
+	web_.post_json(protocol::make_event(event, ++seq_, data));
+}
+
+void DesktopApp::on_web_message(const std::string &json)
+{
+	protocol::Request req;
+	protocol::Error err;
+	if (!protocol::parse_request(json.c_str(), req, err)) {
+		host_log::error("bridge: rejected message (%s: %s)", err.code.c_str(), err.message.c_str());
+		if (req.id >= 0)
+			web_.post_json(protocol::make_error(req.id, err));
+		return;
+	}
+	OBSDataAutoRelease result;
+	bool ok = false;
+	if (req.cmd == "app.getInfo") {
+		result = obs_data_create();
+		obs_data_set_string(result, "name", narrow(product::kNameW).c_str());
+		obs_data_set_string(result, "version", narrow(product::kVersionW).c_str());
+		obs_data_set_int(result, "protocol", protocol::kVersion);
+		obs_data_set_string(result, "mode", web_.dev_mode() ? "dev" : "static");
+		obs_data_set_bool(result, "qtApplication", options_.qt_app);
+		ok = true;
+	} else if (req.cmd == "diag.ping") {
+		double t = 0;
+		if ((ok = protocol::get_number(req.params, "t", t, err))) {
+			result = obs_data_create();
+			obs_data_set_double(result, "t", t);
+		}
+	} else if (req.cmd == "preview.setBounds") {
+		double x = 0, y = 0, w = 0, h = 0;
+		bool visible = true;
+		std::vector<protocol::RectF> occlusions;
+		if ((ok = protocol::get_number(req.params, "x", x, err) && protocol::get_number(req.params, "y", y, err) &&
+			  protocol::get_number(req.params, "width", w, err) &&
+			  protocol::get_number(req.params, "height", h, err) &&
+			  protocol::get_bool(req.params, "visible", visible, err) &&
+			  protocol::get_rects(req.params, "occlusions", occlusions, err))) {
+			// CSS pixels -> physical pixels of this window (zoom is disabled).
+			const double s = web_.rasterization_scale();
+			const int px = static_cast<int>(std::lround(x * s)), py = static_cast<int>(std::lround(y * s));
+			// Overlay rectangles (CSS, window coordinates) -> holes relative to
+			// the preview, rounded outward so no overlay pixel stays covered.
+			std::vector<RECT> holes;
+			for (const auto &o : occlusions) {
+				RECT r{static_cast<LONG>(std::floor(o.x * s)) - px, static_cast<LONG>(std::floor(o.y * s)) - py,
+				       static_cast<LONG>(std::ceil((o.x + o.width) * s)) - px,
+				       static_cast<LONG>(std::ceil((o.y + o.height) * s)) - py};
+				if (r.right > r.left && r.bottom > r.top)
+					holes.push_back(r);
+			}
+			preview_.set_bounds(px, py, static_cast<int>(std::lround(w * s)), static_cast<int>(std::lround(h * s)),
+					    visible && w >= 1 && h >= 1, holes);
+			const RECT b = preview_.bounds();
+			result = obs_data_create();
+			obs_data_set_int(result, "x", b.left);
+			obs_data_set_int(result, "y", b.top);
+			obs_data_set_int(result, "width", b.right - b.left);
+			obs_data_set_int(result, "height", b.bottom - b.top);
+			obs_data_set_double(result, "scale", s);
+			obs_data_set_int(result, "holes", static_cast<long long>(preview_.hole_count()));
+		}
+	} else if (req.cmd == "app.quit") {
+		bool confirmed = false;
+		if ((ok = protocol::get_bool(req.params, "confirmed", confirmed, err))) {
+			result = obs_data_create();
+			// confirmed=false: same as the window's close button (asks first
+			// when something is on air); confirmed=true: the user already agreed.
+			PostMessageW(hwnd_, WM_CLOSE, confirmed ? 1 : 0, 0);
+		}
+	} else if (shutting_down_) {
+		err = {"rejected", "the application is shutting down"};
+	} else if (req.cmd == "diag.log") {
+		// Test scenarios (dev server only) write their results into the host log.
+		std::string text;
+		if (!web_.dev_mode()) {
+			err = {"rejected", "diag.log is only available in development mode"};
+		} else if ((ok = protocol::get_string(req.params, "text", text, err, 2000))) {
+			host_log::info("UI: %s", text.c_str());
+			result = obs_data_create();
+		}
+	} else if (req.cmd == "dialog.openFile") {
+		// Path properties: the file dialog runs a modal loop, not inside this WebView2 callback.
+		PendingFileCommand pf{req.id, req.cmd, {}, {}, {}, {}};
+		if (!protocol::get_string(req.params, "mode", pf.mode, err, 8) ||
+		    (pf.mode != "open" && pf.mode != "save" && pf.mode != "dir")) {
+			if (err.code.empty())
+				err = {"invalid_params", "mode must be open, save or dir"};
+			web_.post_json(protocol::make_error(req.id, err));
+			return;
+		}
+		// Optional strings: missing or empty = not given (a new source has no path yet).
+		const auto optional = [&](const char *key) {
+			return obs_data_has_user_value(req.params, key) && *obs_data_get_string(req.params, key) != '\0';
+		};
+		if ((optional("filter") && !protocol::get_string(req.params, "filter", pf.filter, err, 1024)) ||
+		    (optional("defaultPath") && !protocol::get_string(req.params, "defaultPath", pf.default_path, err, 4096))) {
+			web_.post_json(protocol::make_error(req.id, err));
+			return;
+		}
+		pending_files_.push_back(pf);
+		PostMessageW(hwnd_, WM_APP + 12, 0, 0);
+		return; // answered by run_file_command()
+	} else if (req.cmd == "config.export" || req.cmd == "config.import") {
+		// A file dialog runs a modal loop: not inside this WebView2 callback.
+		PendingFileCommand pf{req.id, req.cmd, {}};
+		if (req.cmd == "config.export" && !protocol::get_string(req.params, "profileId", pf.profile_id, err)) {
+			web_.post_json(protocol::make_error(req.id, err));
+			return;
+		}
+		pending_files_.push_back(pf);
+		PostMessageW(hwnd_, WM_APP + 12, 0, 0);
+		return; // answered by run_file_command()
+	} else if (ConfigService::is_config_command(req.cmd) && config_) {
+		ok = config_->handle(req, result, err);
+	} else if (!engine_) {
+		err = {"not_ready", "engine is starting"};
+	} else {
+		// Structural scene edits need a writable scene collection file (selection,
+		// visibility and volume keep working; they are just not saved, as before).
+		const bool structural = EngineController::mutates_collection(req.cmd) && req.cmd != "scene.select" &&
+					req.cmd != "source.setVisible" && req.cmd.rfind("audio.", 0) != 0;
+		if (!structural || !config_ || config_->collection_writable(err)) {
+			ok = engine_->handle(req, result, err);
+			if (ok && config_)
+				config_->after_engine_command(req.cmd);
+		}
+	}
+	if (ok) {
+		web_.post_json(protocol::make_response(req.id, result));
+	} else {
+		if (req.cmd != "engine.getState")
+			host_log::info("bridge: %s -> %s (%s)", req.cmd.c_str(), err.code.c_str(), err.message.c_str());
+		web_.post_json(protocol::make_error(req.id, err));
+	}
+}
+
+void DesktopApp::run_file_command()
+{
+	while (config_ && !pending_files_.empty()) {
+		const PendingFileCommand pf = pending_files_.front();
+		pending_files_.erase(pending_files_.begin());
+		if (pf.cmd == "dialog.openFile") {
+			run_open_dialog(pf);
+			continue;
+		}
+		const bool is_export = pf.cmd == "config.export";
+		std::wstring path = options_.dialog_file;
+		if (path.empty()) {
+			wchar_t buf[MAX_PATH] = L"";
+			if (is_export) {
+				const std::string name = config_->profile_name(pf.profile_id);
+				const int n = MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, buf, MAX_PATH - 8);
+				if (n <= 0)
+					buf[0] = L'\0';
+				for (wchar_t *c = buf; *c; ++c) // no path characters in the suggested name
+					if (wcschr(L"\\/:*?\"<>|", *c))
+						*c = L'_';
+			}
+			OPENFILENAMEW ofn = {sizeof(ofn)};
+			ofn.hwndOwner = hwnd_;
+			ofn.lpstrFilter = L"JSON (*.json)\0*.json\0";
+			ofn.lpstrFile = buf;
+			ofn.nMaxFile = MAX_PATH;
+			ofn.lpstrDefExt = L"json";
+			ofn.Flags = OFN_NOCHANGEDIR | (is_export ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+			const BOOL chosen = is_export ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
+			if (!chosen) {
+				web_.post_json(protocol::make_error(pf.id, {"rejected", "cancelled|"}));
+				continue;
+			}
+			path = buf;
+		}
+		std::string error, new_id;
+		const bool ok = is_export ? config_->export_profile(pf.profile_id, path, error)
+					  : config_->import_file(path, new_id, error);
+		if (!ok) {
+			web_.post_json(protocol::make_error(pf.id, {"rejected", error}));
+			continue;
+		}
+		OBSDataAutoRelease r = obs_data_create();
+		obs_data_set_string(r, "file", narrow(std::filesystem::path(path).filename().wstring()).c_str());
+		if (!is_export)
+			obs_data_set_string(r, "profileId", new_id.c_str());
+		web_.post_json(protocol::make_response(pf.id, r));
+	}
+}
+
+namespace {
+
+std::wstring widen(const std::string &s)
+{
+	const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+	std::wstring w(static_cast<size_t>(n), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), w.data(), n);
+	return w;
+}
+
+// "Images (*.png *.jpg);;All Files (*.*)" (libobs path property filter, Qt style)
+// -> {{L"Images (*.png *.jpg)", L"*.png;*.jpg"}, ...}
+std::vector<std::pair<std::wstring, std::wstring>> parse_filter(const std::string &filter)
+{
+	std::vector<std::pair<std::wstring, std::wstring>> out;
+	size_t start = 0;
+	while (start < filter.size()) {
+		size_t end = filter.find(";;", start);
+		if (end == std::string::npos)
+			end = filter.size();
+		const std::string entry = filter.substr(start, end - start);
+		const size_t open = entry.rfind('('), close = entry.rfind(')');
+		if (open != std::string::npos && close != std::string::npos && close > open + 1) {
+			std::string spec = entry.substr(open + 1, close - open - 1);
+			std::string joined;
+			size_t i = 0;
+			while (i < spec.size()) {
+				const size_t j = spec.find(' ', i);
+				const std::string part = spec.substr(i, j == std::string::npos ? std::string::npos : j - i);
+				if (!part.empty())
+					joined += (joined.empty() ? "" : ";") + part;
+				if (j == std::string::npos)
+					break;
+				i = j + 1;
+			}
+			if (!joined.empty())
+				out.emplace_back(widen(entry), widen(joined));
+		}
+		start = end + 2;
+	}
+	return out;
+}
+
+} // namespace
+
+void DesktopApp::run_open_dialog(const PendingFileCommand &pf)
+{
+	std::wstring chosen = options_.dialog_file; // test automation answers without a dialog
+	if (chosen.empty()) {
+		const bool save = pf.mode == "save", dir = pf.mode == "dir";
+		IFileDialog *dlg = nullptr;
+		HRESULT hr = CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+					      save ? IID_IFileSaveDialog : IID_IFileOpenDialog, reinterpret_cast<void **>(&dlg));
+		if (FAILED(hr) || !dlg) {
+			web_.post_json(protocol::make_error(pf.id, {"internal", "dialog_failed|"}));
+			return;
+		}
+		DWORD opts = 0;
+		dlg->GetOptions(&opts);
+		opts |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+		if (dir)
+			opts |= FOS_PICKFOLDERS;
+		else if (!save)
+			opts |= FOS_FILEMUSTEXIST;
+		dlg->SetOptions(opts);
+		std::vector<std::pair<std::wstring, std::wstring>> filters;
+		if (!dir)
+			filters = parse_filter(pf.filter);
+		std::vector<COMDLG_FILTERSPEC> specs;
+		for (const auto &f : filters)
+			specs.push_back({f.first.c_str(), f.second.c_str()});
+		if (!specs.empty())
+			dlg->SetFileTypes(static_cast<UINT>(specs.size()), specs.data());
+		if (!pf.default_path.empty()) {
+			// A file path opens its folder (with the name filled in); a folder opens itself.
+			std::filesystem::path p(widen(pf.default_path));
+			std::error_code ec;
+			const bool is_dir = std::filesystem::is_directory(p, ec);
+			const std::filesystem::path folder = is_dir ? p : p.parent_path();
+			IShellItem *item = nullptr;
+			if (!folder.empty() && SUCCEEDED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&item)))) {
+				dlg->SetFolder(item);
+				item->Release();
+			}
+			if (!is_dir && !dir && p.has_filename())
+				dlg->SetFileName(p.filename().c_str());
+		}
+		hr = dlg->Show(hwnd_);
+		if (SUCCEEDED(hr)) {
+			IShellItem *result = nullptr;
+			if (SUCCEEDED(dlg->GetResult(&result)) && result) {
+				PWSTR path = nullptr;
+				if (SUCCEEDED(result->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+					chosen = path;
+					CoTaskMemFree(path);
+				}
+				result->Release();
+			}
+		}
+		dlg->Release();
+		if (chosen.empty()) {
+			web_.post_json(protocol::make_error(pf.id, {"rejected", "cancelled|"}));
+			return;
+		}
+	}
+	std::wstring normalized = chosen;
+	for (auto &ch : normalized)
+		if (ch == L'\\')
+			ch = L'/'; // libobs plugins use forward slashes
+	OBSDataAutoRelease r = obs_data_create();
+	obs_data_set_string(r, "path", narrow(normalized).c_str());
+	web_.post_json(protocol::make_response(pf.id, r));
+}
+
+void DesktopApp::drain_events()
+{
+	while (auto e = queue_.pop()) {
+		if (engine_)
+			engine_->on_engine_event(*e);
+	}
+}
+
+void DesktopApp::layout()
+{
+	RECT rc;
+	GetClientRect(hwnd_, &rc);
+	web_.set_bounds(rc);
+}
+
+void DesktopApp::request_close(bool forced)
+{
+	if (shutting_down_)
+		return;
+	if (!forced && engine_ && engine_->ready()) {
+		const auto active = engine_->active_outputs();
+		const bool rec = engine_->recording_active();
+		if ((!active.empty() || rec) && web_ready_) {
+			// Ask the user first; the UI answers with app.quit.
+			OBSDataAutoRelease d = obs_data_create();
+			OBSDataArrayAutoRelease arr = obs_data_array_create();
+			for (const auto &id : active) {
+				OBSDataAutoRelease it = obs_data_create();
+				obs_data_set_string(it, "id", id.c_str());
+				obs_data_array_push_back(arr, it);
+			}
+			obs_data_set_array(d, "outputs", arr);
+			obs_data_set_bool(d, "recording", rec);
+			emit("app.closeRequested", d);
+			host_log::info("close requested while %zu output(s) active, recording=%s: asking the user", active.size(),
+				       rec ? "yes" : "no");
+			return;
+		}
+	}
+	begin_shutdown();
+}
+
+void DesktopApp::begin_shutdown()
+{
+	shutting_down_ = true;
+	shutdown_started_ms_ = GetTickCount64();
+	host_log::info("shutdown: stopping every output and the recording");
+	if (engine_ && engine_->ready())
+		engine_->stop_everything();
+	tick_shutdown();
+}
+
+void DesktopApp::tick_shutdown()
+{
+	const bool settled = !engine_ || !engine_->ready() || engine_->everything_settled();
+	OBSDataAutoRelease d = engine_ && engine_->ready() ? engine_->shutdown_progress() : obs_data_create();
+	obs_data_set_string(d, "phase", settled ? "releasing" : "stopping");
+	obs_data_set_double(d, "elapsedS", static_cast<double>(GetTickCount64() - shutdown_started_ms_) / 1000.0);
+	emit("app.shutdown", d);
+	if (settled)
+		PostMessageW(hwnd_, WM_APP + 11, 0, 0); // finish after this message returns
+}
+
+void DesktopApp::finish_shutdown()
+{
+	if (finished_)
+		return;
+	finished_ = true;
+	const auto t0 = GetTickCount64();
+	KillTimer(hwnd_, kTimerTick);
+	KillTimer(hwnd_, kTimerLevels);
+	KillTimer(hwnd_, kTimerStats);
+	preview_.destroy_display();
+	if (config_) {
+		config_->flush(); // scene / volume state of the active scene collection
+		config_->attach(nullptr);
+		// Its documents are obs_data objects: release them before obs_shutdown
+		// (otherwise libobs counts them in bnum_allocs). Commands are refused from here on.
+		config_.reset();
+	}
+	long leaks = 0;
+	if (engine_) {
+		engine_->release();
+		leaks = engine_->shutdown_runtime();
+		engine_.reset();
+	}
+	web_.close();
+	preview_.destroy_window();
+	host_log::info("shutdown: done in %llu ms after the close request (release %llu ms)",
+		       GetTickCount64() - shutdown_started_ms_, GetTickCount64() - t0);
+	host_log::info("RESULT ok app=desktop bnum_allocs=%ld", leaks);
+	DestroyWindow(hwnd_);
+}
+
+LRESULT CALLBACK DesktopApp::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+	if (msg == WM_NCCREATE) {
+		auto *create = reinterpret_cast<CREATESTRUCTW *>(lparam);
+		SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+		reinterpret_cast<DesktopApp *>(create->lpCreateParams)->hwnd_ = hwnd;
+	}
+	auto *self = reinterpret_cast<DesktopApp *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+	return self ? self->on_message(msg, wparam, lparam) : DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
+{
+	switch (msg) {
+	case EventQueue::kWakeMessage:
+		drain_events();
+		return 0;
+	case kInitEngineMessage:
+		init_engine();
+		return 0;
+	case WM_APP + 11:
+		finish_shutdown();
+		return 0;
+	case WM_APP + 12:
+		run_file_command();
+		return 0;
+	case WM_TIMER:
+		drain_events();
+		if (!engine_)
+			return 0;
+		if (wparam == kTimerTick) {
+			engine_->tick_100ms();
+			if (options_.exit_after_ms > 0 && ready_at_ms_ &&
+			    GetTickCount64() - ready_at_ms_ > static_cast<ULONGLONG>(options_.exit_after_ms) && !shutting_down_) {
+				host_log::info("exit-after-ms reached: closing (forced)");
+				request_close(true);
+			}
+		} else if (wparam == kTimerLevels) {
+			engine_->tick_levels();
+		} else if (wparam == kTimerStats) {
+			engine_->tick_1s();
+			if (config_)
+				config_->tick_1s();
+			if (shutting_down_ && !finished_)
+				tick_shutdown();
+		}
+		return 0;
+	case WM_SIZE:
+		layout();
+		return 0;
+	case WM_GETMINMAXINFO: {
+		auto *mmi = reinterpret_cast<MINMAXINFO *>(lparam);
+		const UINT dpi = GetDpiForWindow(hwnd_);
+		mmi->ptMinTrackSize.x = MulDiv(1024, static_cast<int>(dpi), 96);
+		mmi->ptMinTrackSize.y = MulDiv(640, static_cast<int>(dpi), 96);
+		return 0;
+	}
+	case WM_DPICHANGED: {
+		// Per-Monitor V2: take the size Windows suggests for the new monitor.
+		const RECT *r = reinterpret_cast<RECT *>(lparam);
+		SetWindowPos(hwnd_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+			     SWP_NOZORDER | SWP_NOACTIVATE);
+		host_log::info("dpi changed to %u", HIWORD(wparam));
+		return 0;
+	}
+	case WM_CLOSE:
+		request_close(wparam == 1);
+		return 0;
+	case WM_DESTROY:
+		PostQuitMessage(exit_code_);
+		return 0;
+	default:
+		return DefWindowProcW(hwnd_, msg, wparam, lparam);
+	}
+}

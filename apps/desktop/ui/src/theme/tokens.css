@@ -1,0 +1,82 @@
+/* Design tokens (Cycle 1 development theme, not the final brand design).
+   Components use only these variables; Cycle 2 can replace the whole look
+   by changing this file. */
+:root,
+[data-theme='dark'] {
+  --color-bg: #121316;
+  --color-surface: #1b1d22;
+  --color-surface-2: #23262d;
+  --color-surface-3: #2c3038;
+  --color-border: #343843;
+  --color-text: #e7e9ee;
+  --color-text-muted: #9aa1ae;
+  --color-text-disabled: #5d6370;
+  --color-accent: #4c8dff;
+  --color-accent-text: #ffffff;
+  --color-danger: #e5484d;
+  --color-warning: #f5a524;
+  --color-success: #30a46c;
+  --color-live: #e5484d;
+  --color-info: #3e8ed0;
+  --color-preview-bg: #0b0c0e;
+  --color-meter-low: #30a46c;
+  --color-meter-mid: #f5a524;
+  --color-meter-high: #e5484d;
+  --color-overlay: rgb(0 0 0 / 55%);
+
+  --font-family: 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, monospace;
+  --font-size-xs: 11px;
+  --font-size-sm: 12px;
+  --font-size-md: 13px;
+  --font-size-lg: 15px;
+  --font-weight-strong: 600;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --border-width: 1px;
+
+  --size-topbar: 36px;
+  --size-statusbar: 26px;
+  --size-control: 28px;
+  --size-sidebar: 260px;
+  --size-outputs: 380px;
+  --size-bottom: 240px;
+  --size-meter: 6px;
+  --size-dot: 8px;
+  --size-splitter: 8px;
+  --size-preview-min-width: 240px;
+  --size-panel-min: 72px;
+  --size-menu-min-width: 180px;
+  --size-tooltip-max-width: 320px;
+  --size-dialog-wide: 900px;
+  --size-dialog-chrome: 160px;
+  --layout-split-default: 0.4; /* share of the scenes panel in the left column */
+  --shadow-popup: 0 8px 24px rgb(0 0 0 / 35%);
+}
+
+[data-theme='light'] {
+  --color-bg: #eef0f4;
+  --color-surface: #ffffff;
+  --color-surface-2: #f4f5f8;
+  --color-surface-3: #e8eaf0;
+  --color-border: #d3d7df;
+  --color-text: #1d2129;
+  --color-text-muted: #5b6270;
+  --color-text-disabled: #a3a9b5;
+  --color-preview-bg: #1b1d22;
+  --color-overlay: rgb(20 24 32 / 40%);
+}
+
+/* Phase 5.2: scene/source management (both themes) */
+:root {
+  --size-props-panel: 440px;
+  --size-type-tile: 150px;
+  --size-existing-list: 220px;
+  --size-number-input: 90px;
+}

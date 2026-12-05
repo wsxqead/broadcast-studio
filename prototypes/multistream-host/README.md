@@ -6,12 +6,12 @@
 
 | 파일 | 역할 |
 |---|---|
-| `src/encoder_manager.*` | `EncoderProfile`(공유 판단 키) + `EncoderManager`(인코더 생성·공유·사용자 추적·해제) |
-| `src/output_session.*` | `Destination`(대상 설정) + `OutputSession`(대상 1개의 세션·상태 머신·통계·Watchdog, 전용 작업 스레드) |
-| `src/serial_worker.*` | 대상별 직렬 작업 스레드 (start/stop/release가 같은 대상 안에서 순서대로 실행) |
-| `src/multistream_controller.*` | 대상 등록·제거, 전체 시작/종료, 이벤트 분배 |
+| `core/encoder/encoder_manager.*` (Phase 4에 `core/`로 이동) | `EncoderProfile`(공유 판단 키) + `EncoderManager`(인코더 생성·공유·사용자 추적·해제) |
+| `core/output/output_session.*` | `Destination`(대상 설정) + `OutputSession`(대상 1개의 세션·상태 머신·통계·Watchdog, 전용 작업 스레드) |
+| `core/output/serial_worker.*` | 대상별 직렬 작업 스레드 (start/stop/release가 같은 대상 안에서 순서대로 실행) |
+| `core/multistream/multistream_controller.*` | 대상 등록·제거, 전체 시작/종료, 이벤트 분배 |
 | `src/main.cpp` | 시나리오 실행기 + 대화형 콘솔 |
-| (공용) `../libobs-host/src/*` | `libobs-host-common`: 로그, libobs 런타임, 장면, 미리보기, 이벤트 큐 |
+| (공용) `libobs-host-common` + `bs_core` | 테스트 장면·Win32 미리보기 창(libobs-host) + 엔진 계층(`core/`: 로그, libobs 런타임, 이벤트 큐, 인코더, 출력, 멀티 송출) |
 
 ## 빌드·런타임
 
