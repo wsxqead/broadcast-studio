@@ -1,5 +1,20 @@
 # 08. 로컬 개발 환경 조사와 구성 계획
 
+> **2026-12-05 갱신 (Phase 1 실측)**: 아래 §2·§4는 Phase 0 시점(설치 전) 조사이다. 현재 설치 상태는 다음과 같다.
+>
+> | 도구 | 상태 | 위치 / 버전 |
+> |---|---|---|
+> | VS Build Tools 2026 | ✅ 설치 | `I:\devtools\VS\18\BuildTools`, 18.12.1, MSVC 14.44.35207(v143) + 14.52.37025(v145), ATL |
+> | Windows SDK | ✅ 설치 | `C:\Program Files (x86)\Windows Kits\10`, 10.0.26100.0 (1.68GB, C:에 고정) |
+> | CMake | ✅ portable | `I:\devtools\cmake-4.4.4\bin\cmake.exe` (PATH 미등록) |
+> | MediaMTX | ✅ portable | `I:\devtools\mediamtx\v1.22.1`, 설정 `I:\devtools\mediamtx\config\local-rtmp.yml` |
+> | FFmpeg(ffprobe, 검증용) | ✅ portable | `I:\devtools\ffmpeg\ffmpeg-n9.1-latest-win64-lgpl-9.1\bin` (LGPL 빌드, FFmpeg-Builds) |
+> | OBS 33.0.3 소스 / 빌드 | ✅ | `I:\references\obs-studio` (f2aa9ce6) / `I:\build\obs-studio-33.0.3` |
+>
+> 실제 디스크: I: 약 13.1GB(references 3.22, devtools 5.34, build 2.90, caches 1.52, test-media 0.08), C: Windows SDK 1.68GB + VS Installer 0.17GB. Phase 0 추정치(I: 25~45GB, C: 5~10GB)보다 작았다.
+> 추가 발견: 기본 마이크(입력 장치) 없음, `python` 명령은 Store 별칭(`py` 사용), cmd `NoDefaultCurrentDirectoryInExePath=1`.
+> 상세: [12-phase1-execution-log.md](12-phase1-execution-log.md), 재현 절차: [13-windows-build-guide.md](13-windows-build-guide.md)
+
 - 조사일: 2026-12-04
 - 조사 방법: 읽기 전용 명령(PowerShell `Get-CimInstance`, `Get-Command`, 레지스트리 조회, 각 도구 `--version`). **설치·제거·환경변수 변경·관리자 권한 작업은 하지 않았다.**
 
@@ -50,7 +65,7 @@
 
 ## 3. 발견된 위험 요소
 
-1. **저장소 경로가 OneDrive 동기화 폴더 + 한글·공백 포함** (`C:\Users\zsx52\OneDrive\바탕 화면\fansite\broadcast-studio`)
+1. **저장소 경로가 OneDrive 동기화 폴더 + 한글·공백 포함** (`%USERPROFILE%\OneDrive\바탕 화면\...\broadcast-studio`)
    - OneDrive는 빌드 중 생성되는 수만 개의 파일을 동기화하려 해 성능 저하·파일 잠금·충돌을 일으킬 수 있다.
    - 한글/공백 경로는 일부 C/C++ 빌드 스크립트·도구에서 문제를 일으키는 경우가 있다(💡 일반적 경험, 해당 도구별 확인 필요).
    - **권장**: 문서 저장소는 현재 위치 유지 가능. 그러나 **OBS 소스·빌드 산출물·_reference 대용량 소스·향후 C++ 빌드 디렉터리는 `I:\dev\` 같은 ASCII 경로**에 둔다. 장기적으로는 이 저장소 자체도 OneDrive 밖(예: `I:\dev\broadcast-studio`)으로 옮기는 것을 권장(소유자 결정).

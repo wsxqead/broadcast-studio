@@ -1,0 +1,77 @@
+#pragma once
+
+#include <obs.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+// Everything that decides whether two outputs can share an encoder.
+// Video and audio are compared separately: two destinations may share the
+// audio encoder while needing different video encoders.
+struct EncoderProfile {
+	std::string video_kind = "nvenc"; // nvenc | hevc | x264
+	uint32_t width = 1920;            // encoded size; scaled on the GPU if it differs from the canvas output
+	uint32_t height = 1080;
+	uint32_t fps_divisor = 1; // libobs only supports integer divisors of the canvas fps
+	int video_bitrate_kbps = 6000;
+	std::string rate_control = "cbr";
+	int keyint_sec = 2;
+	std::string preset = "p5"; // NVENC preset; x264 always uses "veryfast" here
+	int audio_bitrate_kbps = 160;
+	size_t audio_track = 0; // libobs mixer index
+	// Scale on the GPU (obs_encoder_set_gpu_scale_type) instead of libobs' CPU
+	// scaler. Only used for NVENC/HEVC and only when width/height differ from
+	// the canvas output. Phase 3 measurement (OBS 33.0.3): NVENC with CPU
+	// scaling falls back to the non-texture encoder and the server receives
+	// UNSCALED 1920x1080 frames; GPU scaling delivers the requested size.
+	// Set false only to reproduce that finding.
+	bool gpu_scale = true;
+
+	std::string video_key() const;
+	std::string audio_key() const;
+};
+
+// Creates and shares encoders by profile key, and tracks which destinations
+// use them. Two kinds of references exist and are kept apart:
+//  - libobs references: each OBSEncoder copy held by a session runtime keeps
+//    the libobs object alive; libobs also tracks active outputs internally
+//    (an encoder keeps running until its last output stops).
+//  - manager bookkeeping: `users` only records which destinations asked for
+//    the encoder. Dropping the manager entry releases the manager's own
+//    libobs reference; the object is destroyed when the last runtime lets go.
+class EncoderManager {
+public:
+	struct Acquired {
+		OBSEncoder video;
+		OBSEncoder audio;
+		bool video_shared = false;
+		bool audio_shared = false;
+	};
+
+	std::optional<Acquired> acquire(const EncoderProfile &profile, const std::string &user);
+	void release(const std::string &user);
+	void release_all();
+	void log_state(const char *when) const;
+	size_t video_encoder_count() const { return video_.size(); }
+	size_t users_of(obs_encoder_t *encoder) const;
+
+private:
+	struct Entry {
+		std::string key;
+		OBSEncoderAutoRelease encoder;
+		std::set<std::string> users;
+	};
+
+	obs_encoder_t *create_video(const EncoderProfile &profile);
+	obs_encoder_t *create_audio(const EncoderProfile &profile);
+	static Entry *find(std::vector<std::unique_ptr<Entry>> &list, const std::string &key);
+	static void drop_user(std::vector<std::unique_ptr<Entry>> &list, const std::string &user, const char *kind);
+
+	std::vector<std::unique_ptr<Entry>> video_;
+	std::vector<std::unique_ptr<Entry>> audio_;
+	int created_ = 0;
+};

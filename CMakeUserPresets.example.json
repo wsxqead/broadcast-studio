@@ -1,0 +1,18 @@
+{
+  "version": 8,
+  "configurePresets": [
+    {
+      "name": "local",
+      "displayName": "Local (copy this file to CMakeUserPresets.json and edit paths)",
+      "inherits": "windows-x64-base",
+      "binaryDir": "D:/build/broadcast-studio",
+      "cacheVariables": {
+        "OBS_SOURCE_DIR": {"type": "PATH", "value": "D:/references/obs-studio"},
+        "OBS_BUILD_DIR": {"type": "PATH", "value": "D:/build/obs-studio-33.0.3"}
+      }
+    }
+  ],
+  "buildPresets": [
+    {"name": "local", "configurePreset": "local", "configuration": "RelWithDebInfo"}
+  ]
+}

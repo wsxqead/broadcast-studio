@@ -1,0 +1,18 @@
+{
+  "version": 8,
+  "cmakeMinimumRequired": {"major": 3, "minor": 28, "patch": 0},
+  "configurePresets": [
+    {
+      "name": "windows-x64-base",
+      "hidden": true,
+      "description": "Matches the OBS 33.0.3 windows-x64 preset: VS 2026 generator, MSVC v143 14.44, Windows SDK 10.0.26100. Paths are supplied by CMakeUserPresets.json.",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"},
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64,version=10.0.26100.0",
+      "toolset": "v143,version=14.44",
+      "cacheVariables": {
+        "OBS_BUILD_CONFIG": {"type": "STRING", "value": "RelWithDebInfo"}
+      }
+    }
+  ]
+}

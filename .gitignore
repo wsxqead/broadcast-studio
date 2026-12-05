@@ -28,6 +28,13 @@ Thumbs.db
 desktop.ini
 .DS_Store
 
+# 하네스 개인 경로 설정 (local.env.example.ps1을 복사해 사용)
+tests/harness/local.env.ps1
+
+# 테스트 산출물 (생성 자산·실행 결과는 BS_TEST_ROOT에 쓰지만 실수로 저장소에 생길 때 대비)
+*.wav
+test-pattern.png
+
 # 로컬 비밀정보 (스트림 키, 토큰 등은 절대 커밋하지 않는다)
 .env
 .env.*

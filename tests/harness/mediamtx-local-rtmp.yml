@@ -1,0 +1,38 @@
+# broadcast-studio local streaming test config (localhost only)
+# Every protocol that MediaMTX v1.22.1 enables by default is disabled
+# explicitly; only RTMP and the API listen, and only on 127.0.0.1.
+# The log file is relative to the server's working directory.
+logLevel: info
+logDestinations: [stdout, file]
+logFile: mediamtx.log
+
+api: true
+apiAddress: 127.0.0.1:9997
+metrics: false
+pprof: false
+playback: false
+
+rtsp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+
+rtmp: true
+rtmpEncryption: "no"
+rtmpAddress: 127.0.0.1:1935
+
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: publish
+        path:
+      - action: read
+        path:
+      - action: api
+
+paths:
+  all_others:
