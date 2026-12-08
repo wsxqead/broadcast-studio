@@ -4,24 +4,23 @@
 
 #include <cstdio>
 
-namespace {
-
-const char *video_encoder_id(const std::string &kind)
+const char *EncoderManager::video_encoder_id(const std::string &kind)
 {
 	if (kind == "hevc")
 		return "obs_nvenc_hevc_tex";
+	if (kind == "av1")
+		return "obs_nvenc_av1_tex"; // registered only when the GPU can encode AV1
 	if (kind == "x264")
 		return "obs_x264";
 	return "obs_nvenc_h264_tex";
 }
 
-} // namespace
-
 std::string EncoderProfile::video_key() const
 {
 	char buf[256];
+	const std::string rc = rate_control == "cqp" ? "cqp" + std::to_string(cq_level) : rate_control;
 	std::snprintf(buf, sizeof(buf), "%s|%ux%u|div%u|%dk|%s|kf%d|%s|%s", video_kind.c_str(), width, height,
-		      fps_divisor, video_bitrate_kbps, rate_control.c_str(), keyint_sec,
+		      fps_divisor, video_bitrate_kbps, rc.c_str(), keyint_sec,
 		      video_kind == "x264" ? "veryfast" : preset.c_str(),
 		      (gpu_scale && video_kind != "x264") ? "gpuscale" : "cpuscale");
 	return buf;
@@ -48,11 +47,21 @@ obs_encoder_t *EncoderManager::create_video(const EncoderProfile &p)
 	OBSDataAutoRelease s = obs_data_create();
 	obs_data_set_int(s, "bitrate", p.video_bitrate_kbps);
 	obs_data_set_int(s, "keyint_sec", p.keyint_sec);
+	// Rate control names of the plugins (OBS 33.0.3): NVENC "CBR"/"VBR"/"CQP"
+	// (+ "cqp", "max_bitrate"), x264 "CBR"/"VBR"/"CRF" (+ "crf"). NVENC
+	// compares "CBR" case-sensitively for H.264 buffering SEI (nvenc.c), so the
+	// upper-case name is sent (Phase 5.3 and earlier sent "cbr": same rate
+	// control mode, without that SEI).
+	const bool vbr = p.rate_control == "vbr", cq = p.rate_control == "cqp";
 	if (p.video_kind == "x264") {
-		obs_data_set_string(s, "rate_control", "CBR");
+		obs_data_set_string(s, "rate_control", cq ? "CRF" : vbr ? "VBR" : "CBR");
+		obs_data_set_int(s, "crf", p.cq_level);
 		obs_data_set_string(s, "preset", "veryfast");
 	} else {
-		obs_data_set_string(s, "rate_control", p.rate_control.c_str());
+		obs_data_set_string(s, "rate_control", cq ? "CQP" : vbr ? "VBR" : "CBR");
+		obs_data_set_int(s, "cqp", p.cq_level);
+		if (vbr)
+			obs_data_set_int(s, "max_bitrate", p.video_bitrate_kbps * 3 / 2);
 		obs_data_set_string(s, "preset", p.preset.c_str());
 	}
 	const std::string name = "ms_video_" + std::to_string(++created_);
@@ -87,7 +96,8 @@ obs_encoder_t *EncoderManager::create_audio(const EncoderProfile &p)
 	return enc;
 }
 
-std::optional<EncoderManager::Acquired> EncoderManager::acquire(const EncoderProfile &profile, const std::string &user)
+std::optional<EncoderManager::Acquired> EncoderManager::acquire(const EncoderProfile &profile, const std::string &user,
+								 const std::vector<size_t> &extra_tracks)
 {
 	Acquired result;
 
@@ -117,8 +127,33 @@ std::optional<EncoderManager::Acquired> EncoderManager::acquire(const EncoderPro
 		audio = audio_.back().get();
 	}
 
+	// Further tracks (a recording with separate audio tracks): one encoder per
+	// mixer index, found or created by the same key rule.
+	std::vector<Entry *> extra;
+	for (size_t track : extra_tracks) {
+		EncoderProfile tp = profile;
+		tp.audio_track = track;
+		Entry *e = find(audio_, tp.audio_key());
+		if (!e) {
+			obs_encoder_t *enc = create_audio(tp);
+			if (!enc) {
+				host_log::error("audio encoder (track %zu) create failed for %s", track + 1, user.c_str());
+				drop_user(video_, "", "video");
+				drop_user(audio_, "", "audio");
+				return std::nullopt;
+			}
+			audio_.push_back(std::make_unique<Entry>(Entry{tp.audio_key(), enc, {}}));
+			e = audio_.back().get();
+		}
+		extra.push_back(e);
+	}
+
 	video->users.insert(user);
 	audio->users.insert(user);
+	for (Entry *e : extra) {
+		e->users.insert(user);
+		result.audio_extra.emplace_back(e->encoder.Get());
+	}
 	result.video = video->encoder.Get(); // OBSEncoder copy = new libobs reference
 	result.audio = audio->encoder.Get();
 	host_log::info("encoders for %s: video=%s (%s, users=%zu) audio=%s (%s, users=%zu)", user.c_str(),

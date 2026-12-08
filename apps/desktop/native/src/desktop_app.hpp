@@ -6,8 +6,10 @@
 // the event queue, which wakes this window with a posted message.
 
 #include "config_service.hpp"
+#include "dock_host.hpp"
 #include "engine_controller.hpp"
 #include "event_queue.hpp"
+#include "hotkeys.hpp"
 #include "preview_host.hpp"
 #include "webview_host.hpp"
 
@@ -21,10 +23,12 @@ struct AppOptions {
 	std::wstring ui_dir;
 	std::wstring dev_url;
 	std::wstring webview_data_dir;
+	std::wstring dock_data_dir; // browser docks: a separate WebView2 user data folder (Phase 5.5)
 	std::string assets_dir;
 	std::string recordings_dir;
 	bool browser = true;
 	bool qt_app = false;
+	int simulate_webview_failure = 0; // test only (mock of WebView2 start-up failures, docs/32)
 	int exit_after_ms = 0; // test automation: close (forced) this long after the engine is ready
 	std::wstring settings_dir; // empty: %APPDATA%\<product>\settings
 	std::wstring dialog_file;  // test automation: answer export/import file dialogs with this path
@@ -44,7 +48,7 @@ private:
 
 	void init_engine();
 	void on_web_message(const std::string &json);
-	void on_preview_pointer(const PreviewHost::Pointer &p);
+	LPCWSTR on_preview_pointer(const PreviewHost::Pointer &p);
 	void emit(const char *event, obs_data_t *data);
 	void drain_events();
 	void layout();
@@ -52,6 +56,8 @@ private:
 	void begin_shutdown();
 	void tick_shutdown();
 	void finish_shutdown();
+	bool handle_hotkey_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
+	void apply_hotkeys(); // from the settings at startup
 
 	AppOptions options_;
 	EventQueue queue_;
@@ -59,6 +65,8 @@ private:
 	WebViewHost web_;
 	std::unique_ptr<EngineController> engine_;
 	std::unique_ptr<ConfigService> config_;
+	DockHost docks_;           // after config_: destroyed first (its windows are children of hwnd_)
+	hotkeys::Service hotkeys_;
 	struct PendingFileCommand {
 		int64_t id;
 		std::string cmd;

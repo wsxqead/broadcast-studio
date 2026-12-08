@@ -2,15 +2,22 @@
 
 #include "credential_store.hpp"
 #include "host_log.hpp"
+#include "platform_adapters.hpp"
+#include "source_filters.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <tuple>
 
 #include <windows.h>
+
+#include "audio_source.hpp"
+#include "global_audio.hpp"
 
 namespace fs = std::filesystem;
 
@@ -116,6 +123,7 @@ void encoder_defaults(obs_data_t *doc, int w, int h, int divisor, int kbps)
 	obs_data_set_obj(doc, "video", v);
 	OBSDataAutoRelease a = obs_data_create();
 	obs_data_set_int(a, "bitrateKbps", 160);
+	obs_data_set_int(a, "track", 1); // Phase 5.4: mixer track sent to the destination
 	obs_data_set_obj(doc, "audio", a);
 }
 
@@ -192,15 +200,29 @@ bool valid_name(const std::string &n)
 	return true;
 }
 
-bool media_fields(obs_data_t *in, obs_data_t *out, protocol::Error &e)
+// Video/audio encoding fields of a stream preset (recording = false) or a
+// recording preset (Phase 5.4: more encoders, rate control, audio tracks).
+bool media_fields(obs_data_t *in, obs_data_t *out, protocol::Error &e, bool recording = false)
 {
 	OBSDataAutoRelease vin = obs_data_get_obj(in, "video");
 	if (vin) {
 		OBSDataAutoRelease v = child(out, "video");
-		if (!str_one_of(vin, v, "encoder", {"nvenc", "x264"}, e) || !int_field(vin, v, "width", 256, 3840, true, e) ||
-		    !int_field(vin, v, "height", 144, 2160, true, e) || !int_field(vin, v, "fpsDivisor", 1, 4, false, e) ||
-		    !int_field(vin, v, "bitrateKbps", 300, 50000, false, e) || !int_field(vin, v, "keyintSec", 1, 10, false, e))
+		const bool enc_ok = recording ? str_one_of(vin, v, "encoder", {"nvenc", "hevc", "av1", "x264"}, e)
+					      : str_one_of(vin, v, "encoder", {"nvenc", "x264"}, e);
+		if (!enc_ok || !int_field(vin, v, "width", 256, 3840, true, e) || !int_field(vin, v, "height", 144, 2160, true, e) ||
+		    !int_field(vin, v, "fpsDivisor", 1, 4, false, e) || !int_field(vin, v, "bitrateKbps", 300, 50000, false, e) ||
+		    !int_field(vin, v, "keyintSec", 1, 10, false, e))
 			return false;
+		if (recording && (!str_one_of(vin, v, "rateControl", {"cbr", "vbr", "cqp"}, e) ||
+				  !int_field(vin, v, "cqLevel", 1, 51, false, e)))
+			return false;
+		// Only encoders this runtime registered (NVENC registers what the GPU can encode).
+		const std::string enc = str(v, "encoder");
+		if (recording && obs_initialized() && !enc.empty() &&
+		    !obs_get_encoder_codec(EncoderManager::video_encoder_id(enc))) {
+			fail(e, "invalid_params", "encoder_unavailable", enc);
+			return false;
+		}
 		obs_data_set_obj(out, "video", v);
 	}
 	OBSDataAutoRelease ain = obs_data_get_obj(in, "audio");
@@ -208,6 +230,32 @@ bool media_fields(obs_data_t *in, obs_data_t *out, protocol::Error &e)
 		OBSDataAutoRelease a = child(out, "audio");
 		if (!one_of(ain, a, "bitrateKbps", {64, 96, 128, 160, 192, 256, 320}, e))
 			return false;
+		if (!recording && !int_field(ain, a, "track", 1, 6, false, e))
+			return false;
+		if (recording && has(ain, "tracks")) {
+			// [1..6], at least one, no repeats (sorted).
+			OBSDataArrayAutoRelease arr = obs_data_get_array(ain, "tracks");
+			std::set<long long> tracks;
+			for (size_t i = 0; arr && i < obs_data_array_count(arr); ++i) {
+				OBSDataAutoRelease it = obs_data_array_item(arr, i);
+				const long long t = obs_data_get_int(it, "track");
+				if (t < 1 || t > 6 || !tracks.insert(t).second) {
+					fail(e, "invalid_params", "invalid", "tracks");
+					return false;
+				}
+			}
+			if (tracks.empty()) {
+				fail(e, "invalid_params", "invalid", "tracks");
+				return false;
+			}
+			OBSDataArrayAutoRelease clean = obs_data_array_create();
+			for (long long t : tracks) {
+				OBSDataAutoRelease it = obs_data_create();
+				obs_data_set_int(it, "track", t);
+				obs_data_array_push_back(clean, it);
+			}
+			obs_data_set_array(a, "tracks", clean);
+		}
 		obs_data_set_obj(out, "audio", a);
 	}
 	return true;
@@ -218,14 +266,79 @@ EncoderProfile encoder_profile(obs_data_t *preset)
 	OBSDataAutoRelease v = obs_data_get_obj(preset, "video");
 	OBSDataAutoRelease a = obs_data_get_obj(preset, "audio");
 	EncoderProfile p;
-	p.video_kind = str(v, "encoder") == "x264" ? "x264" : "nvenc";
+	const std::string enc = str(v, "encoder");
+	p.video_kind = enc == "x264" || enc == "hevc" || enc == "av1" ? enc : "nvenc";
 	p.width = static_cast<uint32_t>(num(v, "width", 1920));
 	p.height = static_cast<uint32_t>(num(v, "height", 1080));
 	p.fps_divisor = static_cast<uint32_t>(num(v, "fpsDivisor", 1));
 	p.video_bitrate_kbps = static_cast<int>(num(v, "bitrateKbps", 6000));
 	p.keyint_sec = static_cast<int>(num(v, "keyintSec", 2));
+	const std::string rc = str(v, "rateControl");
+	p.rate_control = rc == "vbr" || rc == "cqp" ? rc : "cbr";
+	p.cq_level = static_cast<int>(num(v, "cqLevel", 23));
 	p.audio_bitrate_kbps = static_cast<int>(num(a, "bitrateKbps", 160));
+	p.audio_track = static_cast<size_t>(std::clamp<long long>(num(a, "track", 1), 1, 6) - 1);
 	return p;
+}
+
+// Recording audio tracks as libobs mixer indices (default: track 1).
+std::vector<size_t> recording_tracks(obs_data_t *preset)
+{
+	OBSDataAutoRelease a = obs_data_get_obj(preset, "audio");
+	OBSDataArrayAutoRelease arr = obs_data_get_array(a, "tracks");
+	std::vector<size_t> out;
+	for (size_t i = 0; arr && i < obs_data_array_count(arr); ++i) {
+		OBSDataAutoRelease it = obs_data_array_item(arr, i);
+		const long long t = obs_data_get_int(it, "track");
+		if (t >= 1 && t <= 6 && std::find(out.begin(), out.end(), static_cast<size_t>(t - 1)) == out.end())
+			out.push_back(static_cast<size_t>(t - 1));
+	}
+	if (out.empty())
+		out.push_back(0);
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+// Device id of an audio preset: "disabled", "default" or a WASAPI endpoint id.
+bool device_field(obs_data_t *in, obs_data_t *out, const char *k, bool allow_disabled, protocol::Error &e)
+{
+	if (!has(in, k))
+		return true;
+	const std::string v = str(in, k);
+	bool ok = !v.empty() && v.size() <= 512 && (allow_disabled || v != "disabled");
+	for (unsigned char c : v)
+		if (c < 0x20 || c == 0x7F)
+			ok = false;
+	if (!ok) {
+		fail(e, "invalid_params", "invalid", k);
+		return false;
+	}
+	obs_data_set_string(out, k, v.c_str());
+	return true;
+}
+
+// Saved state of a global audio channel: {volumeDb, muted, audio:{...}, filters:[...]}.
+bool channel_state_ok(obs_data_t *s)
+{
+	if (!s)
+		return true;
+	if (has(s, "volumeDb")) {
+		const double db = obs_data_get_double(s, "volumeDb");
+		if (!std::isfinite(db) || db < -96.0 || db > 0.0)
+			return false;
+	}
+	OBSDataAutoRelease adv = obs_data_get_obj(s, "audio");
+	audio_source::Advanced a;
+	std::string bad;
+	if (adv && !audio_source::from_json(adv, a, bad))
+		return false;
+	OBSDataArrayAutoRelease filters = obs_data_get_array(s, "filters");
+	for (size_t i = 0; filters && i < obs_data_array_count(filters); ++i) {
+		OBSDataAutoRelease f = obs_data_array_item(filters, i);
+		if (!source_filters::filter_type_allowed(str(f, "type")) || str(f, "name").empty())
+			return false;
+	}
+	return !filters || obs_data_array_count(filters) <= source_filters::kMaxFilters;
 }
 
 std::vector<std::string> output_ids(obs_data_t *profile, std::map<std::string, bool> *enabled = nullptr)
@@ -347,8 +460,11 @@ void ConfigService::create_dev_template()
 		encoder_defaults(p, l.w, l.h, l.div, l.kbps);
 		obs_data_set_string(p, "template", "dev-local");
 		store_.save("streamPreset", id, p, err);
-		// Fake key of the local test server, stored like a real key (Credential Manager).
-		credential_store::set(id, l.key, err);
+		// Fake key of the local test server, stored like a real key (Credential
+		// Manager). Marked as a test key; the target name (not secret) is logged
+		// so a test run can remove exactly what it created (--purge-credentials).
+		credential_store::set(id, l.key, err, "test key (development template)");
+		host_log::info("credentials: test key created: %s", credential_store::target_of(id).c_str());
 		OBSDataAutoRelease o = obs_data_create();
 		obs_data_set_string(o, "streamPresetId", id.c_str());
 		obs_data_set_bool(o, "enabled", true);
@@ -429,14 +545,30 @@ obs_data_t *ConfigService::new_document(const std::string &kind) const
 		obs_data_set_obj(d, "reconnect", rc);
 	} else if (kind == "recordingPreset") {
 		obs_data_set_string(d, "name", "새 녹화 설정");
-		obs_data_set_string(d, "container", "mp4");
+		// MKV: a recording cut off by a crash or power loss stays playable up
+		// to the last written data (Phase 5.4, D-58). MP4/MOV remain selectable.
+		obs_data_set_string(d, "container", "mkv");
 		obs_data_set_string(d, "fileNamePattern", "rec-%Y%m%d-%H%M%S");
+		obs_data_set_string(d, "encoderMode", "own");
+		obs_data_set_string(d, "streamPresetId", "");
 		encoder_defaults(d, 1920, 1080, 1, 6000);
+		OBSDataAutoRelease v = obs_data_get_obj(d, "video");
+		obs_data_set_string(v, "rateControl", "cbr");
+		obs_data_set_int(v, "cqLevel", 23);
+		OBSDataAutoRelease a = obs_data_get_obj(d, "audio");
+		obs_data_erase(a, "track");
+		OBSDataArrayAutoRelease tracks = obs_data_array_create();
+		OBSDataAutoRelease t1 = obs_data_create();
+		obs_data_set_int(t1, "track", 1);
+		obs_data_array_push_back(tracks, t1);
+		obs_data_set_array(a, "tracks", tracks);
 	} else if (kind == "audioPreset") {
 		obs_data_set_string(d, "name", "새 오디오 설정");
 		obs_data_set_int(d, "sampleRate", 48000);
+		// Nothing is captured until the user picks a device (privacy).
 		obs_data_set_string(d, "desktopDevice", "disabled");
 		obs_data_set_string(d, "micDevice", "disabled");
+		obs_data_set_string(d, "monitoringDevice", "default");
 	} else if (kind == "sceneCollection") {
 		obs_data_set_string(d, "name", "새 장면 컬렉션");
 		OBSDataArrayAutoRelease src = obs_data_array_create();
@@ -454,6 +586,43 @@ obs_data_t *ConfigService::new_document(const std::string &kind) const
 		obs_data_set_bool(d, "previewEnabled", true);
 	}
 	return d;
+}
+
+// ---------------------------------------------------------------- Phase 5.5
+
+obs_data_array_t *ConfigService::workspace_docks() const
+{
+	obs_data_t *ws = store_.get("workspace", str(store_.app(), "lastWorkspaceId"));
+	obs_data_array_t *arr = ws ? obs_data_get_array(ws, "docks") : nullptr;
+	return arr ? arr : obs_data_array_create();
+}
+
+void ConfigService::save_workspace_docks(obs_data_array_t *docks)
+{
+	std::string id = str(store_.app(), "lastWorkspaceId");
+	obs_data_t *base = store_.get("workspace", id);
+	if (!base) {
+		host_log::error("settings: no active workspace, docks not saved");
+		return;
+	}
+	OBSDataAutoRelease doc = deep_copy(base);
+	obs_data_set_array(doc, "docks", docks);
+	protocol::Error err;
+	if (!save("workspace", id, doc, err))
+		host_log::error("settings: docks not saved (%s)", err.message.c_str());
+}
+
+obs_data_array_t *ConfigService::hotkeys() const
+{
+	obs_data_array_t *arr = obs_data_get_array(store_.app(), "hotkeys");
+	return arr ? arr : obs_data_array_create();
+}
+
+bool ConfigService::set_hotkeys(obs_data_array_t *list, std::string &error)
+{
+	OBSDataAutoRelease app = deep_copy(store_.app());
+	obs_data_set_array(app, "hotkeys", list);
+	return store_.save_app(app, error);
 }
 
 std::string ConfigService::unique_name(const std::string &kind, const std::string &wanted, const std::string &except_id) const
@@ -506,6 +675,8 @@ Destination ConfigService::stream_destination(obs_data_t *preset, bool enabled, 
 	blocked.clear();
 	if (!credential_store::get(d.id, d.key)) // in memory only, for the output settings
 		blocked = "no_key|" + d.name;
+	else if (!platform_adapters::server_problem(d.server).empty()) // empty / malformed address (Phase 6)
+		blocked = "no_server|" + d.name;
 	return d;
 }
 
@@ -516,7 +687,49 @@ Destination ConfigService::recording_destination(obs_data_t *preset) const
 	d.name = str(preset, "name");
 	d.kind = "record";
 	d.profile = encoder_profile(preset);
+	// "stream": the video encoding of a stream preset. Same settings = same
+	// encoder key, so the EncoderManager shares the running encoder (D-29).
+	if (str(preset, "encoderMode") == "stream") {
+		if (obs_data_t *sp = store_.get("streamPreset", str(preset, "streamPresetId"))) {
+			const EncoderProfile s = encoder_profile(sp);
+			d.profile.video_kind = s.video_kind;
+			d.profile.width = s.width;
+			d.profile.height = s.height;
+			d.profile.fps_divisor = s.fps_divisor;
+			d.profile.video_bitrate_kbps = s.video_bitrate_kbps;
+			d.profile.rate_control = s.rate_control;
+			d.profile.cq_level = s.cq_level;
+			d.profile.keyint_sec = s.keyint_sec;
+			d.profile.audio_bitrate_kbps = s.audio_bitrate_kbps;
+		}
+	}
+	const auto tracks = recording_tracks(preset);
+	d.profile.audio_track = tracks.front();
+	d.extra_audio_tracks.assign(tracks.begin() + 1, tracks.end());
+	const std::string c = str(preset, "container");
+	d.record_format = c.empty() ? "mp4" : c; // Phase 5.1 files: hybrid MP4
 	return d;
+}
+
+AudioSpec ConfigService::audio_spec(const std::string &id) const
+{
+	AudioSpec a;
+	obs_data_t *preset = store_.get("audioPreset", id);
+	if (!preset)
+		return a;
+	a.preset_id = id;
+	const auto dev = [&](const char *k, const char *def) {
+		const std::string v = str(preset, k);
+		return v.empty() ? std::string(def) : v;
+	};
+	a.desktop_device = dev("desktopDevice", "disabled");
+	a.mic_device = dev("micDevice", "disabled");
+	a.monitoring_device = dev("monitoringDevice", "default");
+	OBSDataAutoRelease ch = obs_data_get_obj(preset, "channels");
+	OBSDataAutoRelease desk = obs_data_get_obj(ch, "desktop"), mic = obs_data_get_obj(ch, "mic");
+	a.desktop_state = OBSData(desk.Get());
+	a.mic_state = OBSData(mic.Get());
+	return a;
 }
 
 bool ConfigService::build_spec(obs_data_t *profile, ContentSpec &out, std::string &error) const
@@ -548,6 +761,7 @@ bool ConfigService::build_spec(obs_data_t *profile, ContentSpec &out, std::strin
 	}
 	out.recording = recording_destination(rec);
 	out.recording_pattern = str(rec, "fileNamePattern");
+	out.audio = audio_spec(str(profile, "audioPresetId"));
 	return true;
 }
 
@@ -598,18 +812,60 @@ void ConfigService::after_engine_command(const std::string &cmd)
 {
 	if (EngineController::mutates_collection(cmd))
 		content_dirty_ = true;
+	// Global audio channels keep their state in the audio preset (Phase 5.4).
+	if (cmd.rfind("audio.set", 0) == 0 || cmd.rfind("filter.", 0) == 0 || cmd == "source.setProperties")
+		audio_dirty_ = true;
 }
 
 void ConfigService::tick_1s()
 {
 	if (content_dirty_)
 		save_content_state();
+	if (audio_dirty_)
+		save_audio_state();
 }
 
 void ConfigService::flush()
 {
 	if (content_dirty_)
 		save_content_state();
+	if (audio_dirty_)
+		save_audio_state();
+}
+
+void ConfigService::attach(EngineController *engine)
+{
+	engine_ = engine;
+	if (engine_)
+		engine_->set_recording_folder(str(store_.app(), "recordingFolder"));
+}
+
+void ConfigService::save_audio_state()
+{
+	audio_dirty_ = false;
+	if (!engine_ || !engine_->ready())
+		return;
+	const std::string id = str(store_.get("profile", active_profile_id()), "audioPresetId");
+	obs_data_t *doc = store_.get("audioPreset", id);
+	if (!doc || store_.read_only("audioPreset", id))
+		return;
+	// Slots that are disabled now keep their last saved state (re-enabling restores it).
+	OBSDataAutoRelease now = engine_->global_audio_state();
+	OBSDataAutoRelease before = obs_data_get_obj(doc, "channels");
+	OBSDataAutoRelease merged = before ? deep_copy(before) : obs_data_create();
+	for (const auto &slot : GlobalAudio::slots()) {
+		OBSDataAutoRelease s = obs_data_get_obj(now, slot.name);
+		if (s)
+			obs_data_set_obj(merged, slot.name, s);
+	}
+	if (before && std::string(obs_data_get_json(before)) == obs_data_get_json(merged))
+		return; // nothing changed (e.g. only a scene source was edited)
+	OBSDataAutoRelease out = deep_copy(doc);
+	obs_data_set_obj(out, "channels", merged);
+	obs_data_set_string(out, "updatedAt", SettingsStore::now_iso().c_str());
+	std::string err;
+	if (!store_.save("audioPreset", id, out, err))
+		host_log::error("settings: audio preset not saved (%s)", err.c_str());
 }
 
 void ConfigService::save_content_state()
@@ -632,6 +888,9 @@ void ConfigService::save_content_state()
 	obs_data_set_array(doc, "sources", sources);
 	obs_data_set_array(doc, "scenes", scenes);
 	obs_data_set_string(doc, "currentSceneId", str(state, "currentSceneId").c_str());
+	OBSDataAutoRelease transition = obs_data_get_obj(state, "transition"); // Phase 5.5
+	if (transition)
+		obs_data_set_obj(doc, "transition", transition);
 	obs_data_set_string(doc, "updatedAt", SettingsStore::now_iso().c_str());
 	std::string err;
 	if (!store_.save("sceneCollection", sc_id, doc, err))
@@ -720,15 +979,28 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 	if (kind == "streamPreset") {
 		OBSDataAutoRelease svc_in = obs_data_get_obj(in, "service");
 		OBSDataAutoRelease ss_in = svc_in ? obs_data_get_obj(svc_in, "settings") : nullptr;
+		// Platform adapter (Phase 6, D-69): an allowlisted id; the server field is
+		// validated by the shared rules (platform_adapters::server_problem).
+		if (has(svc_in, "adapter")) {
+			const std::string ad = str(svc_in, "adapter");
+			if (!platform_adapters::known(ad)) {
+				fail(e, "invalid_params", "invalid", "adapter");
+				return false;
+			}
+			OBSDataAutoRelease svc = child(out, "service");
+			obs_data_set_string(svc, "adapter", ad.c_str());
+			obs_data_set_obj(out, "service", svc);
+		}
 		if (has(ss_in, "server")) {
 			const std::string s = trim(str(ss_in, "server"));
-			const bool scheme = s.rfind("rtmp://", 0) == 0 || s.rfind("rtmps://", 0) == 0;
-			if (!scheme || s.size() < 10 || s.size() > 512 || s.find_first_of(" \t\r\n") != std::string::npos) {
+			// An empty address is a draft (a platform preset whose address the user has not
+			// pasted yet); it cannot be started (blocked: no_server).
+			const std::string problem = s.empty() ? "" : platform_adapters::server_problem(s);
+			if (!problem.empty()) {
 				fail(e, "invalid_params", "invalid", "server");
 				return false;
 			}
 			OBSDataAutoRelease svc = child(out, "service");
-			obs_data_set_string(svc, "adapter", "custom-rtmp"); // Phase 6 adds platform adapters
 			OBSDataAutoRelease ss = child(svc, "settings");
 			obs_data_set_string(ss, "server", s.c_str());
 			obs_data_set_obj(svc, "settings", ss);
@@ -763,14 +1035,60 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 			}
 			obs_data_set_string(out, "fileNamePattern", p.c_str());
 		}
-		if (!str_one_of(in, out, "container", {"mp4"}, e))
+		// Phase 5.4: formats of this runtime (docs/29 §4), encoder sharing with a stream preset.
+		if (!str_one_of(in, out, "container", {"mkv", "mp4", "mov", "fragmented_mp4", "fragmented_mov"}, e) ||
+		    !str_one_of(in, out, "encoderMode", {"own", "stream"}, e) || !media_fields(in, out, e, true))
 			return false;
-		return media_fields(in, out, e);
+		if (has(in, "streamPresetId")) {
+			const std::string sp = str(in, "streamPresetId");
+			if (!sp.empty() && !store_.get("streamPreset", sp)) {
+				fail(e, "invalid_params", "missing_ref", "streamPreset");
+				return false;
+			}
+			obs_data_set_string(out, "streamPresetId", sp.c_str());
+		}
+		if (str(out, "encoderMode") == "stream" && !store_.get("streamPreset", str(out, "streamPresetId"))) {
+			fail(e, "invalid_params", "missing_ref", "streamPreset");
+			return false;
+		}
+		// The container must hold the video codec (e.g. no AV1 in MOV).
+		OBSDataAutoRelease v = obs_data_get_obj(out, "video");
+		std::string codec = str(v, "encoder");
+		if (str(out, "encoderMode") == "stream") {
+			OBSDataAutoRelease sv = obs_data_get_obj(store_.get("streamPreset", str(out, "streamPresetId")), "video");
+			codec = str(sv, "encoder");
+		}
+		const std::string container = str(out, "container").empty() ? "mp4" : str(out, "container");
+		if (!record_format_supports(container, codec.empty() ? "nvenc" : codec)) {
+			fail(e, "invalid_params", "format_codec", container + "/" + codec);
+			return false;
+		}
+		return true;
 	}
 	if (kind == "audioPreset") {
-		// Devices and other sample rates come in a later phase (not opened now: privacy).
-		return one_of(in, out, "sampleRate", {48000}, e) && str_one_of(in, out, "desktopDevice", {"disabled"}, e) &&
-		       str_one_of(in, out, "micDevice", {"disabled"}, e);
+		// Phase 5.4: global devices ("disabled" = nothing opened, the default),
+		// monitoring device, saved channel state. Any well-formed device id is
+		// kept: a device may be unplugged now (shown as "not found").
+		if (!one_of(in, out, "sampleRate", {48000}, e) || !device_field(in, out, "desktopDevice", true, e) ||
+		    !device_field(in, out, "micDevice", true, e) || !device_field(in, out, "monitoringDevice", false, e))
+			return false;
+		OBSDataAutoRelease ch = obs_data_get_obj(in, "channels");
+		if (ch) {
+			OBSDataAutoRelease clean = obs_data_create();
+			for (const auto &slot : GlobalAudio::slots()) {
+				OBSDataAutoRelease s = obs_data_get_obj(ch, slot.name);
+				if (!s)
+					continue;
+				if (!channel_state_ok(s)) {
+					fail(e, "invalid_params", "invalid", "channels");
+					return false;
+				}
+				OBSDataAutoRelease copy = deep_copy(s);
+				obs_data_set_obj(clean, slot.name, copy);
+			}
+			obs_data_set_obj(out, "channels", clean);
+		}
+		return true;
 	}
 	if (kind == "workspace") {
 		OBSDataAutoRelease lin = obs_data_get_obj(in, "layout");
@@ -779,7 +1097,9 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 			for (const auto &[k, lo, hi] : {std::tuple<const char *, double, double>{"left", 180, 480},
 							{"right", 300, 560},
 							{"bottom", 150, 420},
-							{"split", 0.15, 0.85}})
+							{"split", 0.15, 0.85},
+							{"dockLeft", 200, 900}, // Phase 5.5 browser dock columns
+							{"dockRight", 200, 900}})
 				if (has(lin, k)) {
 					const double v = obs_data_get_double(lin, k);
 					if (std::isfinite(v))
@@ -788,7 +1108,8 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 			obs_data_set_obj(out, "layout", l);
 		}
 		bool_field(in, out, "previewEnabled");
-		return true;
+		bool_field(in, out, "previewSnap"); // Phase 5.3 editor options
+		return str_one_of(in, out, "previewEditMode", {"edit", "interact"}, e);
 	}
 	if (kind == "sceneCollection") {
 		// Scenes and sources are edited by the scene editor (later phase); only the name here.
@@ -873,7 +1194,7 @@ void ConfigService::changed()
 
 bool ConfigService::is_config_command(const std::string &c)
 {
-	return c.rfind("config.", 0) == 0 || c.rfind("settings.", 0) == 0 || c.rfind("workspace.", 0) == 0 ||
+	return c.rfind("config.", 0) == 0 || c == "platform.list" || c == "preset.check" || c.rfind("settings.", 0) == 0 || c.rfind("workspace.", 0) == 0 ||
 	       c.rfind("secret.", 0) == 0 || c == "profile.apply";
 }
 
@@ -894,6 +1215,8 @@ bool ConfigService::apply_active_change(const std::string &kind, const std::stri
 	} else if (kind == "recordingPreset") {
 		obs_data_t *rec = store_.get(kind, id);
 		ok = engine_->set_recording(recording_destination(rec), str(rec, "fileNamePattern"), e);
+	} else if (kind == "audioPreset") {
+		engine_->set_audio(audio_spec(id)); // devices can change on air (like a cable swap)
 	} else if (kind == "profile") {
 		OBSDataAutoRelease vb = obs_data_get_obj(before, "video"), va = obs_data_get_obj(profile, "video");
 		const bool full = std::string(obs_data_get_json(vb)) != obs_data_get_json(va) ||
@@ -918,6 +1241,8 @@ bool ConfigService::apply_active_change(const std::string &kind, const std::stri
 				obs_data_t *rec = store_.get("recordingPreset", str(profile, "recordingPresetId"));
 				ok = engine_->set_recording(recording_destination(rec), str(rec, "fileNamePattern"), e) && ok;
 			}
+			if (str(before, "audioPresetId") != str(profile, "audioPresetId"))
+				engine_->set_audio(audio_spec(str(profile, "audioPresetId")));
 		}
 	}
 	if (!ok)
@@ -933,26 +1258,88 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 	// Pending scene edits go to the file first (a duplicate/export must not copy an older version).
 	if (content_dirty_ && c != "config.list")
 		save_content_state();
+	if (audio_dirty_ && c != "config.list")
+		save_audio_state();
 
 	if (c == "config.list") {
 		result = snapshot();
+		return true;
+	}
+	if (c == "platform.list") {
+		result = obs_data_create();
+		OBSDataArrayAutoRelease cat = platform_adapters::catalog();
+		obs_data_set_array(result, "platforms", cat);
+		return true;
+	}
+	if (c == "preset.check") { // read-only: findings for a stored or draft stream preset (Phase 6)
+		std::string pid;
+		if (!protocol::get_string(p, "id", pid, err))
+			return false;
+		obs_data_t *stored = store_.get("streamPreset", pid);
+		OBSDataAutoRelease draft = obs_data_get_obj(p, "data");
+		obs_data_t *doc = draft ? draft.Get() : stored;
+		if (!doc) {
+			fail(err, "invalid_params", "not_found", "streamPreset");
+			return false;
+		}
+		const std::string key = encoder_profile(doc).video_key();
+		int same = 0;
+		obs_data_t *prof = store_.get("profile", active_profile_id());
+		std::map<std::string, bool> en;
+		for (const auto &oid : output_ids(prof, &en)) {
+			if (oid == pid || !en[oid])
+				continue;
+			obs_data_t *o = store_.get("streamPreset", oid);
+			if (o && encoder_profile(o).video_key() == key)
+				++same;
+		}
+		OBSDataAutoRelease pv = obs_data_get_obj(prof, "video");
+		OBSDataArrayAutoRelease f = platform_adapters::check(doc, has_secret_.count(pid) > 0, same,
+								     static_cast<int>(num(pv, "fps", 60)));
+		result = obs_data_create();
+		obs_data_set_array(result, "findings", f);
 		return true;
 	}
 	if (c == "settings.get") {
 		result = obs_data_create();
 		obs_data_set_string(result, "language", str(store_.app(), "language").c_str());
 		obs_data_set_string(result, "theme", str(store_.app(), "theme").c_str());
+		obs_data_set_string(result, "recordingFolder", str(store_.app(), "recordingFolder").c_str());
 		return true;
 	}
 	if (c == "settings.set") {
 		OBSDataAutoRelease app = deep_copy(store_.app());
 		if (!str_one_of(p, app, "language", {"ko", "en"}, err) || !str_one_of(p, app, "theme", {"dark", "light"}, err))
 			return false;
+		// Recording folder (Phase 5.4): "" = the default folder, else an absolute
+		// path. A missing folder is created when a recording starts.
+		if (has(p, "recordingFolder")) {
+			std::string folder = trim(str(p, "recordingFolder"));
+			std::replace(folder.begin(), folder.end(), '\\', '/');
+			while (folder.size() > 3 && folder.back() == '/')
+				folder.pop_back();
+			const fs::path fp(std::u8string(folder.begin(), folder.end()));
+			bool ok = folder.empty() || (folder.size() <= 1024 && fp.is_absolute());
+			for (unsigned char ch : folder)
+				if (ch < 0x20 || ch == 0x7F || std::strchr("*?\"<>|", ch))
+					ok = false;
+			if (!ok) {
+				fail(err, "invalid_params", "invalid", "recordingFolder");
+				return false;
+			}
+			if (engine_ && engine_->recording_active() && folder != str(store_.app(), "recordingFolder")) {
+				fail(err, "rejected", "recording_on");
+				return false;
+			}
+			obs_data_set_string(app, "recordingFolder", folder.c_str());
+		}
 		std::string e;
 		if (!store_.save_app(app, e)) {
 			fail(err, "internal", "save_failed", e);
 			return false;
 		}
+		if (engine_)
+			engine_->set_recording_folder(str(store_.app(), "recordingFolder"));
 		result = obs_data_create();
 		return true;
 	}
@@ -960,6 +1347,27 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 		obs_data_t *ws = store_.get("workspace", str(store_.app(), "lastWorkspaceId"));
 		result = ws ? deep_copy(ws) : obs_data_create();
 		obs_data_set_bool(result, "fresh", !has(ws, "layout")); // never saved by the UI yet
+		return true;
+	}
+	if (c == "workspace.switch") {
+		// Phase 5.5: another workspace becomes the active one (layout, docks).
+		std::string id;
+		if (!protocol::get_string(p, "id", id, err))
+			return false;
+		if (!store_.get("workspace", id)) {
+			fail(err, "not_found", "not_found", "workspace");
+			return false;
+		}
+		OBSDataAutoRelease app = deep_copy(store_.app());
+		obs_data_set_string(app, "lastWorkspaceId", id.c_str());
+		std::string e;
+		if (!store_.save_app(app, e)) {
+			fail(err, "internal", "save_failed", e);
+			return false;
+		}
+		result = deep_copy(store_.get("workspace", id));
+		obs_data_set_bool(result, "fresh", !has(result, "layout"));
+		changed();
 		return true;
 	}
 	if (c == "workspace.save") {
@@ -1171,7 +1579,8 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 			return false;
 		const bool affects_active =
 			(kind == "streamPreset" && in_active_profile(id)) || active_profile ||
-			(kind == "recordingPreset" && str(store_.get("profile", active_profile_id()), "recordingPresetId") == id);
+			(kind == "recordingPreset" && str(store_.get("profile", active_profile_id()), "recordingPresetId") == id) ||
+			(kind == "audioPreset" && str(store_.get("profile", active_profile_id()), "audioPresetId") == id);
 		if (affects_active && (!rename_only || (kind == "streamPreset" && engine_ && engine_->output_settled(id))))
 			if (!apply_active_change(kind, id, before, err))
 				host_log::error("settings: saved, but the engine could not apply it now (%s)", err.message.c_str());
@@ -1189,7 +1598,11 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 			fail(err, "rejected", "last_item");
 			return false;
 		}
-		const auto users = profiles_using(kind, id);
+		auto users = profiles_using(kind, id);
+		if (kind == "streamPreset") // Phase 5.4: recording presets that share its encoder
+			for (const auto &[rid, rec] : store_.all("recordingPreset"))
+				if (str(rec, "streamPresetId") == id)
+					users.push_back(str(rec, "name"));
 		if (!users.empty()) {
 			std::string names;
 			for (const auto &n : users)
@@ -1245,7 +1658,11 @@ bool ConfigService::export_profile(const std::string &profile_id, const fs::path
 	};
 	put("profile", {profile_id});
 	put("sceneCollection", {str(profile, "sceneCollectionId")});
-	put("streamPreset", output_ids(profile));
+	auto streams = output_ids(profile);
+	const std::string linked = str(store_.get("recordingPreset", str(profile, "recordingPresetId")), "streamPresetId");
+	if (!linked.empty() && std::find(streams.begin(), streams.end(), linked) == streams.end())
+		streams.push_back(linked); // the recording shares its encoder (Phase 5.4)
+	put("streamPreset", streams);
 	put("recordingPreset", {str(profile, "recordingPresetId")});
 	put("audioPreset", {str(profile, "audioPresetId")});
 	obs_data_set_obj(bundle, "items", items);
@@ -1291,6 +1708,22 @@ bool ConfigService::import_file(const fs::path &file, std::string &new_profile_i
 				obs_data_apply(out, copy);
 				if (!valid_name(str(out, "name")))
 					obs_data_set_string(out, "name", "가져온 장면 컬렉션");
+			} else if (std::string(kind) == "recordingPreset") {
+				// The shared stream preset is in this bundle (new id) or not at all
+				// ("own" encoder then). It is not saved yet, so link it after the check.
+				OBSDataAutoRelease copy = deep_copy(d);
+				const std::string linked = str(d, "encoderMode") == "stream" ? str(d, "streamPresetId") : "";
+				obs_data_set_string(copy, "encoderMode", "own");
+				obs_data_set_string(copy, "streamPresetId", "");
+				if (!sanitize(kind, copy, base, out, e)) {
+					error = "import_invalid|" + std::string(kind);
+					return false;
+				}
+				const auto it = remap.find(linked);
+				if (!linked.empty() && it != remap.end()) {
+					obs_data_set_string(out, "encoderMode", "stream");
+					obs_data_set_string(out, "streamPresetId", it->second.c_str());
+				}
 			} else if (!sanitize(kind, d, base, out, e)) {
 				error = "import_invalid|" + std::string(kind);
 				return false;

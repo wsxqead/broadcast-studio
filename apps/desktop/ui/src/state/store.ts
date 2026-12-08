@@ -4,10 +4,13 @@
 import type {
   AppInfo,
   AudioChannel,
+  AudioData,
   Capabilities,
   CloseRequest,
   ConfigSnapshot,
+  DockList,
   EngineState,
+  EditorState,
   EngineStats,
   EventName,
   EventPayloads,
@@ -15,6 +18,7 @@ import type {
   ScenesData,
   ShutdownProgress,
   SourcesData,
+  TransitionInfo,
   VideoInfo,
 } from '../protocol/types';
 
@@ -37,7 +41,8 @@ export interface AppState {
   scenes: ScenesData | null;
   sources: SourcesData | null;
   audio: AudioChannel[];
-  audioDevicesConnected: boolean;
+  /** Global devices, monitoring device and device lists (Phase 5.4). */
+  audioInfo: Omit<AudioData, 'channels'> | null;
   outputs: Record<string, OutputInfo>;
   outputOrder: string[];
   recording: OutputInfo | null;
@@ -47,6 +52,12 @@ export interface AppState {
   notices: Notice[];
   /** Settings, presets and profiles (host snapshot, Phase 5.1). */
   config: ConfigSnapshot | null;
+  /** Preview editor: mode, selection, undo availability (host, Phase 5.3). */
+  editor: EditorState | null;
+  /** Scene transition (Phase 5.5). */
+  transition: TransitionInfo | null;
+  /** Browser docks of the active workspace (host, Phase 5.5). */
+  docks: DockList | null;
 }
 
 export const initialState: AppState = {
@@ -59,7 +70,7 @@ export const initialState: AppState = {
   scenes: null,
   sources: null,
   audio: [],
-  audioDevicesConnected: false,
+  audioInfo: null,
   outputs: {},
   outputOrder: [],
   recording: null,
@@ -68,6 +79,9 @@ export const initialState: AppState = {
   shutdown: null,
   notices: [],
   config: null,
+  editor: null,
+  transition: null,
+  docks: null,
 };
 
 export type Action =
@@ -78,6 +92,7 @@ export type Action =
   | { type: 'notice'; level: Notice['level']; text: string; at: number }
   | { type: 'dismissClose' }
   | { type: 'config'; config: ConfigSnapshot }
+  | { type: 'docks'; docks: DockList }
   | { [E in EventName]: { type: 'event'; event: E; data: EventPayloads[E] } }[EventName];
 
 /**
@@ -109,6 +124,10 @@ function replaceRecording(cur: OutputInfo | null, next: OutputInfo | undefined):
   return cur && next.session >= cur.session ? mergeOutput(cur, next) : next;
 }
 
+function audioInfo(a: AudioData): Omit<AudioData, 'channels'> {
+  return { global: a.global, monitoringDevice: a.monitoringDevice, devices: a.devices };
+}
+
 let noticeId = 0;
 function addNotice(state: AppState, level: Notice['level'], text: string, at: number): Notice[] {
   return [...state.notices.slice(-4), { id: ++noticeId, level, text, at }];
@@ -131,15 +150,19 @@ export function reducer(state: AppState, action: Action): AppState {
         scenes: s.scenes ?? null,
         sources: s.sources ?? null,
         audio: s.audio?.channels ?? [],
-        audioDevicesConnected: s.audio?.devicesConnected ?? false,
+        audioInfo: s.audio ? audioInfo(s.audio) : null,
         ...replaceOutputs(state, s.outputs?.outputs ?? []),
         recording: replaceRecording(state.recording, s.outputs?.recording),
+        editor: s.editor ?? state.editor,
+        transition: s.transition ?? state.transition,
       };
     }
     case 'sources':
       return { ...state, sources: action.sources };
     case 'config':
       return { ...state, config: action.config };
+    case 'docks':
+      return { ...state, docks: action.docks };
     case 'notice':
       return { ...state, notices: addNotice(state, action.level, action.text, action.at) };
     case 'dismissClose':
@@ -161,14 +184,34 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
         stats: a.data,
         video: a.data.video,
         audio: a.data.audio?.channels ?? state.audio,
+        audioInfo: a.data.audio ? audioInfo(a.data.audio) : state.audioInfo,
       };
     case 'scene.changed':
-      return { ...state, scenes: { scenes: a.data.scenes, currentSceneId: a.data.currentSceneId }, sources: a.data.sources };
+      return {
+        ...state,
+        scenes: {
+          scenes: a.data.scenes,
+          currentSceneId: a.data.currentSceneId,
+          transitioning: a.data.transitioning,
+          pendingSceneId: a.data.pendingSceneId,
+        },
+        sources: a.data.sources,
+      };
     case 'source.changed': {
       if (!state.sources || state.sources.sceneId !== a.data.sceneId) return state;
       const items = state.sources.items.map((it) => (it.itemId === a.data.itemId ? { ...it, ...a.data } : it));
       return { ...state, sources: { ...state.sources, items } };
     }
+    case 'audio.devicesChanged':
+      return { ...state, audio: a.data.channels, audioInfo: audioInfo(a.data) };
+    case 'filter.changed':
+      return state; // the filter panel reads it directly (only while open)
+    case 'dock.changed':
+      return { ...state, docks: a.data };
+    case 'transition.changed':
+      return { ...state, transition: a.data };
+    case 'hotkey.triggered':
+      return state; // App runs the action
     case 'audio.changed':
       return { ...state, audio: state.audio.map((c) => (c.id === a.data.id ? a.data : c)) };
     case 'output.stateChanged': {
@@ -186,6 +229,10 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
       return state; // shown through the output's lastError and a notice (see App)
     case 'config.changed':
       return { ...state, config: a.data };
+    case 'editor.state':
+      return { ...state, editor: a.data };
+    case 'source.transformChanged':
+      return state; // the transform panel reads it directly (only while open)
     case 'app.closeRequested':
       return { ...state, closeRequest: a.data };
     case 'app.shutdown':

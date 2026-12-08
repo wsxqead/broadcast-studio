@@ -24,7 +24,11 @@ add_library(bs_core STATIC
   multistream/multistream_controller.cpp
   scene/scene_catalog.cpp
   scene/source_properties.cpp
-  audio/audio_mixer.cpp)
+  scene/item_transform.cpp
+  scene/source_filters.cpp
+  audio/audio_mixer.cpp
+  audio/audio_source.cpp
+  audio/global_audio.cpp)
 
 target_compile_features(bs_core PUBLIC cxx_std_20)
 target_compile_definitions(bs_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)

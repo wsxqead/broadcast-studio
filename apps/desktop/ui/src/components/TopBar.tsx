@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { PRODUCT_NAME, PRODUCT_VERSION } from '../app/product';
 import { useT, type Lang } from '../i18n';
-import type { ConfigDoc } from '../protocol/types';
+import type { ConfigDoc, DockInfo } from '../protocol/types';
 import { Menu } from './ui/Menu';
 
 export type Theme = 'dark' | 'light';
@@ -23,6 +23,11 @@ export function TopBar(props: {
   previewEnabled: boolean;
   onPreview: (on: boolean) => void;
   onResetLayout: () => void;
+  /** Browser docks (Phase 5.5): show/hide each, open the manager. */
+  docks: DockInfo[];
+  onDock: (id: string, visible: boolean) => void;
+  onDocks: () => void;
+  onHotkeys: () => void;
   mode?: string;
   /** Extra content at the right end (diagnostics). */
   children?: ReactNode;
@@ -45,6 +50,7 @@ export function TopBar(props: {
           items={[
             { label: t('cfg.open'), onSelect: props.onConfig },
             { label: t('menu.settings'), onSelect: props.onSettings },
+            { label: t('menu.hotkeys'), onSelect: props.onHotkeys },
             { label: t('menu.quit'), onSelect: props.onQuit, separator: true },
           ]}
         />
@@ -55,6 +61,8 @@ export function TopBar(props: {
           items={[
             { label: t('menu.preview'), checked: props.previewEnabled, onSelect: () => props.onPreview(!props.previewEnabled) },
             { label: t('menu.resetLayout'), onSelect: props.onResetLayout },
+            { label: t('menu.docks'), separator: true, onSelect: props.onDocks },
+            ...props.docks.map((d) => ({ label: d.name, checked: d.visible, onSelect: () => props.onDock(d.id, !d.visible) })),
             { label: t('menu.theme.dark'), checked: props.theme === 'dark', separator: true, onSelect: () => props.onTheme('dark') },
             { label: t('menu.theme.light'), checked: props.theme === 'light', onSelect: () => props.onTheme('light') },
             { label: t('menu.lang.ko'), checked: props.lang === 'ko', separator: true, onSelect: () => props.onLang('ko') },

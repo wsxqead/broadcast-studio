@@ -60,8 +60,8 @@
 | 고빈도 데이터 | `audio.level`은 20 Hz, React 상태가 아닌 별도 저장소(`state/levels.ts`)로 미터만 다시 그림. `output.stats`/`engine.stats`는 1 Hz |
 | 출처 확인 | 네이티브는 메시지 출처 URL이 앱 origin일 때만 처리 |
 
-명령 목록: `app.getInfo, app.quit, engine.getState, scene.list, scene.select, source.list, source.setVisible, audio.list, audio.setVolume, audio.setMuted, recording.start, recording.stop, output.list, output.start, output.stop, output.startAll, output.stopAll, preview.setBounds, diag.ping, settings.get, settings.set, workspace.get, workspace.save, config.list, config.create, config.update, config.rename, config.duplicate, config.delete, config.export, config.import, profile.apply, secret.set, secret.clear` (Phase 5.1: 설정·프리셋, [26](26-preset-profile-design.md) §11), `scene.create, scene.remove, scene.rename, scene.duplicate, scene.move, source.types, source.listAll, source.create, source.addExisting, source.remove, source.rename, source.duplicate, source.setLocked, source.move, source.getProperties, source.setProperties, source.pressButton, dialog.openFile, diag.log` (Phase 5.2: 장면·소스, [27](27-scene-source-management.md) §2.1)
-이벤트 목록: `engine.ready, engine.error, engine.stats, scene.changed, source.changed, audio.changed, audio.level, recording.stateChanged, output.stateChanged, output.stats, output.error, preview.pointer, app.closeRequested, app.shutdown, config.changed`
+명령 목록: `app.getInfo, app.quit, engine.getState, scene.list, scene.select, source.list, source.setVisible, audio.list, audio.setVolume, audio.setMuted, recording.start, recording.stop, output.list, output.start, output.stop, output.startAll, output.stopAll, preview.setBounds, diag.ping, settings.get, settings.set, workspace.get, workspace.save, config.list, config.create, config.update, config.rename, config.duplicate, config.delete, config.export, config.import, profile.apply, secret.set, secret.clear` (Phase 5.1: 설정·프리셋, [26](26-preset-profile-design.md) §11), `scene.create, scene.remove, scene.rename, scene.duplicate, scene.move, source.types, source.listAll, source.create, source.addExisting, source.remove, source.rename, source.duplicate, source.setLocked, source.move, source.getProperties, source.setProperties, source.pressButton, dialog.openFile, diag.log` (Phase 5.2: 장면·소스, [27](27-scene-source-management.md) §2.1), `editor.set, editor.select, editor.undo, editor.redo, source.getTransform, source.setTransform, source.transformAction, diag.previewInput, diag.resizeWindow, diag.checkBoxes` (Phase 5.3: 미리보기 편집기, [28](28-preview-editor.md) §3), `audio.devices, audio.setAdvanced, filter.list, filter.add, filter.remove, filter.update, recording.check` (Phase 5.4: 오디오 장치·고급 오디오·필터·녹화 폴더, [29](29-audio-recording.md) §3), `dock.list, dock.create, dock.update, dock.remove, dock.duplicate, dock.navigate, dock.setBounds, dock.clearData, dock.diag, workspace.switch, transition.list, transition.set, hotkey.get, hotkey.set` (Phase 5.5: 브라우저 독·작업 공간·장면 전환·단축키, [30](30-browser-dock-extensions.md) §2.1)
+이벤트 목록: `engine.ready, engine.error, engine.stats, scene.changed, source.changed, audio.changed, audio.level, recording.stateChanged, output.stateChanged, output.stats, output.error, preview.pointer, app.closeRequested, app.shutdown, config.changed, editor.state, source.transformChanged`(`editor.state, source.transformChanged`는 Phase 5.3), `audio.devicesChanged, filter.changed`(Phase 5.4), `dock.changed, transition.changed, hotkey.triggered`(Phase 5.5)
 
 새 명령을 추가할 때: ① `protocol.json` ② `protocol.cpp`의 목록 ③ `engine_controller.cpp`(또는 `desktop_app.cpp`) 처리 ④ `types.ts`의 목록·타입 → `npm test`와 `--selftest`가 어긋남을 잡는다.
 
@@ -75,7 +75,7 @@
    - **창 전체를 덮는 모달 대화상자**: 미리보기를 숨긴다(`visible:false`, D-43 유지).
    - 네이티브 `<select>` 목록·`title` 툴팁·WebView2 기본 우클릭 메뉴는 Chromium이 **별도 최상위 창**으로 띄우므로 영향이 없다(등록 불필요).
    - 둘 다 미리보기 표시만 바꾸며 캔버스·인코더·출력에는 영향이 없다(실측: 메뉴 120회 여닫기 중 송출·녹화 드롭·지연 프레임 0).
-5. 마우스: 미리보기 창의 이동·클릭을 캔버스 좌표로 바꾼다. 호스트(`desktop_app`)가 `preview.pointer` 이벤트(이동 제외: `kind, button, inCanvas, x, y`(캔버스), `viewX, viewY`(미리보기 안 CSS px))를 보낸다. 왼쪽 버튼·이동은 브라우저 장면에서 브라우저 소스로 전달하고(`EngineController::forward_pointer`), 오른쪽 버튼은 앱 몫이다(미리보기 우클릭 메뉴: 장면 전환·미리보기 끄기). 미리보기를 누르면 UI가 열린 메뉴를 닫는다(`bs:previewpointerdown`). 향후 장면 편집기의 선택 핸들은 HTML이 아니라 **미리보기 그리기 콜백 안에서 네이티브로** 그리는 것을 권장한다([25](25-phase4_1-execution-log.md) §2.4).
+5. 마우스: 미리보기 창의 이동·클릭을 캔버스 좌표로 바꾼다. 호스트(`desktop_app`)가 `preview.pointer` 이벤트(이동 제외: `kind, button, inCanvas, x, y`(캔버스), `viewX, viewY`(미리보기 안 CSS px))를 보낸다. 왼쪽 버튼·이동은 브라우저 장면에서 브라우저 소스로 전달하고(`EngineController::forward_pointer`), 오른쪽 버튼은 앱 몫이다(미리보기 우클릭 메뉴: 장면 전환·미리보기 끄기). 미리보기를 누르면 UI가 열린 메뉴를 닫는다(`bs:previewpointerdown`). **Phase 5.3**: 편집 모드에서는 왼쪽 버튼·이동을 장면 편집기(`SceneEditor`)가 받고(선택·드래그, 브라우저로 전달 안 함), 조작 모드에서만 브라우저 소스로 전달한다. 선택 테두리·손잡이는 미리보기 그리기 콜백 안에서 네이티브로 그린다(D-52, [28](28-preview-editor.md)). 미리보기를 누르면 키보드 포커스가 미리보기로 간다(방향키·Ctrl+Z/Y·Esc).
 6. 미리보기 끄기(보기 메뉴·우클릭 메뉴): 미리보기 렌더링만 멈춘다(`obs_display_set_enabled(false)`). 방송·녹화는 그대로다.
 
 ## 5. 신뢰 경계와 보안
@@ -89,7 +89,7 @@
 | CSP | 빌드 HTML에 `default-src 'self'` 등 | 없음(React 새로고침용 인라인 스크립트 필요) |
 | 메시지 | 앱 origin에서 온 것만 처리 | 같음 |
 
-향후 Browser Dock(외부 웹페이지)은 **별도 WebView로 만들고 이 브리지를 연결하지 않는다**(외부 페이지가 엔진 명령을 보낼 수 없게).
+Browser Dock(외부 웹페이지, Phase 5.5)은 **UI와 다른 사용자 데이터 폴더의 별도 WebView2 환경**으로 만들고 이 브리지를 연결하지 않는다(웹 메시지·호스트 객체 끔, 처리기 없음, http/https만, 권한·다운로드·외부 프로그램 차단). 상세 [30](30-browser-dock-extensions.md) §3. 정적 모드의 UI WebView는 브라우저 가속 키(F5·Ctrl+R 등)를 끈다(Phase 5.5, 새로고침으로 UI 상태를 잃지 않게).
 
 ## 6. 종료 순서
 
@@ -136,8 +136,9 @@ npm run typecheck; npm run lint; npm test; npm run build
 | `--exit-after-ms N` | 엔진 준비 N ms 뒤 자동 종료(반복 시험) |
 | `--qt` | 최소 QApplication |
 | `--no-browser` | Browser Source 비활성 |
-| `--dev-url URL` | 개발 모드. `?pingTest=1000`(왕복 지연 측정, 상태 표시줄에 결과), `?keepPreview=1`(대화상자에서도 미리보기 유지 — airspace 관찰용), `?overlayTest=1`(상단 바에 네이티브 `<select>`·`title` 툴팁·등록/미등록 팝오버 시험 막대, Phase 4.1), `?configTest=1|2`·`?sceneTest=1|2`(실제 호스트 시나리오, `&autoQuit=1`이면 끝나고 종료, 결과는 `diag.log`로 호스트 로그에), `?shot=addSource|menu|props|fileDialog|export`(창 캡처용 화면 열기, Phase 5.2) |
+| `--dev-url URL` | 개발 모드. `?pingTest=1000`(왕복 지연 측정, 상태 표시줄에 결과), `?keepPreview=1`(대화상자에서도 미리보기 유지 — airspace 관찰용), `?overlayTest=1`(상단 바에 네이티브 `<select>`·`title` 툴팁·등록/미등록 팝오버 시험 막대, Phase 4.1), `?configTest=1|2`·`?sceneTest=1|2`·`?editorTest=1|2`(실제 호스트 시나리오, `&autoQuit=1`이면 끝나고 종료, 결과는 `diag.log`로 호스트 로그에), `?shot=addSource|menu|props|fileDialog|export`(창 캡처용 화면 열기, Phase 5.2) |
 | `--log`, `--assets`, `--recordings`, `--ui-dir`, `--webview-data` | 경로 지정(기본값은 실행 폴더 기준) |
+| `--dock-data DIR` | 브라우저 독 WebView2 사용자 데이터 폴더(기본 실행 폴더의 `browser-docks`, UI의 `webview-data`와 분리). `?dockTest=1|2`(Phase 5.5 시나리오, 시험 페이지 `test-pages/dock-probe.html`은 개발 서버 전용) |
 | `--settings-dir DIR` | 설정 폴더(기본 `%APPDATA%\<제품명> (dev)\settings`). 시험은 별도 폴더 사용 |
 | `--dialog-file PATH` | 시험용: 내보내기·가져오기·찾아보기(`dialog.openFile`) 파일 대화상자 대신 이 경로 사용 |
 

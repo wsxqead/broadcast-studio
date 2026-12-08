@@ -56,6 +56,9 @@
   --size-tooltip-max-width: 320px;
   --size-dialog-wide: 900px;
   --size-dialog-chrome: 160px;
+  --size-dock-column: 300px; /* browser dock column (Phase 5.5) */
+  --size-dock-header: 30px;
+  --size-number-input: 72px;
   --layout-split-default: 0.4; /* share of the scenes panel in the left column */
   --shadow-popup: 0 8px 24px rgb(0 0 0 / 35%);
 }
@@ -79,4 +82,12 @@
   --size-type-tile: 150px;
   --size-existing-list: 220px;
   --size-number-input: 90px;
+  --size-editor-selection: 220px; /* Phase 5.3: selected source name in the preview header */
+}
+
+/* Phase 5.4: audio and recording settings */
+:root {
+  --size-balance-slider: 90px;
+  --size-sync-input: 80px;
+  --size-mixer-more: 22px;
 }

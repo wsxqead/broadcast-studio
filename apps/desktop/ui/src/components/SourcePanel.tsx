@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '../app/context';
 import { useT } from '../i18n';
 import type { SceneItem } from '../protocol/types';
@@ -18,12 +18,17 @@ type SourceDialog = { kind: 'add' } | { kind: 'rename' | 'remove' | 'copy'; item
  * source.changed events.
  */
 export function SourcePanel() {
-  const { state, run, editSource } = useApp();
+  const { bridge, state, run, editSource, editTransform, openFilters } = useApp();
   const t = useT();
   const src = state.sources;
   const items = useMemo(() => src?.items ?? [], [src]);
   const sceneId = src?.sceneId ?? '';
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  // Selection is the preview editor's (host): the list and the preview show the same item.
+  const selectedId = state.editor && state.editor.sceneId === sceneId ? state.editor.itemId : 0;
+  const setSelectedId = useCallback(
+    (itemId: number) => void bridge.request('editor.select', { sceneId, itemId }).catch(() => undefined),
+    [bridge, sceneId],
+  );
   const [dialog, setDialog] = useState<SourceDialog>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; item: SceneItem } | null>(null);
   const ready = state.engineReady && !!src;
@@ -44,7 +49,7 @@ export function SourcePanel() {
     };
     window.addEventListener(DEV_SHOT_EVENT, on);
     return () => window.removeEventListener(DEV_SHOT_EVENT, on);
-  }, [items]);
+  }, [items, setSelectedId]);
 
   const move = (it: SceneItem, to: number) => {
     if (to >= 0 && to < items.length) void run('source.move', { sceneId, itemId: it.itemId, index: to });
@@ -53,6 +58,8 @@ export function SourcePanel() {
     const i = items.indexOf(it);
     return [
       { label: t('sources.properties'), onSelect: () => editSource(it.sourceId), disabled: it.isScene },
+      { label: t('sources.filters'), onSelect: () => openFilters(it.sourceId), disabled: it.isScene },
+      { label: t('transform.edit'), onSelect: () => editTransform(sceneId, it.itemId) },
       { label: t('sources.rename'), onSelect: () => setDialog({ kind: 'rename', item: it }) },
       { label: t('sources.duplicateRef'), onSelect: () => void run('source.duplicate', { sceneId, itemId: it.itemId, independent: false }), separator: true },
       { label: t('sources.duplicateCopy'), onSelect: () => setDialog({ kind: 'copy', item: it }), disabled: it.isScene },

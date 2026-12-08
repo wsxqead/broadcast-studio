@@ -6,10 +6,12 @@
 # Requires: `npm run dev` in apps/desktop/ui (http://127.0.0.1:5173), a staged
 # preview folder (scripts/stage-desktop.ps1).
 # Usage: run-scene-test.ps1 -Preview <folder> -Mode 1|2 -Work <folder> [-Fresh] [-CleanupCredentials]
+# -Test: sceneTest (5.2), configTest (5.1), editorTest (5.3), audioTest (5.4).
+# -Fresh also removes the test keys of the old settings folder first (its own scope only).
 param(
 	[Parameter(Mandatory)] [string] $Preview,
 	[Parameter(Mandatory)] [ValidateSet(1, 2)] [int] $Mode,
-	[string] $Test = 'sceneTest', # or configTest (Phase 5.1 scenario, regression)
+	[string] $Test = 'sceneTest',
 	[Parameter(Mandatory)] [string] $Work,
 	[switch] $Fresh,
 	[string] $DialogFile = '', # answers file dialogs (configTest export/import)
@@ -22,7 +24,17 @@ $settings = Join-Path $Work 'settings'
 $log = Join-Path $Work "$Test-$Mode.log"
 $rec = Join-Path $Work 'recordings'
 $summary = Join-Path $Work "$Test-$Mode.summary.txt"
-if ($Fresh -and (Test-Path $settings)) { Remove-Item -Recurse -Force $settings }
+function Remove-TestKeys {
+	# Phase 5.4: the app deletes the credentials of this settings folder's scope
+	# (app.json credentialScope) and nothing else; result line "CREDENTIALS purged n".
+	$purgeLog = Join-Path $Work 'purge.log'
+	Start-Process -FilePath $exe -ArgumentList @('--purge-credentials', '--settings-dir', $settings, '--log', $purgeLog) -WorkingDirectory (Split-Path $exe) -Wait
+	(Get-Content $purgeLog -Encoding utf8 | Select-String 'CREDENTIALS' | Select-Object -Last 1).Line -replace '^.*\] ', ''
+}
+if ($Fresh -and (Test-Path $settings)) {
+	Remove-TestKeys
+	Remove-Item -Recurse -Force $settings
+}
 New-Item -ItemType Directory -Force $Work, $rec | Out-Null
 if (Test-Path $log) { Remove-Item $log }
 
@@ -65,12 +77,6 @@ $out | Set-Content -Encoding utf8 $summary
 $out | Select-Object -First 6
 
 if ($CleanupCredentials) {
-	# Fake test keys of this settings folder only (scope from its app.json).
-	$app = Get-Content (Join-Path $settings 'app.json') -Raw | ConvertFrom-Json
-	$scope = $app.credentialScope
-	if ($scope) {
-		$targets = cmdkey /list | Select-String -Pattern "Target: (?:LegacyGeneric:target=)?(.*/$scope/stream/.*)$" | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
-		foreach ($t in $targets) { cmdkey /delete:"$t" | Out-Null }
-		"credentials removed: $(@($targets).Count)"
-	}
+	# Fake test keys of this settings folder only (Phase 5.4: done by the app, scope-limited).
+	Remove-TestKeys
 }

@@ -1,6 +1,7 @@
 import { useApp } from '../app/context';
+import { describeError } from '../app/errors';
 import { formatBytes, formatDuration } from '../app/format';
-import { useT } from '../i18n';
+import { useLang, useT, type MessageKey } from '../i18n';
 import { stateTone } from './stateTone';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
@@ -8,13 +9,24 @@ import { Panel } from './ui/Panel';
 import { usePending } from './usePending';
 
 export function ControlBar({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const { state, run } = useApp();
+  const { state, run, bridge, dispatch, openConfig } = useApp();
+  const lang = useLang();
   const t = useT();
   const [pendingAll, wrapAll] = usePending();
   const [pendingRec, wrapRec] = usePending();
   const rec = state.recording;
   const recording = rec && rec.state !== 'Idle' && rec.state !== 'Failed';
   const disabled = !state.engineReady || !!state.shutdown;
+  // Phase 5.4: the host checks folder, free space and format first; refusals are translated.
+  const startRecording = () =>
+    bridge
+      .request<{ path: string; lowDisk?: boolean; freeBytes?: number }>('recording.start')
+      .then((r) => {
+        if (r.lowDisk) dispatch({ type: 'notice', level: 'info', text: t('rec.lowDisk', { free: formatBytes(r.freeBytes ?? 0) }), at: Date.now() });
+      })
+      .catch((e: unknown) => dispatch({ type: 'notice', level: 'error', text: describeError(lang, e), at: Date.now() }));
+  const recPresetId = (state.config?.items.profile.find((p) => p.id === state.config?.activeProfileId) as { recordingPresetId?: string } | undefined)
+    ?.recordingPresetId;
   return (
     <Panel title={t('controls.title')} className="area-controls" actions={<Button small onClick={onOpenSettings}>{t('menu.settings')}</Button>}>
       <div className="controls">
@@ -34,7 +46,7 @@ export function ControlBar({ onOpenSettings }: { onOpenSettings: () => void }) {
               {t('rec.stop')}
             </Button>
           ) : (
-            <Button variant="primary" disabled={disabled || pendingRec} onClick={() => wrapRec(() => run('recording.start'))}>
+            <Button variant="primary" disabled={disabled || pendingRec} onClick={() => wrapRec(startRecording)}>
               {t('rec.start')}
             </Button>
           )}
@@ -48,6 +60,15 @@ export function ControlBar({ onOpenSettings }: { onOpenSettings: () => void }) {
         {rec?.path && (
           <div className="small muted controls__path" title={rec.path}>
             {t('rec.file')}: {rec.path}
+          </div>
+        )}
+        {rec?.format && (
+          <div className="small muted" data-testid="rec-info">
+            {t(`rec.format.${rec.format}` as MessageKey)} · {rec.encoderName} · {rec.profile} · {t('rec.trackCount', { n: rec.audioTracks ?? 1 })}
+            {rec.state === 'Streaming' && ` · ${rec.videoShared ? t('outputs.shared') : t('outputs.own')}`}{' '}
+            <button type="button" className="link-button" onClick={() => openConfig('recordingPreset', recPresetId)}>
+              {t('rec.settings')}
+            </button>
           </div>
         )}
         {rec?.lastError && <div className="small output__error">{rec.lastError}</div>}

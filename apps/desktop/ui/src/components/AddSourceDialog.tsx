@@ -2,12 +2,15 @@ import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
 import { useLang, useT, type MessageKey } from '../i18n';
-import type { SourceCategory, SourceSummary, SourceType } from '../protocol/types';
+import type { AudioDevices, SourceCategory, SourceSummary, SourceType } from '../protocol/types';
+import { deviceOptions } from './AudioDeviceSettings';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { nextName } from './ScenePanel';
 
 const CAPTURE: readonly SourceCategory[] = ['display', 'window', 'game', 'camera'];
+// Phase 5.4: sources that capture a real device's or program's sound.
+const AUDIO_DEVICE: readonly SourceCategory[] = ['audioInput', 'audioOutput'];
 
 export function typeLabel(t: (k: MessageKey) => string, type: Pick<SourceType, 'category' | 'name'>): string {
   const key = `srcType.${type.category}` as MessageKey;
@@ -43,6 +46,8 @@ export function AddSourceDialog({
   const [name, setName] = useState('');
   const [existing, setExisting] = useState('');
   const [busy, setBusy] = useState(false);
+  const [devices, setDevices] = useState<AudioDevices | null>(null);
+  const [device, setDevice] = useState('default');
 
   useEffect(() => {
     void Promise.all([
@@ -63,6 +68,11 @@ export function AddSourceDialog({
     const sceneMode = ty.category === 'scene';
     setMode(sceneMode ? 'existing' : 'new');
     setExisting('');
+    if (AUDIO_DEVICE.includes(ty.category)) {
+      setDevice('default');
+      // Device names only (the host reads Windows' list; nothing is opened).
+      void bridge.request<AudioDevices>('audio.devices').then(setDevices, () => setDevices(null));
+    }
   };
 
   const fail = (e: unknown) => {
@@ -74,7 +84,13 @@ export function AddSourceDialog({
     setBusy(true);
     if (mode === 'new') {
       bridge
-        .request<{ sourceId: string; itemId: number }>('source.create', { sceneId, type: type.id, name: name.trim() })
+        .request<{ sourceId: string; itemId: number }>('source.create', {
+          sceneId,
+          type: type.id,
+          name: name.trim(),
+          // The chosen device goes into the creation (no other device is opened first).
+          ...(AUDIO_DEVICE.includes(type.category) ? { settings: { device_id: device } } : {}),
+        })
         .then((r) => {
           onClose();
           onCreated(r.sourceId, r.itemId);
@@ -181,6 +197,24 @@ export function AddSourceDialog({
             ))}
           <p className="small muted">{type.category === 'scene' ? t('addSource.sceneHint') : t('addSource.sharedHint')}</p>
           {CAPTURE.includes(type.category) && <p className="small warning">{t('addSource.captureHint')}</p>}
+          {mode === 'new' && AUDIO_DEVICE.includes(type.category) && (
+            <label className="cfg-field">
+              <span className="small muted">{t('addSource.device')}</span>
+              <select className="ui-input" value={device} onChange={(e) => setDevice(e.target.value)} data-testid="add-source-device">
+                {deviceOptions(device, (type.category === 'audioInput' ? devices?.inputs : devices?.outputs) ?? [], {
+                  def: t('audio.deviceDefault'),
+                  missing: (id) => t('audio.deviceMissingId', { id }),
+                }).map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {(AUDIO_DEVICE.includes(type.category) || type.category === 'audioProcess') && (
+            <p className="small warning">{type.category === 'audioProcess' ? t('addSource.processHint') : t('addSource.audioHint')}</p>
+          )}
         </div>
       )}
     </Dialog>

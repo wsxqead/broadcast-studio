@@ -22,6 +22,100 @@
   margin-left: var(--space-3);
 }
 
+/* Workspace + browser dock columns (Phase 5.5). The dock page itself is a
+   native window the host places over .dock__page (like the preview). */
+.app-body {
+  --dock-left: var(--size-dock-column);
+  --dock-right: var(--size-dock-column);
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+/* The workspace measures itself (container units), not the window: with dock
+   columns beside it, its columns shrink by the workspace width. */
+.workspace-host {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  container-type: inline-size;
+}
+.workspace-host > .layout {
+  flex: 1;
+  min-width: 0;
+}
+.dock-column {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--color-surface);
+}
+.dock-column--left {
+  width: min(var(--dock-left), 25vw);
+  border-right: var(--border-width) solid var(--color-border);
+}
+.dock-column--right {
+  width: min(var(--dock-right), 25vw);
+  border-left: var(--border-width) solid var(--color-border);
+}
+.dock {
+  display: flex;
+  flex-direction: column;
+  flex-basis: 0;
+  min-height: var(--size-panel-min);
+}
+.dock__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--size-dock-header);
+  padding: 0 var(--space-1);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.dock__name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dock__error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  color: var(--color-danger);
+}
+.dock__page {
+  flex: 1;
+  min-height: 0;
+  background: var(--color-surface-2);
+}
+.transition-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  padding: var(--space-1) var(--space-2);
+  border-top: var(--border-width) solid var(--color-border);
+}
+.transition-bar select,
+.transition-bar input {
+  min-height: var(--size-control);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+.transition-bar__ms {
+  width: var(--size-number-input);
+}
+.transition-bar__state {
+  color: var(--color-warning);
+}
+.hotkey-table select,
+.hotkey-table td {
+  vertical-align: middle;
+}
+
 /* Column/row sizes: design token defaults, overridden by the user's splitter
    positions (--layout-* set inline by Workspace). min(..., vw/vh) keeps the
    preview usable in small windows whatever was stored. */
@@ -32,8 +126,8 @@
   --layout-split: var(--layout-split-default);
   display: grid;
   grid-template-columns:
-    min(var(--layout-left), 28vw) var(--size-splitter) minmax(var(--size-preview-min-width), 1fr)
-    var(--size-splitter) min(var(--layout-right), 34vw);
+    min(var(--layout-left), 28cqw) var(--size-splitter) minmax(var(--size-preview-min-width), 1fr)
+    var(--size-splitter) min(var(--layout-right), 34cqw);
   grid-template-rows: minmax(0, 1fr) var(--size-splitter) min(var(--layout-bottom), 36vh);
   grid-template-areas:
     'left s1 preview s2 outputs'
@@ -535,7 +629,8 @@ textarea.ui-input {
 .props-panel {
   position: fixed;
   top: calc(var(--size-topbar) + var(--space-2));
-  right: var(--space-2);
+  /* Left of the right dock column when there is one (set by AppBody). */
+  right: calc(var(--space-2) + var(--dock-right-space, 0px));
   bottom: calc(var(--size-statusbar) + var(--space-2));
   width: var(--size-props-panel);
   display: flex;
@@ -630,4 +725,140 @@ textarea.ui-input {
   border: var(--border-width) solid var(--color-warning);
   border-radius: var(--radius-md);
   z-index: 25;
+}
+
+/* numeric transform panel (Phase 5.3): same floating frame as the properties panel, content height */
+.transform-panel {
+  bottom: auto;
+  max-height: calc(100vh - var(--size-topbar) - var(--size-statusbar) - 2 * var(--space-2));
+}
+.transform-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+/* preview editor toolbar (Phase 5.3) */
+.editor-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.editor-tools__selection {
+  max-width: var(--size-editor-selection);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Phase 5.4: mixer menu, advanced audio, filters, recording folder */
+.mixer__more {
+  width: var(--size-mixer-more);
+  height: var(--size-mixer-more);
+  padding: 0;
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.mixer__more:hover {
+  border-color: var(--color-border);
+  background: var(--color-surface-3);
+  color: var(--color-text);
+}
+.mixer__devices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.link-button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.link-button:disabled {
+  color: var(--color-text-disabled);
+  cursor: default;
+}
+.adv-audio {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  overflow: auto;
+}
+.adv-audio__table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.adv-audio__table th,
+.adv-audio__table td {
+  padding: var(--space-1) var(--space-2);
+  border-bottom: var(--border-width) solid var(--color-border);
+  text-align: center;
+  white-space: nowrap;
+}
+.adv-audio__table .adv-audio__name {
+  text-align: left;
+  max-width: var(--size-sidebar);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.adv-audio__row--focus {
+  background: var(--color-surface-3);
+}
+.adv-audio__balance {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.adv-audio__balance input {
+  width: var(--size-balance-slider);
+}
+.adv-audio__sync {
+  width: var(--size-sync-input);
+}
+.filter-panel__add {
+  display: flex;
+  gap: var(--space-2);
+}
+.filter-list {
+  max-height: none;
+}
+.filter-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+}
+.filter-list__name {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-1);
+  border: none;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.props-embedded {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.rec-folder {
+  border: none;
+  padding: 0;
+  margin: 0 0 var(--space-2);
 }

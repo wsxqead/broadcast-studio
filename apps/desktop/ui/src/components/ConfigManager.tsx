@@ -3,6 +3,7 @@ import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
 import { useLang, useT, type MessageKey } from '../i18n';
 import {
+  AUDIO_TRACKS,
   CONFIG_KINDS,
   type AudioPresetDoc,
   type Command,
@@ -13,11 +14,15 @@ import {
   type SceneCollectionDoc,
   type StreamPresetDoc,
   type VideoEncoding,
+  type WorkspaceData,
 } from '../protocol/types';
 import { activeOutputCount } from '../state/store';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
+import { RecordingFields, RecordingFolderField } from './RecordingSettings';
+import { AudioPresetFields } from './AudioDeviceSettings';
+import { PlatformSelect, PresetFindings } from './PlatformFields';
 
 /**
  * Profiles & presets manager (Phase 5.1, docs/26). Every change goes to the
@@ -34,7 +39,8 @@ const SIZES = [
 ] as const;
 
 type Draft = Record<string, unknown>;
-const META_KEYS = new Set(['id', 'schema', 'version', 'createdAt', 'updatedAt', 'template']);
+// channels: global audio state the host saves itself (Phase 5.4), never sent back from a form.
+const META_KEYS = new Set(['id', 'schema', 'version', 'createdAt', 'updatedAt', 'template', 'channels']);
 type Msg = { level: 'info' | 'error'; text: string } | null;
 
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
@@ -112,7 +118,16 @@ function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: 
   );
 }
 
-export function ConfigManager({ initial, onClose }: { initial?: { kind: ConfigKind; id?: string }; onClose: () => void }) {
+export function ConfigManager({
+  initial,
+  onClose,
+  onWorkspace,
+}: {
+  initial?: { kind: ConfigKind; id?: string };
+  onClose: () => void;
+  /** Another workspace became active (Phase 5.5): the UI applies its layout. */
+  onWorkspace?: (w: WorkspaceData) => void;
+}) {
   const { bridge, state } = useApp();
   const t = useT();
   const lang = useLang();
@@ -125,7 +140,8 @@ export function ConfigManager({ initial, onClose }: { initial?: { kind: ConfigKi
   const [keyInput, setKeyInput] = useState('');
   const [msg, setMsg] = useState<Msg>(null);
   const [busy, setBusy] = useState(false);
-  const live = activeOutputCount(state) > 0 || (state.recording !== null && state.recording.state !== 'Idle' && state.recording.state !== 'Failed');
+  const recordingOn = state.recording !== null && state.recording.state !== 'Idle' && state.recording.state !== 'Failed';
+  const live = activeOutputCount(state) > 0 || recordingOn;
 
   const items = useMemo(() => [...(cfg?.items[kind] ?? [])].sort((a, b) => a.name.localeCompare(b.name)), [cfg, kind]);
   const current = items.find((i) => i.id === selected) ?? items[0];
@@ -243,11 +259,15 @@ export function ConfigManager({ initial, onClose }: { initial?: { kind: ConfigKi
       const s = doc as unknown as StreamPresetDoc;
       return (
         <>
+          <Field label={t('cfg.platform')} hint={t('cfg.platformHint')}>
+            <PlatformSelect adapter={s.service.adapter} onChange={(id) => set({ ...doc, service: { ...s.service, adapter: id } })} />
+          </Field>
           <Field label={t('cfg.server')}>
             <input
               type="text"
               value={s.service.settings.server}
               spellCheck={false}
+              data-testid="server-input"
               onChange={(e) => set({ ...doc, service: { ...s.service, settings: { server: e.target.value } } })}
             />
           </Field>
@@ -277,6 +297,16 @@ export function ConfigManager({ initial, onClose }: { initial?: { kind: ConfigKi
             </div>
           </Field>
           <EncodingFields draft={s} set={set} />
+          <PresetFindings presetId={current.id} draft={draft} refreshKey={`${hasKey(current.id)}`} />
+          <Field label={t('cfg.audioTrack')} hint={t('cfg.audioTrackHint')}>
+            <select value={s.audio.track ?? 1} onChange={(e) => set({ ...doc, audio: { ...s.audio, track: Number(e.target.value) } })}>
+              {AUDIO_TRACKS.map((n) => (
+                <option key={n} value={n}>
+                  {t('audio.adv.track', { n })}
+                </option>
+              ))}
+            </select>
+          </Field>
           <Field label={t('cfg.reconnect')}>
             <input type="checkbox" checked={s.reconnect.enabled} onChange={(e) => set({ ...doc, reconnect: { ...s.reconnect, enabled: e.target.checked } })} />
           </Field>
@@ -293,30 +323,23 @@ export function ConfigManager({ initial, onClose }: { initial?: { kind: ConfigKi
     }
     if (kind === 'recordingPreset') {
       const r = doc as unknown as RecordingPresetDoc;
+      const active = (cfg?.items.profile.find((p) => p.id === cfg.activeProfileId) as ProfileDoc | undefined)?.recordingPresetId === current.id;
       return (
         <>
-          <Field label={t('cfg.pattern')} hint={t('cfg.patternHint')}>
-            <input type="text" value={r.fileNamePattern} spellCheck={false} onChange={(e) => set({ ...doc, fileNamePattern: e.target.value })} />
-          </Field>
-          <Field label={t('cfg.container')}>
-            <span className="mono">MP4</span>
-          </Field>
-          <EncodingFields draft={r} set={set} />
+          <RecordingFolderField recordingOn={recordingOn} />
+          <RecordingFields
+            doc={r}
+            set={(d) => set(d as unknown as Draft)}
+            streamPresets={(cfg?.items.streamPreset ?? []) as StreamPresetDoc[]}
+            encoders={state.capabilities?.videoEncoders}
+            locked={active && recordingOn}
+          />
         </>
       );
     }
     if (kind === 'audioPreset') {
       const a = doc as unknown as AudioPresetDoc;
-      return (
-        <>
-          <Field label={t('cfg.sampleRate')}>
-            <span className="mono">{a.sampleRate} Hz</span>
-          </Field>
-          <Field label={t('cfg.devices')}>
-            <span className="small muted">{t('cfg.devicesLater')}</span>
-          </Field>
-        </>
-      );
+      return <AudioPresetFields doc={a} set={(d) => set(d as unknown as Draft)} />;
     }
     if (kind === 'sceneCollection') {
       const sc = doc as unknown as SceneCollectionDoc;
@@ -332,10 +355,29 @@ export function ConfigManager({ initial, onClose }: { initial?: { kind: ConfigKi
         </>
       );
     }
-    return <p className="small muted">{t('cfg.workspaceHint')}</p>;
+    // Phase 5.5: workspaces (layout + browser docks); one is active.
+    return (
+      <>
+        <p className="small muted">{t('cfg.workspaceHint')}</p>
+        {current && current.id !== cfg?.activeWorkspaceId && (
+          <div className="cfg-actions">
+            <Button
+              small
+              variant="primary"
+              disabled={busy}
+              onClick={() =>
+                void call<WorkspaceData>('workspace.switch', { id: current.id }, 'cfg.workspaceSwitched').then((w) => w && onWorkspace?.(w))
+              }
+            >
+              {t('cfg.workspaceUse')}
+            </Button>
+          </div>
+        )}
+      </>
+    );
   };
 
-  const editable = kind === 'profile' || kind === 'streamPreset' || kind === 'recordingPreset';
+  const editable = kind === 'profile' || kind === 'streamPreset' || kind === 'recordingPreset' || kind === 'audioPreset';
   const isActive = (i: ConfigDoc) => (kind === 'profile' && i.id === cfg?.activeProfileId) || (kind === 'workspace' && i.id === cfg?.activeWorkspaceId);
 
   return (

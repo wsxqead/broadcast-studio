@@ -39,6 +39,9 @@ Copy-Item -Recurse (Join-Path $ui 'dist') $uiDest
 $assets = Join-Path $Dest 'assets'
 New-Item -ItemType Directory -Force $assets | Out-Null
 foreach ($f in 'test-pattern.png', 'tone-1khz.wav') { Copy-Item (Join-Path $TestRoot "assets\$f") $assets -Force }
+# Phase 5.4 sync check clip (tests/harness/make-sync-clip.ps1); optional for normal use.
+$clip = Join-Path $TestRoot 'assets\sync-flash.mkv'
+if (Test-Path $clip) { Copy-Item $clip $assets -Force }
 Copy-Item (Join-Path $repo 'tests\harness\assets\browser-qt-test.html') $assets -Force
 
 $tpl = Join-Path $PSScriptRoot 'desktop'

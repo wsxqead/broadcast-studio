@@ -10,6 +10,8 @@ export interface LayoutPrefs {
   right?: number; // px, outputs/controls column
   bottom?: number; // px, mixer/controls row
   split?: number; // 0..1, share of the scenes panel in the left column
+  dockLeft?: number; // px, browser dock column on the left (Phase 5.5)
+  dockRight?: number; // px, browser dock column on the right
 }
 export type LayoutKey = keyof LayoutPrefs;
 
@@ -21,6 +23,8 @@ export const LAYOUT_LIMITS: Record<LayoutKey, readonly [number, number]> = {
   right: [300, 560],
   bottom: [150, 420],
   split: [0.15, 0.85],
+  dockLeft: [200, 900],
+  dockRight: [200, 900],
 };
 
 export function clampLayout(key: LayoutKey, value: number): number {

@@ -1,7 +1,10 @@
 #include "engine_controller.hpp"
 
 #include "host_log.hpp"
+#include "source_filters.hpp"
 #include "source_properties.hpp"
+
+#include <windows.h>
 
 #include <obs.h>
 #include <util/platform.h>
@@ -14,6 +17,15 @@
 #include <sstream>
 
 namespace {
+
+// "video" | "audio" of an allow-listed filter type ("" for other types).
+const char *kind_of(const std::string &type)
+{
+	for (const auto &t : source_filters::filter_types())
+		if (t.id == type)
+			return source_filters::kind_name(t.kind);
+	return "";
+}
 
 // Display strings below are default-content names (Korean-first UI). They
 // are data, not UI layout; the UI shows whatever the engine reports.
@@ -85,6 +97,8 @@ bool EngineController::start(const EngineConfig &config, const ContentSpec &cont
 		ready_ = false;
 		return false;
 	}
+	refresh_devices(false);
+	set_audio(content.audio);
 	for (const auto &d : content.outputs)
 		streams_.add(d);
 	output_blocked_ = content.output_blocked;
@@ -124,7 +138,9 @@ std::string EngineController::unresolve_path(const std::string &value) const
 
 void EngineController::clear_content()
 {
+	editor_.reset(); // selection, history and the weak scene reference go with the content
 	mixer_.release_all();
+	global_.release_all(); // channels 1/3 released before the scenes (channel 0)
 	scenes_.release_all();
 	int rounds = 0;
 	while (obs_wait_for_destroy_queue())
@@ -134,16 +150,107 @@ void EngineController::clear_content()
 
 void EngineController::sync_mixer()
 {
-	std::vector<std::string> audio_inputs;
+	// Global channels first (they are on air in every scene), then the scene sources.
+	std::vector<std::pair<std::string, std::string>> wanted; // id, role
+	for (const auto &slot : GlobalAudio::slots())
+		if (global_.source(slot.name))
+			wanted.emplace_back(GlobalAudio::channel_id(slot.name), slot.name);
 	for (const auto &s : scenes_.sources())
 		if (s.has_audio && !s.is_scene)
-			audio_inputs.push_back(s.id);
-	for (const auto &c : mixer_.channels())
-		if (std::find(audio_inputs.begin(), audio_inputs.end(), c.id) == audio_inputs.end())
+			wanted.emplace_back(s.id, "");
+	for (const auto &c : mixer_.channels()) {
+		const auto it = std::find_if(wanted.begin(), wanted.end(), [&](const auto &w) { return w.first == c.id; });
+		// A global slot whose source was re-created (profile change) gets a new meter.
+		if (it == wanted.end() || mixer_.source(c.id) != audio_target(c.id))
 			mixer_.remove(c.id);
-	for (const auto &id : audio_inputs)
+	}
+	for (const auto &[id, role] : wanted)
 		if (!mixer_.has(id))
-			mixer_.add(id, scenes_.source(id));
+			mixer_.add(id, audio_target(id), role);
+}
+
+obs_source_t *EngineController::audio_target(const std::string &id) const
+{
+	if (GlobalAudio::is_channel_id(id))
+		return global_.by_channel_id(id);
+	return scenes_.source(id);
+}
+
+void EngineController::set_audio(const AudioSpec &audio)
+{
+	if (audio.preset_id != audio_spec_.preset_id) {
+		// Another audio preset: its own saved volumes/filters, not the previous preset's.
+		for (const auto &slot : GlobalAudio::slots())
+			if (mixer_.has(GlobalAudio::channel_id(slot.name)))
+				mixer_.remove(GlobalAudio::channel_id(slot.name));
+		global_.release_all();
+	}
+	for (const auto &slot : GlobalAudio::slots()) {
+		const bool desktop = std::string(slot.name) == "desktop";
+		global_.configure(slot.name, desktop ? audio.desktop_device : audio.mic_device,
+				  desktop ? audio.desktop_state.Get() : audio.mic_state.Get());
+	}
+	// Keep only the ids: the saved states are obs_data documents that must not
+	// outlive obs_shutdown (they would be counted in bnum_allocs).
+	audio_spec_ = audio;
+	audio_spec_.desktop_state = OBSData();
+	audio_spec_.mic_state = OBSData();
+	// Monitoring device: libobs keeps one for the process ("default" follows Windows).
+	std::string name = audio.monitoring_device;
+	for (const auto &d : monitors_)
+		if (d.id == audio.monitoring_device)
+			name = d.name;
+	const char *cur_id = nullptr;
+	obs_get_audio_monitoring_device(nullptr, &cur_id);
+	if (!cur_id || audio.monitoring_device != cur_id) {
+		if (!obs_set_audio_monitoring_device(name.c_str(), audio.monitoring_device.c_str()))
+			host_log::error("audio: monitoring device could not be set");
+	}
+	sync_mixer();
+	if (ready_)
+		emit_audio_list();
+}
+
+obs_data_t *EngineController::global_audio_state() const
+{
+	obs_data_t *d = obs_data_create();
+	for (const auto &slot : GlobalAudio::slots()) {
+		OBSDataAutoRelease s = global_.save_state(slot.name);
+		if (s)
+			obs_data_set_obj(d, slot.name, s);
+	}
+	return d;
+}
+
+void EngineController::refresh_devices(bool emit_changes)
+{
+	auto inputs = audio_source::list_devices(true);
+	auto outputs = audio_source::list_devices(false);
+	auto monitors = audio_source::list_monitoring_devices();
+	const auto same = [](const std::vector<audio_source::Device> &a, const std::vector<audio_source::Device> &b) {
+		if (a.size() != b.size())
+			return false;
+		for (size_t i = 0; i < a.size(); ++i)
+			if (a[i].id != b[i].id || a[i].name != b[i].name)
+				return false;
+		return true;
+	};
+	const bool changed = !same(inputs, inputs_) || !same(outputs, outputs_) || !same(monitors, monitors_);
+	inputs_ = std::move(inputs);
+	outputs_ = std::move(outputs);
+	monitors_ = std::move(monitors);
+	if (changed) {
+		host_log::info("audio: devices %zu input / %zu output / %zu monitoring (names not logged)", inputs_.size(),
+			       outputs_.size(), monitors_.size());
+		if (emit_changes)
+			emit_audio_list(); // device status of the channels may change with the lists
+	}
+}
+
+void EngineController::emit_audio_list()
+{
+	OBSDataAutoRelease d = audio_json();
+	emit_("audio.devicesChanged", d);
 }
 
 bool EngineController::build_content(obs_data_t *collection)
@@ -189,6 +296,7 @@ bool EngineController::apply(const ContentSpec &content, std::string &error)
 	}
 	collection_id_ = content.scene_collection_id;
 	const bool built = build_content(content.scene_collection);
+	set_audio(content.audio); // global channels were released with the content
 	for (const auto &d : content.outputs)
 		streams_.add(d);
 	output_blocked_ = content.output_blocked;
@@ -267,7 +375,9 @@ bool EngineController::mutates_collection(const std::string &cmd)
 					    "scene.create",     "scene.remove",      "scene.rename",      "scene.duplicate",
 					    "scene.move",       "source.create",     "source.addExisting", "source.remove",
 					    "source.rename",    "source.duplicate",  "source.setLocked",  "source.move",
-					    "source.setProperties"};
+					    "source.setProperties", "source.setTransform", "source.transformAction",
+					    "editor.undo",      "editor.redo",       "audio.setAdvanced", "filter.add",
+					    "filter.remove",    "filter.update",     "transition.set"};
 	return std::find(std::begin(kCmds), std::end(kCmds), cmd) != std::end(kCmds);
 }
 
@@ -299,6 +409,29 @@ obs_data_t *EngineController::scenes_json() const
 	}
 	set_array(d, "scenes", list);
 	obs_data_set_string(d, "currentSceneId", scenes_.current_scene_id().c_str());
+	// Phase 5.5: a running transition and the scene waiting for its end.
+	obs_data_set_bool(d, "transitioning", scenes_.transitioning());
+	obs_data_set_string(d, "pendingSceneId", scenes_.pending_scene().c_str());
+	return d;
+}
+
+obs_data_t *EngineController::transition_json() const
+{
+	obs_data_t *d = obs_data_create();
+	obs_data_set_string(d, "type", scenes_.transition_type().c_str());
+	obs_data_set_int(d, "durationMs", scenes_.transition_duration());
+	obs_data_set_int(d, "minDurationMs", SceneCatalog::kMinDurationMs);
+	obs_data_set_int(d, "maxDurationMs", SceneCatalog::kMaxDurationMs);
+	std::vector<OBSDataAutoRelease> types;
+	for (const auto &t : SceneCatalog::transition_types()) {
+		obs_data_t *it = obs_data_create();
+		obs_data_set_string(it, "id", t.id.c_str());
+		obs_data_set_string(it, "name", t.name.c_str());
+		obs_data_set_bool(it, "fixed", t.fixed);
+		obs_data_set_bool(it, "available", t.available);
+		types.emplace_back(it);
+	}
+	set_array(d, "types", types);
 	return d;
 }
 
@@ -331,16 +464,64 @@ obs_data_t *EngineController::sources_json(const std::string &scene_id) const
 	return d;
 }
 
-static obs_data_t *channel_json(const AudioChannelInfo &c)
+obs_data_t *EngineController::channel_json(const AudioChannelInfo &c) const
 {
 	obs_data_t *it = obs_data_create();
 	obs_data_set_string(it, "id", c.id.c_str());
 	obs_data_set_string(it, "name", c.name.c_str());
+	obs_data_set_string(it, "role", c.role.c_str());
+	obs_data_set_string(it, "sourceType", c.source_type.c_str());
 	obs_data_set_double(it, "volumeDb", std::isfinite(c.volume_db) ? c.volume_db : -96.0);
 	obs_data_set_double(it, "volumeMul", c.volume_mul);
 	obs_data_set_bool(it, "muted", c.muted);
 	obs_data_set_bool(it, "active", c.active);
+	OBSDataAutoRelease adv = audio_source::to_json(c.advanced);
+	for (const char *k : {"monitoring", "mono"})
+		obs_data_set_bool(it, k, obs_data_get_bool(adv, k));
+	obs_data_set_double(it, "balance", obs_data_get_double(adv, "balance"));
+	obs_data_set_int(it, "syncOffsetMs", obs_data_get_int(adv, "syncOffsetMs"));
+	OBSDataArrayAutoRelease tracks = obs_data_get_array(adv, "tracks");
+	obs_data_set_array(it, "tracks", tracks);
+	obs_data_set_int(it, "filters", static_cast<long long>(c.filters));
+	// Device of a WASAPI source: configured id, its name now, and whether
+	// Windows has it (status from the last device list, refreshed every 3 s).
+	if (!c.device_id.empty()) {
+		const bool input = c.source_type == audio_source::kInputType;
+		const auto &list = input ? inputs_ : outputs_;
+		std::string name, status = "not_found";
+		for (const auto &d : list)
+			if (d.id == c.device_id) {
+				name = d.name;
+				status = "ok";
+			}
+		OBSDataAutoRelease dev = obs_data_create();
+		obs_data_set_string(dev, "id", c.device_id.c_str());
+		obs_data_set_string(dev, "name", name.c_str());
+		obs_data_set_string(dev, "status", status.c_str());
+		obs_data_set_obj(it, "device", dev);
+	}
 	return it;
+}
+
+obs_data_t *EngineController::devices_json() const
+{
+	obs_data_t *d = obs_data_create();
+	const auto put = [&](const char *key, const std::vector<audio_source::Device> &list) {
+		std::vector<OBSDataAutoRelease> items;
+		for (const auto &dev : list) {
+			obs_data_t *it = obs_data_create();
+			obs_data_set_string(it, "id", dev.id.c_str());
+			obs_data_set_string(it, "name", dev.name.c_str());
+			items.emplace_back(it);
+		}
+		set_array(d, key, items);
+	};
+	put("inputs", inputs_);
+	put("outputs", outputs_);
+	put("monitoring", monitors_);
+	obs_data_set_bool(d, "processCapture", audio_source::process_capture_available());
+	obs_data_set_bool(d, "monitoringAvailable", obs_audio_monitoring_available());
+	return d;
 }
 
 obs_data_t *EngineController::audio_json() const
@@ -350,9 +531,16 @@ obs_data_t *EngineController::audio_json() const
 	for (const auto &c : mixer_.channels())
 		list.emplace_back(channel_json(c));
 	set_array(d, "channels", list);
-	// Devices are not opened in this build (privacy: no microphone or
-	// desktop audio capture). Report it so the UI can show "not connected".
-	obs_data_set_bool(d, "devicesConnected", false);
+	// Global devices of the audio preset (Phase 5.4; "disabled" = nothing opened).
+	OBSDataAutoRelease g = obs_data_create();
+	for (const auto &slot : GlobalAudio::slots())
+		obs_data_set_string(g, slot.name, global_.device(slot.name).c_str());
+	obs_data_set_obj(d, "global", g);
+	const char *mon = nullptr;
+	obs_get_audio_monitoring_device(nullptr, &mon);
+	obs_data_set_string(d, "monitoringDevice", mon ? mon : "default");
+	OBSDataAutoRelease dev = devices_json();
+	obs_data_set_obj(d, "devices", dev);
 	return d;
 }
 
@@ -383,6 +571,19 @@ obs_data_t *EngineController::output_json(OutputSession &s, bool advance_rate)
 	const auto &d = s.destination();
 	if (d.kind == "record") {
 		obs_data_set_string(o, "path", d.record_path.c_str());
+		obs_data_set_string(o, "format", d.record_format.c_str());
+		obs_data_set_string(o, "folder", recording_folder().c_str());
+		obs_data_set_int(o, "audioTracks", static_cast<long long>(1 + d.extra_audio_tracks.size()));
+		const auto &p = d.profile;
+		std::ostringstream desc;
+		desc << p.width << "x" << p.height << " " << (video_.fps / std::max(1u, p.fps_divisor)) << "fps ";
+		if (p.rate_control == "cqp")
+			desc << "CQ " << p.cq_level;
+		else
+			desc << p.video_bitrate_kbps << "kbps";
+		obs_data_set_string(o, "profile", desc.str().c_str());
+		const char *enc = obs_encoder_get_display_name(EncoderManager::video_encoder_id(p.video_kind));
+		obs_data_set_string(o, "encoderName", enc ? enc : p.video_kind.c_str());
 	} else {
 		obs_data_set_string(o, "server", server_label(d.server).c_str());
 		const auto &p = d.profile;
@@ -420,6 +621,8 @@ obs_data_t *EngineController::engine_state() const
 	obs_data_set_obj(d, "video", v);
 	OBSDataAutoRelease sc = scenes_json();
 	obs_data_set_obj(d, "scenes", sc);
+	OBSDataAutoRelease tr = transition_json();
+	obs_data_set_obj(d, "transition", tr);
 	OBSDataAutoRelease so = sources_json(scenes_.current_scene_id());
 	obs_data_set_obj(d, "sources", so);
 	OBSDataAutoRelease au = audio_json();
@@ -430,7 +633,23 @@ obs_data_t *EngineController::engine_state() const
 	obs_data_set_bool(caps, "browserSource", has_browser_);
 	obs_data_set_bool(caps, "qtApplication", config_.qt_app);
 	obs_data_set_string(caps, "videoEncoder", video_encoder_label().c_str());
+	// Phase 5.4: encoders this runtime registered (NVENC registers only what the GPU can encode).
+	std::vector<OBSDataAutoRelease> encs;
+	for (const char *kind : {"nvenc", "hevc", "av1", "x264"}) {
+		const char *id = EncoderManager::video_encoder_id(kind);
+		const char *name = obs_encoder_get_display_name(id);
+		if (!name)
+			continue;
+		obs_data_t *e = obs_data_create();
+		obs_data_set_string(e, "kind", kind);
+		obs_data_set_string(e, "id", id);
+		obs_data_set_string(e, "name", name);
+		encs.emplace_back(e);
+	}
+	set_array(caps, "videoEncoders", encs);
 	obs_data_set_obj(d, "capabilities", caps);
+	OBSDataAutoRelease ed = editor_.state_json();
+	obs_data_set_obj(d, "editor", ed);
 	return d;
 }
 
@@ -539,29 +758,43 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		emit_audio_changed(id);
 		return true;
 	}
-	if (c == "recording.start") {
-		OutputSession *rec = recording_.session("REC");
-		if (!rec->settled()) {
-			err = {"rejected", std::string("recording is ") + state_name(rec->state())};
+	if (c == "recording.start")
+		return start_recording(result, err);
+	if (c == "recording.check") {
+		std::string folder = recording_folder();
+		if (obs_data_has_user_value(p, "folder") && !protocol::get_string(p, "folder", folder, err, 1024))
+			return false;
+		result = check_folder(folder);
+		obs_data_set_bool(result, "isDefault", folder == config_.recordings_dir);
+		obs_data_set_string(result, "defaultFolder", config_.recordings_dir.c_str());
+		return true;
+	}
+	if (c == "audio.devices" || c == "audio.setAdvanced")
+		return handle_audio_command(req, result, err);
+	if (c.rfind("filter.", 0) == 0)
+		return handle_filter_command(req, result, err);
+	if (c == "transition.list") {
+		result = transition_json();
+		return true;
+	}
+	if (c == "transition.set") {
+		std::string type = scenes_.transition_type();
+		int64_t ms = scenes_.transition_duration();
+		if ((obs_data_has_user_value(p, "type") && !protocol::get_string(p, "type", type, err, 64)) ||
+		    (obs_data_has_user_value(p, "durationMs") && !protocol::get_int(p, "durationMs", ms, err)))
+			return false;
+		if (ms < SceneCatalog::kMinDurationMs || ms > SceneCatalog::kMaxDurationMs) {
+			err = {"invalid_params", "invalid|durationMs"};
 			return false;
 		}
-		std::error_code ec;
-		std::filesystem::create_directories(config_.recordings_dir, ec);
-		char name[96];
-		const std::time_t now = std::time(nullptr);
-		std::tm tm{};
-		localtime_s(&tm, &now);
-		if (std::strftime(name, sizeof(name), recording_pattern_.c_str(), &tm) == 0)
-			std::strftime(name, sizeof(name), "rec-%Y%m%d-%H%M%S", &tm);
-		strncat_s(name, sizeof(name), ".mp4", _TRUNCATE);
-		rec->set_record_path(config_.recordings_dir + "/" + name);
-		if (!recording_.start("REC")) {
-			err = {"rejected", "recording could not start"};
+		CatalogError ce;
+		if (!scenes_.set_transition(type, static_cast<uint32_t>(ms), ce)) {
+			err = {ce.code, ce.message};
 			return false;
 		}
-		result = obs_data_create();
-		obs_data_set_string(result, "path", rec->destination().record_path.c_str());
-		emit_state_changes();
+		result = transition_json();
+		OBSDataAutoRelease ev = transition_json();
+		emit_("transition.changed", ev);
 		return true;
 	}
 	if (c == "recording.stop") {
@@ -618,6 +851,8 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		emit_state_changes();
 		return true;
 	}
+	if (SceneEditor::owns(c)) // Phase 5.3: editor and item transform commands
+		return editor_.handle(req, result, err);
 	if (c.rfind("scene.", 0) == 0 || c.rfind("source.", 0) == 0)
 		return handle_scene_command(req, result, err);
 	err = {"unknown_command", "not handled by the engine: " + c};
@@ -759,7 +994,45 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 				return true; // empty object: nothing to apply
 			return source_properties::apply(s, changes, e.code, e.message);
 		};
-		if (!scenes_.create_input(scene, type, name, settings, validate, id, item, ce))
+		// Phase 5.4: audio capture sources get their target in the creation
+		// settings, so the plugin never opens the Windows default device (or
+		// any device) the user did not choose. A device id that Windows does
+		// not list now is accepted (a device may be unplugged); the mixer shows
+		// it as "not found" and the plugin retries.
+		OBSDataAutoRelease initial;
+		obs_data_t *apply_settings = settings;
+		if (audio_source::is_device_type(type.c_str()) || type == audio_source::kProcessType) {
+			const bool device = type != audio_source::kProcessType;
+			OBSDataAutoRelease given = settings ? obs_data_create_from_json(obs_data_get_json(settings)) : obs_data_create();
+			initial = obs_data_create();
+			std::string value;
+			const char *key = device ? "device_id" : "window";
+			if (device || obs_data_has_user_value(given, key)) {
+				protocol::Error pe;
+				if (!protocol::get_string(given, key, value, pe, 1024) || (device && value.empty())) {
+					err = {"invalid_params", std::string("invalid|") + key};
+					return false;
+				}
+				for (unsigned char ch : value)
+					if (ch < 0x20 || ch == 0x7F) {
+						err = {"invalid_params", std::string("invalid|") + key};
+						return false;
+					}
+				obs_data_set_string(initial, key, value.c_str());
+			}
+			if (device && obs_data_has_user_value(given, "use_device_timing"))
+				obs_data_set_bool(initial, "use_device_timing", obs_data_get_bool(given, "use_device_timing"));
+			if (!device && obs_data_has_user_value(given, "priority")) {
+				const long long pr = obs_data_get_int(given, "priority");
+				if (pr < 0 || pr > 2) {
+					err = {"invalid_params", "invalid|priority"};
+					return false;
+				}
+				obs_data_set_int(initial, "priority", pr);
+			}
+			apply_settings = nullptr; // everything is in `initial`
+		}
+		if (!scenes_.create_input(scene, type, name, apply_settings, validate, id, item, ce, initial))
 			return failed();
 		sync_mixer();
 		obs_data_t *r = obs_data_create();
@@ -826,9 +1099,25 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 	if (c == "source.getProperties" || c == "source.setProperties" || c == "source.pressButton") {
 		if (!protocol::get_string(p, "sourceId", source, err))
 			return false;
-		obs_source_t *src = scenes_.source(source);
+		obs_source_t *src = audio_target(source); // catalog source or a global audio channel
 		if (!src) {
 			err = {"not_found", "not_found|source"};
+			return false;
+		}
+		// Phase 5.4: `filter` = the properties of one of the source's filters
+		// (same generic form, same validation).
+		std::string filter;
+		if (obs_data_has_user_value(p, "filter")) {
+			if (!protocol::get_string(p, "filter", filter, err, 128))
+				return false;
+			src = source_filters::find_filter(src, filter);
+			if (!src) {
+				err = {"not_found", "not_found|filter"};
+				return false;
+			}
+		} else if (GlobalAudio::is_channel_id(source) && c != "source.getProperties") {
+			// The device of a global channel belongs to the audio preset (config.update).
+			err = {"rejected", "global_device|"};
 			return false;
 		}
 		if (c == "source.setProperties") {
@@ -847,14 +1136,284 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 		obs_data_set_string(result, "sourceId", source.c_str());
 		obs_data_set_string(result, "name", obs_source_get_name(src));
 		obs_data_set_string(result, "type", obs_source_get_id(src));
+		if (!filter.empty())
+			obs_data_set_string(result, "filter", filter.c_str());
 		if (c != "source.getProperties") {
 			sync_mixer();
-			emit_scene_changed(); // e.g. the audio flag or the name shown may change
+			if (filter.empty())
+				emit_scene_changed(); // e.g. the audio flag or the name shown may change
+			emit_audio_changed(source); // device of an audio source, filter settings
 		}
 		return true;
 	}
 	err = {"unknown_command", "not handled by the engine: " + c};
 	return false;
+}
+
+// Phase 5.4: devices, advanced audio properties and audio filters. Targets
+// are mixer channel ids (catalog source ids or "global:<slot>").
+bool EngineController::handle_audio_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	const std::string &c = req.cmd;
+	obs_data_t *p = req.params;
+	if (c == "audio.devices") {
+		refresh_devices(true); // a fresh list when the user opens a device chooser
+		result = devices_json();
+		return true;
+	}
+	std::string id;
+	if (!protocol::get_string(p, c == "audio.setAdvanced" ? "id" : "sourceId", id, err))
+		return false;
+	obs_source_t *src = audio_target(id);
+	if (!src || !(obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO)) {
+		err = {"not_found", "not_found|audio"};
+		return false;
+	}
+	if (c == "audio.setAdvanced") {
+		audio_source::Advanced a = audio_source::read(src);
+		std::string bad;
+		if (!audio_source::from_json(p, a, bad)) {
+			err = {"invalid_params", "invalid|" + bad};
+			return false;
+		}
+		audio_source::apply(src, a);
+		result = obs_data_create();
+		emit_audio_changed(id);
+		return true;
+	}
+	err = {"unknown_command", "not handled by the engine: " + c};
+	return false;
+}
+
+// Filters of a source (Phase 5.4 audio, Phase 5.5 video). Targets: catalog
+// inputs and the global audio channels. Scenes are not filter targets (their
+// filters would not be saved in the collection).
+bool EngineController::handle_filter_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	const std::string &c = req.cmd;
+	obs_data_t *p = req.params;
+	std::string id;
+	if (!protocol::get_string(p, "sourceId", id, err))
+		return false;
+	obs_source_t *src = audio_target(id);
+	if (!src) {
+		err = {"not_found", "not_found|source"};
+		return false;
+	}
+	if (obs_source_get_type(src) == OBS_SOURCE_TYPE_SCENE) {
+		err = {"rejected", "not_applicable|scene"};
+		return false;
+	}
+	const bool has_audio = (obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO) != 0;
+	const auto filter_list = [&]() {
+		obs_data_t *d = obs_data_create();
+		obs_data_set_string(d, "sourceId", id.c_str());
+		obs_data_set_string(d, "sourceName", obs_source_get_name(src));
+		std::vector<OBSDataAutoRelease> list;
+		for (const auto &f : source_filters::filters(src)) {
+			obs_data_t *it = obs_data_create();
+			obs_data_set_string(it, "name", f.name.c_str());
+			obs_data_set_string(it, "type", f.type.c_str());
+			obs_data_set_string(it, "typeName", f.type_name.c_str());
+			obs_data_set_bool(it, "enabled", f.enabled);
+			obs_data_set_bool(it, "supported", source_filters::filter_type_allowed(f.type));
+			obs_data_set_string(it, "kind", kind_of(f.type));
+			list.emplace_back(it);
+		}
+		set_array(d, "filters", list);
+		return d;
+	};
+	if (c == "filter.list") {
+		result = filter_list();
+		std::vector<OBSDataAutoRelease> types;
+		// Only the types that apply to this source (video filters need video, audio filters audio).
+		for (const auto &t : source_filters::filter_types()) {
+			if (t.available && !source_filters::applies(src, t.id))
+				continue;
+			obs_data_t *it = obs_data_create();
+			obs_data_set_string(it, "id", t.id.c_str());
+			obs_data_set_string(it, "name", t.name.c_str());
+			obs_data_set_string(it, "kind", source_filters::kind_name(t.kind));
+			obs_data_set_bool(it, "available", t.available);
+			types.emplace_back(it);
+		}
+		set_array(result, "types", types);
+		return true;
+	}
+	std::string name, e;
+	if (!protocol::get_string(p, "name", name, err, 128))
+		return false;
+	bool ok = false;
+	if (c == "filter.add") {
+		std::string type;
+		if (!protocol::get_string(p, "type", type, err))
+			return false;
+		ok = source_filters::add_filter(src, type, name, e);
+	} else if (c == "filter.remove") {
+		ok = source_filters::remove_filter(src, name, e);
+	} else if (c == "filter.update") {
+		// Any of enabled / index / newName; checked first, then applied.
+		bool enabled = true;
+		int64_t index = 0;
+		std::string new_name;
+		const bool has_enabled = obs_data_has_user_value(p, "enabled"), has_index = obs_data_has_user_value(p, "index"),
+			   has_name = obs_data_has_user_value(p, "newName");
+		if ((has_enabled && !protocol::get_bool(p, "enabled", enabled, err)) ||
+		    (has_index && !protocol::get_int(p, "index", index, err)) ||
+		    (has_name && !protocol::get_string(p, "newName", new_name, err, 128)))
+			return false;
+		if (!source_filters::find_filter(src, name)) {
+			err = {"not_found", "not_found|filter"};
+			return false;
+		}
+		if (has_index && (index < 0 || static_cast<size_t>(index) >= obs_source_filter_count(src))) {
+			err = {"invalid_params", "invalid|index"};
+			return false;
+		}
+		ok = (!has_enabled || source_filters::set_filter_enabled(src, name, enabled, e)) &&
+		     (!has_index || source_filters::move_filter(src, name, static_cast<size_t>(index), e)) &&
+		     (!has_name || source_filters::rename_filter(src, name, new_name, e));
+	} else {
+		err = {"unknown_command", "not handled by the engine: " + c};
+		return false;
+	}
+	if (!ok) {
+		const std::string reason = e.substr(0, e.find('|'));
+		err = {reason == "not_found" ? "not_found" : reason == "invalid" ? "invalid_params" : "rejected", e};
+		return false;
+	}
+	result = filter_list();
+	OBSDataAutoRelease ev = filter_list();
+	emit_("filter.changed", ev);
+	if (has_audio)
+		emit_audio_changed(id); // filter count
+	return true;
+}
+
+namespace {
+
+std::filesystem::path upath(const std::string &utf8)
+{
+	return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+}
+
+std::string ustr(const std::filesystem::path &p)
+{
+	const std::u8string s = p.generic_u8string();
+	return std::string(s.begin(), s.end());
+}
+
+} // namespace
+
+obs_data_t *EngineController::check_folder(const std::string &folder)
+{
+	obs_data_t *d = obs_data_create();
+	obs_data_set_string(d, "folder", folder.c_str());
+	const std::filesystem::path p = upath(folder);
+	std::error_code ec;
+	const bool absolute = !folder.empty() && p.is_absolute();
+	const bool exists = absolute && std::filesystem::is_directory(p, ec);
+	obs_data_set_bool(d, "absolute", absolute);
+	obs_data_set_bool(d, "exists", exists);
+	bool writable = false;
+	if (exists) {
+		// Write test: a temporary file that Windows deletes when it is closed.
+		const std::filesystem::path probe = p / (L".write-test-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+		HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+				       FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+		writable = h != INVALID_HANDLE_VALUE;
+		if (writable)
+			CloseHandle(h);
+	}
+	obs_data_set_bool(d, "writable", writable);
+	// Free space of the nearest existing folder (the drive, if the folder is not there yet).
+	std::filesystem::path q = p;
+	while (absolute && !q.empty() && !std::filesystem::exists(q, ec) && q.has_parent_path() && q.parent_path() != q)
+		q = q.parent_path();
+	ULARGE_INTEGER free_bytes{}, total{};
+	if (absolute && GetDiskFreeSpaceExW(q.c_str(), &free_bytes, &total, nullptr)) {
+		obs_data_set_int(d, "freeBytes", static_cast<long long>(free_bytes.QuadPart));
+		obs_data_set_int(d, "totalBytes", static_cast<long long>(total.QuadPart));
+	} else {
+		obs_data_set_int(d, "freeBytes", -1);
+		obs_data_set_int(d, "totalBytes", -1);
+	}
+	return d;
+}
+
+bool EngineController::start_recording(OBSDataAutoRelease &result, protocol::Error &err)
+{
+	OutputSession *rec = recording_.session("REC");
+	if (!rec->settled()) {
+		// Idle/Failed but the worker still releases the previous session: a
+		// short wait, said as such (not "recording is Idle").
+		const bool finishing = rec->state() == SessionState::Idle || rec->state() == SessionState::Failed;
+		err = {"rejected", finishing ? std::string("rec_busy|") : std::string("recording is ") + state_name(rec->state())};
+		return false;
+	}
+	const Destination &d = rec->destination();
+	RecordFormat fmt{};
+	if (!record_format_info(d.record_format, fmt) || !record_format_supports(d.record_format, d.profile.video_kind)) {
+		err = {"rejected", "rec_format|" + d.record_format};
+		return false;
+	}
+	// Folder: created if missing, must be writable, must have room. Reasons
+	// are keys the UI translates ("rec_*|detail").
+	const std::string folder = recording_folder();
+	const std::filesystem::path dir = upath(folder);
+	std::error_code ec;
+	if (folder.empty() || !dir.is_absolute()) {
+		err = {"rejected", "rec_folder|" + folder};
+		return false;
+	}
+	std::filesystem::create_directories(dir, ec);
+	OBSDataAutoRelease check = check_folder(folder);
+	if (!obs_data_get_bool(check, "exists")) {
+		err = {"rejected", "rec_folder|" + folder};
+		return false;
+	}
+	if (!obs_data_get_bool(check, "writable")) {
+		err = {"rejected", "rec_not_writable|" + folder};
+		return false;
+	}
+	constexpr long long kMinFree = 500LL * 1024 * 1024; // refuse below 500 MB
+	constexpr long long kLowFree = 5LL * 1024 * 1024 * 1024; // warn below 5 GB
+	const long long free_bytes = obs_data_get_int(check, "freeBytes");
+	if (free_bytes >= 0 && free_bytes < kMinFree) {
+		err = {"rejected", "rec_disk_full|" + std::to_string(free_bytes / (1024 * 1024))};
+		return false;
+	}
+	// File name from the pattern (local time), then " (2)", " (3)", ... if taken.
+	char name[160];
+	const std::time_t now = std::time(nullptr);
+	std::tm tm{};
+	localtime_s(&tm, &now);
+	if (std::strftime(name, sizeof(name), recording_pattern_.c_str(), &tm) == 0)
+		std::strftime(name, sizeof(name), "rec-%Y%m%d-%H%M%S", &tm);
+	std::string file;
+	for (int n = 1; n < 1000; ++n) {
+		const std::string candidate = std::string(name) + (n > 1 ? " (" + std::to_string(n) + ")" : "") + fmt.extension;
+		if (!std::filesystem::exists(dir / upath(candidate), ec)) {
+			file = candidate;
+			break;
+		}
+	}
+	if (file.empty()) {
+		err = {"rejected", "rec_name_taken|" + std::string(name)};
+		return false;
+	}
+	rec->set_record_path(ustr(dir / upath(file)));
+	if (!recording_.start("REC")) {
+		const std::string last = rec->stats().last_error;
+		err = {"rejected", "rec_start_failed|" + last};
+		return false;
+	}
+	result = obs_data_create();
+	obs_data_set_string(result, "path", rec->destination().record_path.c_str());
+	obs_data_set_int(result, "freeBytes", free_bytes);
+	obs_data_set_bool(result, "lowDisk", free_bytes >= 0 && free_bytes < kLowFree);
+	emit_state_changes();
+	return true;
 }
 
 // ---------------------------------------------------------------- events
@@ -900,6 +1459,7 @@ void EngineController::emit_scene_changed()
 	OBSDataAutoRelease src = sources_json(scenes_.current_scene_id());
 	obs_data_set_obj(d, "sources", src);
 	emit_("scene.changed", d);
+	editor_.after_scene_change(); // a removed or switched-away selection is dropped (editor.state)
 }
 
 void EngineController::emit_source_changed(const std::string &scene_id, int64_t item_id)
@@ -928,6 +1488,14 @@ void EngineController::tick_100ms()
 	++ticks_;
 	streams_.tick();
 	recording_.tick();
+	// Phase 5.5: a scene asked for during a transition starts when it ends;
+	// the scene list carries the transition state (start and end are shown).
+	const bool started = scenes_.tick();
+	const bool transitioning = scenes_.transitioning();
+	if (started || transitioning != last_transitioning_) {
+		last_transitioning_ = transitioning;
+		emit_scene_changed();
+	}
 	const double t = static_cast<double>(os_gettime_ns()) / 1e9;
 	// Test-template animation: items marked "animate":"wander" (item private settings).
 	scenes_.for_each_item([t](const std::string &, obs_sceneitem_t *item) {
@@ -978,6 +1546,10 @@ void EngineController::tick_1s()
 {
 	if (!ready_)
 		return;
+	// Device plug/unplug (Phase 5.4): compare the lists every 3 s. The WASAPI
+	// plugin itself retries a lost device; this only updates what is shown.
+	if (++device_ticks_ % 3 == 0)
+		refresh_devices(true);
 	OBSDataAutoRelease e = obs_data_create();
 	obs_data_set_double(e, "activeFps", obs_get_active_fps());
 	obs_data_set_double(e, "frameTimeMs", static_cast<double>(obs_get_average_frame_time_ns()) / 1e6);
@@ -1004,8 +1576,9 @@ bool EngineController::forward_pointer(const char *kind, int x, int y, int butto
 	// page). The right button belongs to the application (context menu).
 	if (button != 0)
 		return false;
-	// Topmost visible browser source of the program scene under the pointer
-	// (position and scale only: rotated/cropped items come with the editor, Phase 5.3).
+	// Topmost visible browser source of the program scene under the pointer.
+	// Phase 5.3: the item box (rotation, flip, crop) maps the point back to
+	// page pixels. Bounded items are mapped through their box (approximate).
 	const std::string scene = scenes_.current_scene_id();
 	for (const auto &info : scenes_.items(scene)) { // top first
 		if (info.source_type != "browser_source" || !info.visible)
@@ -1014,15 +1587,14 @@ bool EngineController::forward_pointer(const char *kind, int x, int y, int butto
 		obs_source_t *browser = browser_item ? obs_sceneitem_get_source(browser_item) : nullptr;
 		if (!browser)
 			continue;
-		vec2 pos, scale;
-		obs_sceneitem_get_pos(browser_item, &pos);
-		obs_sceneitem_get_scale(browser_item, &scale);
-		if (scale.x == 0.0f || scale.y == 0.0f)
+		const item_transform::State st = item_transform::read(browser_item);
+		const uint32_t sw = obs_source_get_width(browser), sh = obs_source_get_height(browser);
+		double u = 0, v = 0;
+		if (!item_transform::to_unit(item_transform::box(st, sw, sh), {x + 0.5, y + 0.5}, u, v))
 			continue;
-		const int lx = static_cast<int>((x - pos.x) / scale.x);
-		const int ly = static_cast<int>((y - pos.y) / scale.y);
-		if (lx >= 0 && ly >= 0 && lx < static_cast<int>(obs_source_get_width(browser)) &&
-		    ly < static_cast<int>(obs_source_get_height(browser))) {
+		const int lx = st.crop_left + static_cast<int>(u * item_transform::content_w(st, sw));
+		const int ly = st.crop_top + static_cast<int>(v * item_transform::content_h(st, sh));
+		if (u >= 0 && v >= 0 && u < 1 && v < 1 && lx < static_cast<int>(sw) && ly < static_cast<int>(sh)) {
 			obs_mouse_event me = {};
 			me.x = lx;
 			me.y = ly;

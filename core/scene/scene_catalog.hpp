@@ -12,6 +12,7 @@
 
 #include <obs.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -49,13 +50,21 @@ struct SourceInfo {
 // Source types offered for "add source" (allow-list; other plugin types are
 // not created through the UI).
 struct SourceTypeInfo {
-	std::string category; // display, window, game, camera, image, media, text, color, browser, scene, audioInput, audioOutput
+	std::string category; // display, window, game, camera, image, media, text, color, browser, scene, audioInput, audioOutput, audioProcess
 	std::string id;       // versioned libobs id, e.g. "color_source_v3" ("scene" for nested scenes)
 	std::string name;     // plugin display name (libobs locale)
 	bool available = false; // registered by a loaded module
-	bool deferred = false;  // listed, but created in a later phase (audio devices: Phase 5.4)
+	bool deferred = false;  // listed, but created in a later phase (none since Phase 5.4)
 	bool has_audio = false;
 	bool has_video = false;
+};
+
+// Scene transition types offered (Phase 5.5, obs-transitions of OBS 33.0.3).
+struct TransitionType {
+	std::string id;   // libobs id
+	std::string name; // plugin display name (libobs locale)
+	bool fixed = false;     // ignores the duration (cut)
+	bool available = false; // registered by a loaded module
 };
 
 struct CatalogError {
@@ -86,14 +95,34 @@ public:
 	// The same document read back from libobs (`unresolve` is the inverse of `resolve`).
 	obs_data_t *save(const PathFn &unresolve) const;
 
-	// Creates the fade transition and puts it on output channel 0.
-	bool attach_output(const char *transition_id = "fade_transition", uint32_t duration_ms = 300);
+	// Creates the transition of the loaded document (default: fade 300 ms) and
+	// puts it on output channel 0.
+	bool attach_output();
+
+	// ---- transition (Phase 5.5). Saved in the collection as {transition:{type, durationMs}}.
+	static constexpr uint32_t kMinDurationMs = 50;
+	static constexpr uint32_t kMaxDurationMs = 20000;
+	static std::vector<TransitionType> transition_types();
+	// Replaces the transition (cuts to the current scene). Refused while a
+	// transition is running ("transitioning").
+	bool set_transition(const std::string &type, uint32_t duration_ms, CatalogError &err);
+	const std::string &transition_type() const { return transition_type_; }
+	uint32_t transition_duration() const { return duration_ms_; }
+	bool transitioning() const { return transitioning_.load(); }
+	// Scene asked for while a transition was running (started when it ends, last request wins).
+	const std::string &pending_scene() const { return pending_; }
+	// Main thread, ~10 Hz: starts the pending scene once the running transition ended.
+	// True when it started one (the shown scene changed).
+	bool tick();
 	// The document's currentSceneId as loaded (a remapped id when it collided; empty if missing).
 	const std::string &loaded_current_scene() const { return loaded_current_; }
 
 	// ---- scenes
 	std::vector<SceneInfo> scenes() const;
 	std::string current_scene_id() const;
+	// Starts the transition to the scene. While one is running the request is
+	// kept (pending, last one wins) and started when it ends; asking for the
+	// scene being transitioned to drops a pending request.
 	bool select(const std::string &id);
 	bool has_scene(const std::string &id) const;
 	bool create_scene(const std::string &name, std::string &out_id, CatalogError &err);
@@ -113,8 +142,10 @@ public:
 	// the source is shown. `validate` checks the settings against the new
 	// source's properties (false = the source is discarded).
 	using ValidateFn = std::function<bool(obs_source_t *, obs_data_t *, CatalogError &)>;
+	// `initial` (optional): settings given to obs_source_create itself (checked by the caller).
 	bool create_input(const std::string &scene_id, const std::string &type, const std::string &name, obs_data_t *settings,
-			  const ValidateFn &validate, std::string &out_source_id, int64_t &out_item_id, CatalogError &err);
+			  const ValidateFn &validate, std::string &out_source_id, int64_t &out_item_id, CatalogError &err,
+			  obs_data_t *initial = nullptr);
 	// Existing input or scene (shared source). Nested scenes are checked for cycles.
 	bool add_existing(const std::string &scene_id, const std::string &source_id, int64_t &out_item_id, CatalogError &err);
 	// Removes the item; an input no scene shows any more is removed too.
@@ -161,8 +192,17 @@ private:
 
 	std::vector<Input> inputs_;
 	std::vector<Scene> scenes_;
+	bool start_transition(const std::string &id);
+	void connect_transition(bool connect);
+	static void on_transition_stop(void *data, calldata_t *cd);
+
 	OBSSource transition_;
+	std::string transition_type_ = "fade_transition";
 	uint32_t duration_ms_ = 300;
+	std::string loaded_transition_type_ = "fade_transition"; // of the loaded document
+	uint32_t loaded_duration_ms_ = 300;
+	std::atomic<bool> transitioning_{false}; // set on start (main), cleared by "transition_stop" (graphics thread)
+	std::string pending_;
 	std::string current_;
 	std::string loaded_current_; // currentSceneId of the loaded document (after id remapping)
 	bool attached_ = false;

@@ -103,8 +103,9 @@ export function SceneTest({ mode }: { mode: number }) {
       const avail = (c: string) => types.find((x) => x.category === c);
       const want = ['display', 'window', 'game', 'camera', 'image', 'media', 'text', 'color', 'browser', 'scene'];
       add('source types: 10 offered categories available', want.every((c) => avail(c)?.available), types.map((x) => `${x.category}=${x.id || '-'}${x.deferred ? '(5.4)' : ''}`).join(' '));
-      add('audio device types listed as deferred', types.filter((x) => x.category.startsWith('audio')).every((x) => x.deferred));
-      await refused('deferred type refused', 'source.create', { sceneId: 'pattern', type: avail('audioInput')?.id || 'wasapi_input_capture', name: 'x' }, 'deferred_type');
+      // Phase 5.4: audio device types are offered; a device source needs its device in the creation settings.
+      add('audio device types offered (not deferred since 5.4)', types.filter((x) => x.category.startsWith('audio')).every((x) => !x.deferred));
+      await refused('audio input without a device refused', 'source.create', { sceneId: 'pattern', type: avail('audioInput')?.id || 'wasapi_input_capture', name: 'x' }, 'invalid');
       await refused('unknown type refused', 'source.create', { sceneId: 'pattern', type: 'vlc_source', name: 'x' }, 'unsupported_type');
 
       // ---- scenes

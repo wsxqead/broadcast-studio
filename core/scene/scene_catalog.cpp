@@ -1,6 +1,8 @@
 #include "scene_catalog.hpp"
 
+#include "audio_source.hpp"
 #include "host_log.hpp"
+#include "source_filters.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,8 +21,10 @@ constexpr TypeDef kTypes[] = {
 	{"display", "monitor_capture", false}, {"window", "window_capture", false}, {"game", "game_capture", false},
 	{"camera", "dshow_input", false},      {"image", "image_source", false},    {"media", "ffmpeg_source", false},
 	{"text", "text_gdiplus", false},       {"color", "color_source", false},    {"browser", "browser_source", false},
-	// Audio devices: the structure is here, device management comes in Phase 5.4.
-	{"audioInput", "wasapi_input_capture", true}, {"audioOutput", "wasapi_output_capture", true},
+	// Audio devices (Phase 5.4). Created with the chosen device in the settings;
+	// a process (program) capture exists only on Windows 10 2004 or later.
+	{"audioInput", "wasapi_input_capture", false}, {"audioOutput", "wasapi_output_capture", false},
+	{"audioProcess", "wasapi_process_output_capture", false},
 };
 
 std::string versioned_id(const char *unversioned)
@@ -319,6 +323,23 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 {
 	if (!collection)
 		return false;
+	// Phase 5.5: the collection's transition (missing or unknown = fade 300 ms).
+	loaded_transition_type_ = "fade_transition";
+	loaded_duration_ms_ = 300;
+	OBSDataAutoRelease tr = obs_data_get_obj(collection, "transition");
+	if (tr) {
+		const std::string type = obs_data_get_string(tr, "type");
+		bool known = false;
+		for (const auto &t : transition_types())
+			known = known || (t.id == type && t.available);
+		if (known)
+			loaded_transition_type_ = type;
+		else if (!type.empty())
+			host_log::info("scenes: stored transition '%s' not available, fade used", type.c_str());
+		const long long ms = obs_data_get_int(tr, "durationMs");
+		if (ms >= kMinDurationMs && ms <= kMaxDurationMs)
+			loaded_duration_ms_ = static_cast<uint32_t>(ms);
+	}
 	OBSDataArrayAutoRelease srcs = obs_data_get_array(collection, "sources");
 	for (size_t i = 0; i < obs_data_array_count(srcs) && inputs_.size() < kMaxSources; ++i) {
 		OBSDataAutoRelease s = obs_data_array_item(srcs, i);
@@ -350,6 +371,18 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 			obs_source_set_volume(src, db <= -96.0 ? 0.0f : obs_db_to_mul(static_cast<float>(db)));
 		}
 		obs_source_set_muted(src, obs_data_get_bool(s, "muted"));
+		// Phase 5.4: advanced audio properties and filters (missing = libobs defaults).
+		OBSDataAutoRelease adv = obs_data_get_obj(s, "audio");
+		if (adv) {
+			audio_source::Advanced a = audio_source::read(src);
+			std::string bad;
+			if (audio_source::from_json(adv, a, bad))
+				audio_source::apply(src, a);
+			else
+				host_log::info("scenes: source '%s' audio field '%s' invalid, defaults kept", id.c_str(), bad.c_str());
+		}
+		OBSDataArrayAutoRelease filters = obs_data_get_array(s, "filters");
+		source_filters::load_filters(src, filters);
 		inputs_.push_back({id, src.Get()});
 	}
 	// Scenes first (empty), then items: a scene may show another scene.
@@ -437,6 +470,12 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 			const float mul = obs_source_get_volume(in.source);
 			obs_data_set_double(s, "volumeDb", mul <= 0.0f ? -96.0 : std::max(-96.0, static_cast<double>(obs_mul_to_db(mul))));
 			obs_data_set_bool(s, "muted", obs_source_muted(in.source));
+			OBSDataAutoRelease adv = audio_source::to_json(audio_source::read(in.source));
+			obs_data_set_obj(s, "audio", adv);
+		}
+		if (obs_source_filter_count(in.source) > 0) {
+			OBSDataArrayAutoRelease filters = source_filters::save_filters(in.source);
+			obs_data_set_array(s, "filters", filters);
 		}
 		obs_data_array_push_back(srcs, s);
 	}
@@ -459,24 +498,142 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 	}
 	obs_data_set_array(d, "scenes", scs);
 	obs_data_set_string(d, "currentSceneId", current_scene_id().c_str());
+	OBSDataAutoRelease tr = obs_data_create();
+	obs_data_set_string(tr, "type", transition_type_.c_str());
+	obs_data_set_int(tr, "durationMs", duration_ms_);
+	obs_data_set_obj(d, "transition", tr);
 	return d;
 }
 
-bool SceneCatalog::attach_output(const char *transition_id, uint32_t duration_ms)
+bool SceneCatalog::attach_output()
 {
 	if (scenes_.empty())
 		return false;
-	OBSSourceAutoRelease t = obs_source_create_private(transition_id, "bs_transition", nullptr);
+	OBSSourceAutoRelease t = obs_source_create_private(loaded_transition_type_.c_str(), "bs_transition", nullptr);
+	if (!t && loaded_transition_type_ != "fade_transition")
+		t = obs_source_create_private("fade_transition", "bs_transition", nullptr);
 	if (!t)
 		return false;
 	transition_ = t.Get();
-	duration_ms_ = duration_ms;
-	obs_transition_set(transition_, obs_scene_get_source(scenes_.front().scene));
+	transition_type_ = obs_source_get_id(t);
+	duration_ms_ = loaded_duration_ms_;
+	connect_transition(true);
+	// The document's current scene is shown at once (no transition from the first scene).
+	const Scene *start = &scenes_.front();
+	for (const auto &e : scenes_)
+		if (e.id == loaded_current_)
+			start = &e;
+	obs_transition_set(transition_, obs_scene_get_source(start->scene));
 	obs_set_output_source(0, transition_);
-	current_ = scenes_.front().id;
+	current_ = start->id;
 	attached_ = true;
-	host_log::info("scene catalog: channel 0 <- %s <- '%s'", transition_id, current_.c_str());
+	host_log::info("scene catalog: channel 0 <- %s (%u ms) <- '%s'", transition_type_.c_str(), duration_ms_, current_.c_str());
 	return true;
+}
+
+// ---------------------------------------------------------------- transition (Phase 5.5)
+
+std::vector<TransitionType> SceneCatalog::transition_types()
+{
+	// Cut and fade are the basic pair; fade to colour, swipe and slide use their
+	// plugin defaults (their own settings are not edited in this phase).
+	// Luma wipe (needs image files) and stinger (needs a video file) are not offered.
+	static const std::pair<const char *, bool> kTransitions[] = {{"cut_transition", true},
+								 {"fade_transition", false},
+								 {"fade_to_color_transition", false},
+								 {"swipe_transition", false},
+								 {"slide_transition", false}};
+	std::vector<TransitionType> out;
+	for (const auto &[id, fixed] : kTransitions) {
+		const char *name = obs_source_get_display_name(id);
+		out.push_back({id, name ? name : id, fixed, name != nullptr});
+	}
+	return out;
+}
+
+void SceneCatalog::on_transition_stop(void *data, calldata_t *)
+{
+	static_cast<SceneCatalog *>(data)->transitioning_.store(false); // graphics/audio thread
+}
+
+void SceneCatalog::connect_transition(bool connect)
+{
+	if (!transition_)
+		return;
+	signal_handler_t *sh = obs_source_get_signal_handler(transition_);
+	if (connect)
+		signal_handler_connect(sh, "transition_stop", on_transition_stop, this);
+	else
+		signal_handler_disconnect(sh, "transition_stop", on_transition_stop, this);
+}
+
+bool SceneCatalog::set_transition(const std::string &type, uint32_t duration_ms, CatalogError &err)
+{
+	bool known = false;
+	for (const auto &t : transition_types())
+		known = known || (t.id == type && t.available);
+	if (!known) {
+		err = make_error("invalid_params", "invalid", "transition");
+		return false;
+	}
+	if (duration_ms < kMinDurationMs || duration_ms > kMaxDurationMs) {
+		err = make_error("invalid_params", "invalid", "durationMs");
+		return false;
+	}
+	if (!transition_) {
+		err = make_error("rejected", "not_ready");
+		return false;
+	}
+	if (transitioning_.load()) {
+		err = make_error("rejected", "transitioning");
+		return false;
+	}
+	if (type == transition_type_) {
+		duration_ms_ = duration_ms;
+		return true;
+	}
+	OBSSourceAutoRelease t = obs_source_create_private(type.c_str(), "bs_transition", nullptr);
+	if (!t) {
+		err = make_error("rejected", "create_failed", type);
+		return false;
+	}
+	// Not running: the new transition simply shows the current scene.
+	OBSSourceAutoRelease shown = obs_transition_get_active_source(transition_);
+	obs_transition_set(t, shown);
+	connect_transition(false);
+	obs_set_output_source(0, t);
+	transition_ = t.Get(); // the old one is released (it holds no scene once replaced on channel 0)
+	transition_type_ = type;
+	duration_ms_ = duration_ms;
+	connect_transition(true);
+	host_log::info("scene catalog: transition %s (%u ms)", type.c_str(), duration_ms);
+	return true;
+}
+
+bool SceneCatalog::start_transition(const std::string &id)
+{
+	obs_scene_t *scene = find(id);
+	if (!scene || !transition_)
+		return false;
+	transitioning_.store(true);
+	const bool ok = obs_transition_start(transition_, OBS_TRANSITION_MODE_AUTO, duration_ms_, obs_scene_get_source(scene));
+	if (ok)
+		current_ = id;
+	else
+		transitioning_.store(false);
+	host_log::info("scene select '%s': %s", id.c_str(), ok ? "transition started" : "FAILED");
+	return ok;
+}
+
+bool SceneCatalog::tick()
+{
+	if (pending_.empty() || transitioning_.load())
+		return false;
+	const std::string next = pending_;
+	pending_.clear();
+	if (!find(next) || current_scene_id() == next)
+		return false;
+	return start_transition(next);
 }
 
 // ---------------------------------------------------------------- scenes
@@ -507,14 +664,18 @@ bool SceneCatalog::select(const std::string &id)
 	obs_scene_t *scene = find(id);
 	if (!scene || !transition_)
 		return false;
+	if (transitioning_.load()) {
+		// Repeated input during a transition: no restart (libobs would jump the
+		// running one to its end). The latest other scene waits for the end.
+		pending_ = current_scene_id() == id ? std::string() : id;
+		if (!pending_.empty())
+			host_log::info("scene select '%s': queued (transition running)", id.c_str());
+		return true;
+	}
+	pending_.clear();
 	if (current_scene_id() == id)
 		return true;
-	const bool ok = obs_transition_start(transition_, OBS_TRANSITION_MODE_AUTO, duration_ms_,
-					     obs_scene_get_source(scene));
-	if (ok)
-		current_ = id;
-	host_log::info("scene select '%s': %s", id.c_str(), ok ? "transition started" : "FAILED");
-	return ok;
+	return start_transition(id);
 }
 
 bool SceneCatalog::create_scene(const std::string &name, std::string &out_id, CatalogError &err)
@@ -560,6 +721,16 @@ bool SceneCatalog::remove_scene(const std::string &id, std::vector<std::string> 
 	if (!users.empty()) {
 		err = make_error("rejected", "scene_in_use", users);
 		return false;
+	}
+	if (pending_ == id)
+		pending_.clear();
+	if (transition_ && transitioning_.load()) {
+		// Phase 5.5: a running transition may still draw the scene (as its
+		// "from" side): cut to its destination first, then decide what is shown.
+		// (obs_transition_force_stop only signals; obs_transition_set ends it.)
+		OBSSourceAutoRelease dest = obs_transition_get_active_source(transition_);
+		obs_transition_set(transition_, dest);
+		transitioning_.store(false);
 	}
 	if (current_scene_id() == id && transition_) {
 		// Cut (no fade) to a neighbour: a fade would still show the removed scene.
@@ -731,7 +902,7 @@ bool SceneCatalog::rename(const std::string &source_id, const std::string &name,
 
 bool SceneCatalog::create_input(const std::string &scene_id, const std::string &type, const std::string &name,
 				obs_data_t *settings, const ValidateFn &validate, std::string &out_source_id,
-				int64_t &out_item_id, CatalogError &err)
+				int64_t &out_item_id, CatalogError &err, obs_data_t *initial)
 {
 	obs_scene_t *scene = find(scene_id);
 	if (!scene) {
@@ -758,7 +929,9 @@ bool SceneCatalog::create_input(const std::string &scene_id, const std::string &
 	std::string clean;
 	if (!check_name(name, clean, err))
 		return false;
-	OBSSourceAutoRelease src = obs_source_create(type.c_str(), free_name(clean).c_str(), nullptr, nullptr);
+	// `initial` goes into the creation itself: an audio device source never
+	// opens its default device before the chosen one (Phase 5.4).
+	OBSSourceAutoRelease src = obs_source_create(type.c_str(), free_name(clean).c_str(), initial, nullptr);
 	if (!src) {
 		err = make_error("rejected", "create_failed", type);
 		return false;
@@ -891,6 +1064,9 @@ bool SceneCatalog::duplicate_item(const std::string &scene_id, int64_t item_id, 
 		}
 		obs_source_set_volume(dup, obs_source_get_volume(src));
 		obs_source_set_muted(dup, obs_source_muted(src));
+		audio_source::apply(dup, audio_source::read(src)); // Phase 5.4: monitoring, tracks, ... and filters
+		OBSDataArrayAutoRelease filters = source_filters::save_filters(src);
+		source_filters::load_filters(dup, filters);
 		out_source_id = new_id("src");
 		inputs_.push_back({out_source_id, dup.Get()});
 		target = dup.Get();
@@ -947,6 +1123,10 @@ bool SceneCatalog::move_item(const std::string &scene_id, int64_t item_id, size_
 
 void SceneCatalog::release_all()
 {
+	if (transition_)
+		connect_transition(false);
+	transitioning_.store(false);
+	pending_.clear();
 	if (attached_) {
 		obs_set_output_source(0, nullptr);
 		attached_ = false;

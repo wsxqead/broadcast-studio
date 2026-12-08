@@ -25,11 +25,25 @@ struct Destination {
 	bool enabled = true;
 	bool use_force_stop = false; // experiment: obs_output_force_stop instead of obs_output_stop
 	// Phase 4: a local recording uses the same session/state machine.
-	// kind "rtmp" (default) streams to server/key; kind "record" writes an
-	// MP4 file to record_path (no service, no reconnect).
+	// kind "rtmp" (default) streams to server/key; kind "record" writes a
+	// file to record_path (no service, no reconnect).
 	std::string kind = "rtmp";
 	std::string record_path;
+	// Phase 5.4 recording options. Format: mkv | mp4 (hybrid, mp4_output) |
+	// mov (hybrid, mov_output) | fragmented_mp4 | fragmented_mov (ffmpeg muxer).
+	std::string record_format = "mp4";
+	std::vector<size_t> extra_audio_tracks; // mixer indices besides profile.audio_track (recording only)
 };
+
+// libobs output id and muxer settings of a recording format, the file
+// extension, and whether the format can hold the video codec of `video_kind`.
+struct RecordFormat {
+	const char *output_id;
+	const char *muxer_settings; // ffmpeg muxer only, may be empty
+	const char *extension;      // ".mkv"
+};
+bool record_format_info(const std::string &format, RecordFormat &out);
+bool record_format_supports(const std::string &format, const std::string &video_kind);
 
 enum class SessionState { Idle, Starting, Connecting, Streaming, Reconnecting, Stopping, Failed };
 const char *to_string(SessionState state);
@@ -51,6 +65,7 @@ struct SessionRuntime {
 	OBSService service;
 	OBSEncoder video_encoder;
 	OBSEncoder audio_encoder;
+	std::vector<OBSEncoder> extra_audio; // recordings with more than one audio track
 	// Bindings are declared before signals: members are destroyed in reverse
 	// order, and the worker clears `signals` explicitly before anything else.
 	std::vector<std::unique_ptr<Binding>> bindings;

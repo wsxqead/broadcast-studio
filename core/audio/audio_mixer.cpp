@@ -27,12 +27,13 @@ void AudioMixer::on_levels(void *param, const float magnitude[MAX_AUDIO_CHANNELS
 	m->updated_ns.store(os_gettime_ns(), std::memory_order_relaxed);
 }
 
-bool AudioMixer::add(const std::string &id, obs_source_t *source)
+bool AudioMixer::add(const std::string &id, obs_source_t *source, const std::string &role)
 {
 	if (!source || find(id))
 		return false;
 	auto m = std::make_unique<Meter>();
 	m->id = id;
+	m->role = role;
 	m->source = source;
 	m->volmeter = obs_volmeter_create(OBS_FADER_LOG);
 	if (!m->volmeter || !obs_volmeter_attach_source(m->volmeter, source)) {
@@ -59,7 +60,15 @@ AudioChannelInfo AudioMixer::describe(const Meter &m)
 {
 	AudioChannelInfo info;
 	info.id = m.id;
+	info.role = m.role;
 	info.name = obs_source_get_name(m.source);
+	info.source_type = obs_source_get_id(m.source);
+	info.advanced = audio_source::read(m.source);
+	info.filters = obs_source_filter_count(m.source);
+	if (audio_source::is_device_type(info.source_type.c_str())) {
+		OBSDataAutoRelease s = obs_source_get_settings(m.source);
+		info.device_id = obs_data_get_string(s, "device_id");
+	}
 	info.volume_mul = obs_source_get_volume(m.source);
 	info.volume_db = info.volume_mul > 0.0f ? obs_mul_to_db(info.volume_mul) : -INFINITY;
 	info.muted = obs_source_muted(m.source);
@@ -101,6 +110,21 @@ bool AudioMixer::set_muted(const std::string &id, bool muted)
 		return false;
 	obs_source_set_muted(m->source, muted);
 	return true;
+}
+
+bool AudioMixer::set_advanced(const std::string &id, const audio_source::Advanced &a)
+{
+	Meter *m = find(id);
+	if (!m)
+		return false;
+	audio_source::apply(m->source, a);
+	return true;
+}
+
+obs_source_t *AudioMixer::source(const std::string &id) const
+{
+	const Meter *m = find(id);
+	return m ? m->source.Get() : nullptr;
 }
 
 std::vector<AudioLevels> AudioMixer::levels() const

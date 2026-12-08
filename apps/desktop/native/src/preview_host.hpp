@@ -35,22 +35,47 @@ public:
 		int canvas_y;
 		int view_x;         // physical pixels relative to the preview window
 		int view_y;
+		// Phase 5.3 (editor): fractional canvas coordinates, also outside the
+		// canvas (drags), canvas units per physical pixel, modifier keys.
+		double fx, fy;
+		double canvas_per_px;
+		bool shift, ctrl, alt;
 	};
-	using PointerFn = std::function<void(const Pointer &)>;
+	// Returns the cursor to show (a system cursor id such as IDC_SIZEALL; nullptr = arrow).
+	using PointerFn = std::function<LPCWSTR(const Pointer &)>;
+	// Key press while the preview has the keyboard focus; true = used.
+	using KeyFn = std::function<bool(int vk, bool shift, bool ctrl, bool alt)>;
+	// Where the canvas is drawn (physical pixels), for the editing overlay.
+	struct OverlayView {
+		uint32_t cx, cy; // window size
+		int x, y, w, h;  // letterboxed canvas rectangle
+		float scale;     // window pixels per canvas unit
+		float dpi;       // physical pixels per CSS pixel
+	};
+	// Called on the libobs graphics thread after the program frame is drawn.
+	using OverlayFn = std::function<void(const OverlayView &)>;
 
 	PreviewHost() = default;
 	~PreviewHost();
 	PreviewHost(const PreviewHost &) = delete;
 	PreviewHost &operator=(const PreviewHost &) = delete;
 
-	bool create(HWND parent, PointerFn on_pointer);
+	bool create(HWND parent, PointerFn on_pointer, KeyFn on_key);
+	void set_overlay(OverlayFn fn) { overlay_ = std::move(fn); } // before attach_display
 	bool attach_display(); // after libobs video is initialized
 	// Physical pixel rectangle relative to the parent's client area. holes:
 	// rectangles relative to the preview window (physical pixels) that are cut
 	// out of it so HTML overlays above the preview stay visible.
 	void set_bounds(int x, int y, int width, int height, bool visible, const std::vector<RECT> &holes = {});
+	void set_dpi(double dpi) { dpi_.store(static_cast<float>(dpi > 0 ? dpi : 1.0)); }
 	void destroy_display(); // before obs_shutdown and before the HWND goes
 	void destroy_window();
+
+	// Test automation (development mode): the same window messages a real
+	// mouse/keyboard produces, at canvas coordinates, sent to this window.
+	// shift/ctrl/alt stand in for the keyboard state that sent messages cannot carry.
+	bool inject_pointer(const char *kind, int button, double canvas_x, double canvas_y, bool shift, bool ctrl, bool alt);
+	bool inject_key(int vk, bool shift, bool ctrl);
 
 	HWND hwnd() const { return hwnd_; }
 	uint64_t frames_drawn() const { return frames_drawn_.load(); }
@@ -63,12 +88,22 @@ private:
 	static void draw(void *param, uint32_t cx, uint32_t cy);
 	bool to_canvas(LPARAM lparam, int &x, int &y) const;
 	void apply_region();
+	void pointer(UINT msg, WPARAM wparam, LPARAM lparam);
 
 	HWND hwnd_ = nullptr;
 	obs_display *display_ = nullptr;
 	PointerFn on_pointer_;
+	KeyFn on_key_;
+	OverlayFn overlay_;
 	RECT bounds_{};
 	bool visible_ = false;
 	std::vector<RECT> holes_;
 	std::atomic<uint64_t> frames_drawn_{0};
+	std::atomic<float> dpi_{1.0f};
+	LPCWSTR cursor_ = nullptr;
+	bool tracking_leave_ = false;
+	bool test_shift_ = false, test_ctrl_ = false, test_alt_ = false;
+	// Phase 5.6 diagnostics: pointer messages that do not come from inject_pointer while an injected drag is active.
+	bool injecting_ = false, injected_drag_ = false, injecting_key_ = false;
+	int foreign_in_drag_ = 0;
 };

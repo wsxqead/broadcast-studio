@@ -25,7 +25,19 @@ const std::vector<std::string> &commands()
 		"scene.create",     "scene.remove",     "scene.rename",      "scene.duplicate", "scene.move",
 		"source.types",     "source.listAll",   "source.create",     "source.addExisting", "source.remove",
 		"source.rename",    "source.duplicate", "source.setLocked",  "source.move",     "source.getProperties",
-		"source.setProperties", "source.pressButton", "dialog.openFile", "diag.log"};
+		"source.setProperties", "source.pressButton", "dialog.openFile", "diag.log",
+		// Phase 5.3: preview editor
+		"editor.set",       "editor.select",    "editor.undo",       "editor.redo",     "source.getTransform",
+		"source.setTransform", "source.transformAction", "diag.previewInput", "diag.resizeWindow", "diag.checkBoxes",
+		// Phase 5.4: audio devices, advanced audio, filters, recording folder check
+		"audio.devices",    "audio.setAdvanced", "filter.list",      "filter.add",      "filter.remove",
+		"filter.update",    "recording.check",
+		// Phase 5.5: browser docks, workspaces, scene transitions, keyboard shortcuts
+		"dock.list",        "dock.create",      "dock.update",       "dock.remove",     "dock.duplicate",
+		"dock.navigate",    "dock.setBounds",   "dock.clearData",    "dock.diag",       "workspace.switch",
+		"transition.list",  "transition.set",   "hotkey.get",        "hotkey.set",
+		// Phase 6: platform adapters
+		"platform.list",    "preset.check"};
 	return list;
 }
 
@@ -35,7 +47,8 @@ const std::vector<std::string> &events()
 		"engine.ready",   "engine.error",           "engine.stats",        "scene.changed", "source.changed",
 		"audio.changed",  "audio.level",            "recording.stateChanged", "output.stateChanged",
 		"output.stats",   "output.error",           "preview.pointer",     "app.closeRequested",
-		"app.shutdown", "config.changed"};
+		"app.shutdown", "config.changed",         "editor.state",        "source.transformChanged",
+		"audio.devicesChanged", "filter.changed", "dock.changed",  "transition.changed", "hotkey.triggered"};
 	return list;
 }
 

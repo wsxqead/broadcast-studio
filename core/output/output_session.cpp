@@ -26,6 +26,39 @@ const char *to_string(SessionState state)
 	return "?";
 }
 
+bool record_format_info(const std::string &format, RecordFormat &out)
+{
+	// OBS 33.0.3: ffmpeg_muxer writes through obs-ffmpeg-mux.exe (MKV, and
+	// fragmented MP4/MOV with these movflags, as the OBS frontend does);
+	// mp4_output / mov_output are the native "hybrid" muxers (fragmented while
+	// writing, made a normal file when the recording stops).
+	static const struct {
+		const char *format;
+		RecordFormat info;
+	} kFormats[] = {
+		{"mkv", {"ffmpeg_muxer", "", ".mkv"}},
+		{"mp4", {"mp4_output", "", ".mp4"}},
+		{"mov", {"mov_output", "", ".mov"}},
+		{"fragmented_mp4", {"ffmpeg_muxer", "movflags=frag_keyframe+empty_moov+delay_moov", ".mp4"}},
+		{"fragmented_mov", {"ffmpeg_muxer", "movflags=frag_keyframe+empty_moov+delay_moov", ".mov"}},
+	};
+	for (const auto &f : kFormats)
+		if (format == f.format) {
+			out = f.info;
+			return true;
+		}
+	return false;
+}
+
+bool record_format_supports(const std::string &format, const std::string &video_kind)
+{
+	// mov_output accepts h264;hevc;prores (mp4-output.c). AV1 in MOV is not offered.
+	if (video_kind == "av1")
+		return format == "mkv" || format == "mp4" || format == "fragmented_mp4";
+	RecordFormat f;
+	return record_format_info(format, f);
+}
+
 namespace {
 
 constexpr const char *kSignals[] = {"starting", "start", "activate", "reconnect", "reconnect_success",
@@ -105,7 +138,15 @@ bool OutputSession::start()
 		return false;
 	}
 
-	auto acquired = encoders_.acquire(destination_.profile, destination_.id);
+	const bool record = destination_.kind == "record";
+	RecordFormat format{};
+	if (record && !record_format_info(destination_.record_format, format)) {
+		last_error_ = "unsupported recording format";
+		set_state(SessionState::Failed, "unsupported recording format");
+		return false;
+	}
+	auto acquired = encoders_.acquire(destination_.profile, destination_.id,
+					  record ? destination_.extra_audio_tracks : std::vector<size_t>{});
 	if (!acquired) {
 		last_error_ = "encoder create failed";
 		set_state(SessionState::Failed, "encoder create failed");
@@ -117,15 +158,17 @@ bool OutputSession::start()
 	rt->generation = generation_;
 	rt->video_encoder = acquired->video;
 	rt->audio_encoder = acquired->audio;
+	rt->extra_audio = acquired->audio_extra;
 	video_shared_ = acquired->video_shared;
 	audio_shared_ = acquired->audio_shared;
 
-	const bool record = destination_.kind == "record";
 	const std::string base = "ms_" + destination_.id + "_" + std::to_string(generation_);
 	if (record) {
 		OBSDataAutoRelease os = obs_data_create();
 		obs_data_set_string(os, "path", destination_.record_path.c_str());
-		OBSOutputAutoRelease output = obs_output_create("mp4_output", base.c_str(), os, nullptr);
+		if (*format.muxer_settings)
+			obs_data_set_string(os, "muxer_settings", format.muxer_settings);
+		OBSOutputAutoRelease output = obs_output_create(format.output_id, base.c_str(), os, nullptr);
 		rt->output = output.Get();
 	} else {
 		OBSDataAutoRelease ss = obs_data_create();
@@ -150,6 +193,8 @@ bool OutputSession::start()
 	}
 	obs_output_set_video_encoder(rt->output, rt->video_encoder);
 	obs_output_set_audio_encoder(rt->output, rt->audio_encoder, 0);
+	for (size_t i = 0; i < rt->extra_audio.size(); ++i)
+		obs_output_set_audio_encoder(rt->output, rt->extra_audio[i], i + 1);
 	if (!record) {
 		obs_output_set_service(rt->output, rt->service);
 		obs_output_set_reconnect_settings(rt->output, destination_.retry_count, destination_.retry_delay_s);
@@ -161,10 +206,11 @@ bool OutputSession::start()
 	start_requested_at_ = Clock::now();
 	warned_stop_ = warned_connect_ = warned_reconnect_ = false;
 	set_state(SessionState::Starting, "start requested");
-	host_log::info("start %s#%llu -> %s (key not logged), video=%s audio=%s", destination_.id.c_str(),
+	host_log::info("start %s#%llu -> %s (key not logged), video=%s audio=%s%s", destination_.id.c_str(),
 		       static_cast<unsigned long long>(generation_),
-		       record ? "local recording" : destination_.server.c_str(),
-		       obs_encoder_get_name(rt->video_encoder), obs_encoder_get_name(rt->audio_encoder));
+		       record ? (std::string("local recording ") + destination_.record_format).c_str() : destination_.server.c_str(),
+		       obs_encoder_get_name(rt->video_encoder), obs_encoder_get_name(rt->audio_encoder),
+		       rt->extra_audio.empty() ? "" : (" +" + std::to_string(rt->extra_audio.size()) + " track(s)").c_str());
 
 	EventQueue *q = &queue_;
 	const std::string dest = destination_.id;

@@ -6,6 +6,7 @@
 
 #include <obs.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 
@@ -76,10 +77,39 @@ bool DesktopApp::create()
 	config_ = std::make_unique<ConfigService>(env, [this](const char *event, obs_data_t *data) { emit(event, data); });
 	config_->load();
 
-	preview_.create(hwnd_, [this](const PreviewHost::Pointer &p) { on_preview_pointer(p); });
+	preview_.create(
+		hwnd_, [this](const PreviewHost::Pointer &p) { return on_preview_pointer(p); },
+		[this](int vk, bool shift, bool ctrl, bool alt) {
+			if (!alt && engine_ && engine_->ready() && engine_->editor().key(vk, shift, ctrl))
+				return true;
+			// Phase 5.5: a key the editor did not use may be a keyboard shortcut.
+			return hotkeys_.on_preview_key(static_cast<UINT>(vk), shift, ctrl, alt);
+		});
+
+	// Phase 5.5: keyboard shortcuts (global ones only when the user turned them on).
+	hotkeys_.init(hwnd_, [this](const hotkeys::Binding &b, const char *source) {
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_string(d, "action", b.action.c_str());
+		obs_data_set_string(d, "arg", b.arg.c_str());
+		obs_data_set_string(d, "source", source);
+		host_log::info("hotkeys: %s -> %s (%s)", hotkeys::chord(b).c_str(), b.action.c_str(), source);
+		emit("hotkey.triggered", d);
+	});
+	apply_hotkeys();
+	// Browser docks: their own WebView2 environment; the definitions are the active workspace's.
+	docks_.init(
+		hwnd_, options_.dock_data_dir, !options_.dev_url.empty(),
+		[this](const char *event, obs_data_t *data) { emit(event, data); },
+		[this]() {
+			if (config_) {
+				OBSDataArrayAutoRelease defs = docks_.save();
+				config_->save_workspace_docks(defs);
+			}
+		});
 
 	WebViewHost::Config cfg;
 	cfg.user_data_dir = options_.webview_data_dir;
+	cfg.simulate_failure = options_.simulate_webview_failure;
 	cfg.ui_dir = options_.ui_dir;
 	cfg.dev_url = options_.dev_url;
 	if (!web_.create(
@@ -87,12 +117,26 @@ bool DesktopApp::create()
 		    [this](bool ok, HRESULT hr) {
 			    web_ready_ = ok;
 			    if (!ok) {
-				    host_log::error("webview unavailable (0x%08lx): the UI cannot be shown", hr);
-				    MessageBoxW(hwnd_,
-						L"Microsoft Edge WebView2 Runtime could not be started.\nThe UI cannot be shown.",
-						product::kNameW, MB_ICONERROR);
+				    const auto &f = web_.failure();
+				    host_log::error("webview unavailable: stage=%s hr=0x%08lx attempts=%d runtime_missing=%d: the UI cannot be shown",
+						    f.stage.c_str(), static_cast<unsigned long>(hr), f.attempts, f.runtime_missing ? 1 : 0);
+				    if (!shutting_down_ && !finished_) {
+					    wchar_t text[768];
+					    if (f.runtime_missing)
+						    swprintf_s(text, L"The Microsoft Edge WebView2 Runtime is not installed (0x%08lX).\nInstall the Evergreen runtime, then start the program again.",
+							       static_cast<unsigned long>(hr));
+					    else
+						    swprintf_s(text, L"The WebView2 Runtime is installed but could not be started.\nStage: %S, error 0x%08lX, tries: %d.\nStarting the program again usually helps. Details: logs\\desktop.log (the previous run is kept as desktop.log.prev).",
+							       f.stage.c_str(), static_cast<unsigned long>(hr), f.attempts);
+					    MessageBoxW(hwnd_, text, product::kNameW, MB_ICONERROR);
+				    }
 			    }
 			    layout();
+			    if (ok && config_) {
+				    // Docks appear once the UI places them (dock.setBounds).
+				    OBSDataArrayAutoRelease defs = config_->workspace_docks();
+				    docks_.load(defs);
+			    }
 		    }))
 		return false;
 
@@ -109,6 +153,8 @@ bool DesktopApp::create()
 
 void DesktopApp::init_engine()
 {
+	// Evidence for the start-up ordering question (docs/32): is the UI WebView ready yet?
+	host_log::info("engine init begins (UI WebView ready: %s)", web_ready_ ? "yes" : "no, still being created");
 	engine_ = std::make_unique<EngineController>(queue_, [this](const char *event, obs_data_t *data) {
 		emit(event, data);
 	});
@@ -130,8 +176,28 @@ void DesktopApp::init_engine()
 		host_log::error("settings: no usable profile (%s)", spec_error.c_str());
 	const bool ok = spec_ok && engine_->start(cfg, content);
 	config_->attach(engine_.get());
-	if (ok)
+	if (ok) {
+		// Phase 5.3: finished editor edits are saved like command edits; the
+		// editing overlay is drawn in the preview display callback (graphics thread).
+		engine_->editor().set_changed_callback([this]() {
+			if (config_)
+				config_->content_changed();
+		});
+		preview_.set_overlay([this](const PreviewHost::OverlayView &ov) {
+			// engine_ outlives the display (destroy_display runs before the engine is released).
+			SceneEditor::View v;
+			v.cx = ov.cx;
+			v.cy = ov.cy;
+			v.x = ov.x;
+			v.y = ov.y;
+			v.w = ov.w;
+			v.h = ov.h;
+			v.scale = ov.scale;
+			v.dpi = ov.dpi;
+			engine_->editor().draw(v);
+		});
 		preview_.attach_display();
+	}
 	host_log::info("engine start %s in %llu ms", ok ? "ok" : "FAILED", GetTickCount64() - t0);
 	OBSDataAutoRelease d = obs_data_create();
 	if (ok) {
@@ -143,12 +209,56 @@ void DesktopApp::init_engine()
 	}
 }
 
-void DesktopApp::on_preview_pointer(const PreviewHost::Pointer &p)
+LPCWSTR DesktopApp::on_preview_pointer(const PreviewHost::Pointer &p)
 {
-	const bool forwarded = engine_ && engine_->ready() && p.in_canvas &&
+	// Edit mode: the scene editor takes the input (selection, drags). Interaction
+	// mode: left button and moves go to the browser source under the pointer.
+	LPCWSTR cursor = nullptr;
+	bool used = false;
+	if (engine_ && engine_->ready()) {
+		SceneEditor::Input in;
+		in.kind = p.kind;
+		in.button = p.button;
+		in.x = p.fx;
+		in.y = p.fy;
+		in.canvas_per_px = p.canvas_per_px;
+		in.dpi = web_.rasterization_scale();
+		in.shift = p.shift;
+		in.ctrl = p.ctrl;
+		in.alt = p.alt;
+		const SceneEditor::Result r = engine_->editor().pointer(in);
+		used = r.handled;
+		switch (r.cursor) {
+		case SceneEditor::Cursor::Move:
+			cursor = IDC_SIZEALL;
+			break;
+		case SceneEditor::Cursor::SizeWE:
+			cursor = IDC_SIZEWE;
+			break;
+		case SceneEditor::Cursor::SizeNS:
+			cursor = IDC_SIZENS;
+			break;
+		case SceneEditor::Cursor::SizeNWSE:
+			cursor = IDC_SIZENWSE;
+			break;
+		case SceneEditor::Cursor::SizeNESW:
+			cursor = IDC_SIZENESW;
+			break;
+		case SceneEditor::Cursor::Rotate:
+			cursor = IDC_HAND;
+			break;
+		case SceneEditor::Cursor::Crop:
+			cursor = IDC_CROSS;
+			break;
+		case SceneEditor::Cursor::Arrow:
+			break;
+		}
+	}
+	const bool positioned = std::strcmp(p.kind, "leave") != 0 && std::strcmp(p.kind, "cancel") != 0;
+	const bool forwarded = !used && positioned && engine_ && engine_->ready() && p.in_canvas &&
 			       engine_->forward_pointer(p.kind, p.canvas_x, p.canvas_y, p.button);
-	if (std::strcmp(p.kind, "move") == 0)
-		return; // moves are not sent to the UI (volume)
+	if (!positioned || std::strcmp(p.kind, "move") == 0)
+		return cursor; // moves are not sent to the UI (volume)
 	// preview.pointer: canvas coordinates (scene editing) and the position in
 	// the preview area in CSS pixels (e.g. where to open a context menu).
 	const double s = web_.rasterization_scale();
@@ -163,6 +273,7 @@ void DesktopApp::on_preview_pointer(const PreviewHost::Pointer &p)
 	if (forwarded)
 		obs_data_set_bool(d, "forwardedToBrowser", true);
 	emit("preview.pointer", d);
+	return cursor;
 }
 
 void DesktopApp::emit(const char *event, obs_data_t *data)
@@ -208,6 +319,7 @@ void DesktopApp::on_web_message(const std::string &json)
 			  protocol::get_bool(req.params, "visible", visible, err) &&
 			  protocol::get_rects(req.params, "occlusions", occlusions, err))) {
 			// CSS pixels -> physical pixels of this window (zoom is disabled).
+			preview_.set_dpi(web_.rasterization_scale()); // overlay line and handle sizes
 			const double s = web_.rasterization_scale();
 			const int px = static_cast<int>(std::lround(x * s)), py = static_cast<int>(std::lround(y * s));
 			// Overlay rectangles (CSS, window coordinates) -> holes relative to
@@ -250,6 +362,55 @@ void DesktopApp::on_web_message(const std::string &json)
 			host_log::info("UI: %s", text.c_str());
 			result = obs_data_create();
 		}
+	} else if (req.cmd == "diag.previewInput" || req.cmd == "diag.resizeWindow" || req.cmd == "diag.checkBoxes") {
+		// Phase 5.3 editor scenarios (dev server only). previewInput sends the
+		// same window messages a mouse/keyboard would to our own preview window;
+		// resizeWindow resizes our own main window (never another program's).
+		if (!web_.dev_mode()) {
+			err = {"rejected", req.cmd + " is only available in development mode"};
+		} else if (!engine_ || !engine_->ready()) {
+			err = {"not_ready", "engine is starting"};
+		} else if (req.cmd == "diag.checkBoxes") {
+			result = obs_data_create();
+			obs_data_set_double(result, "maxError", engine_->editor().box_error());
+			obs_data_set_int(result, "overlayDraws", static_cast<long long>(engine_->editor().overlay_draws()));
+			obs_data_set_int(result, "framesDrawn", static_cast<long long>(preview_.frames_drawn()));
+			const RECT b = preview_.bounds();
+			obs_data_set_int(result, "previewWidth", b.right - b.left);
+			obs_data_set_int(result, "previewHeight", b.bottom - b.top);
+			obs_data_set_double(result, "scale", web_.rasterization_scale());
+			ok = true;
+		} else if (req.cmd == "diag.resizeWindow") {
+			int64_t w = 0, h = 0;
+			if ((ok = protocol::get_int(req.params, "width", w, err) && protocol::get_int(req.params, "height", h, err))) {
+				ShowWindow(hwnd_, SW_RESTORE);
+				SetWindowPos(hwnd_, nullptr, 0, 0, static_cast<int>(std::clamp<int64_t>(w, 640, 4000)),
+					     static_cast<int>(std::clamp<int64_t>(h, 480, 3000)), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+				result = obs_data_create();
+			}
+		} else {
+			bool shift = false, ctrl = false, alt = false;
+			for (const auto &[k, v] : {std::pair<const char *, bool *>{"shift", &shift}, {"ctrl", &ctrl}, {"alt", &alt}})
+				if (obs_data_has_user_value(req.params, k))
+					*v = obs_data_get_bool(req.params, k);
+			if (obs_data_has_user_value(req.params, "key")) {
+				int64_t vk = 0;
+				ok = protocol::get_int(req.params, "key", vk, err) && preview_.inject_key(static_cast<int>(vk), shift, ctrl);
+			} else {
+				std::string kind;
+				double x = 0, y = 0;
+				int64_t button = 0;
+				if (obs_data_has_user_value(req.params, "button"))
+					button = obs_data_get_int(req.params, "button");
+				ok = protocol::get_string(req.params, "kind", kind, err, 8) && protocol::get_number(req.params, "x", x, err) &&
+				     protocol::get_number(req.params, "y", y, err) &&
+				     preview_.inject_pointer(kind.c_str(), static_cast<int>(button), x, y, shift, ctrl, alt);
+			}
+			if (ok)
+				result = obs_data_create();
+			else if (err.code.empty())
+				err = {"invalid_params", "kind must be move, down or up"};
+		}
 	} else if (req.cmd == "dialog.openFile") {
 		// Path properties: the file dialog runs a modal loop, not inside this WebView2 callback.
 		PendingFileCommand pf{req.id, req.cmd, {}, {}, {}, {}};
@@ -282,15 +443,25 @@ void DesktopApp::on_web_message(const std::string &json)
 		pending_files_.push_back(pf);
 		PostMessageW(hwnd_, WM_APP + 12, 0, 0);
 		return; // answered by run_file_command()
+	} else if (DockHost::owns(req.cmd)) {
+		ok = docks_.handle(req, result, err, web_.rasterization_scale());
+	} else if (req.cmd == "hotkey.get" || req.cmd == "hotkey.set") {
+		ok = handle_hotkey_command(req, result, err);
 	} else if (ConfigService::is_config_command(req.cmd) && config_) {
 		ok = config_->handle(req, result, err);
+		if (ok && req.cmd == "workspace.switch") {
+			OBSDataArrayAutoRelease defs = config_->workspace_docks();
+			docks_.load(defs); // the other workspace's docks
+		}
 	} else if (!engine_) {
 		err = {"not_ready", "engine is starting"};
 	} else {
 		// Structural scene edits need a writable scene collection file (selection,
 		// visibility and volume keep working; they are just not saved, as before).
+		// Placement edits (Phase 5.3 editor) behave like visibility: applied, saved when possible.
 		const bool structural = EngineController::mutates_collection(req.cmd) && req.cmd != "scene.select" &&
-					req.cmd != "source.setVisible" && req.cmd.rfind("audio.", 0) != 0;
+					req.cmd != "source.setVisible" && req.cmd.rfind("audio.", 0) != 0 &&
+					!SceneEditor::owns(req.cmd);
 		if (!structural || !config_ || config_->collection_writable(err)) {
 			ok = engine_->handle(req, result, err);
 			if (ok && config_)
@@ -304,6 +475,59 @@ void DesktopApp::on_web_message(const std::string &json)
 			host_log::info("bridge: %s -> %s (%s)", req.cmd.c_str(), err.code.c_str(), err.message.c_str());
 		web_.post_json(protocol::make_error(req.id, err));
 	}
+}
+
+void DesktopApp::apply_hotkeys()
+{
+	if (!config_)
+		return;
+	OBSDataArrayAutoRelease stored = config_->hotkeys();
+	std::vector<hotkeys::Binding> list;
+	std::string error;
+	if (!hotkeys::parse(stored, list, error)) {
+		host_log::error("hotkeys: stored list ignored (%s)", error.c_str());
+		list.clear();
+	}
+	hotkeys_.apply(list);
+}
+
+bool DesktopApp::handle_hotkey_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (!config_) {
+		err = {"not_ready", "settings are not loaded"};
+		return false;
+	}
+	if (req.cmd == "hotkey.set") {
+		OBSDataArrayAutoRelease list = obs_data_get_array(req.params, "bindings");
+		if (!list) {
+			err = {"invalid_params", "invalid|bindings"};
+			return false;
+		}
+		std::vector<hotkeys::Binding> parsed;
+		std::string e;
+		if (!hotkeys::parse(list, parsed, e)) {
+			err = {"invalid_params", e};
+			return false;
+		}
+		OBSDataArrayAutoRelease clean = hotkeys::to_json(parsed);
+		if (!config_->set_hotkeys(clean, e)) {
+			err = {"internal", "save_failed|" + e};
+			return false;
+		}
+		hotkeys_.apply(parsed);
+	}
+	result = obs_data_create();
+	OBSDataArrayAutoRelease bindings = hotkeys::to_json(hotkeys_.bindings());
+	obs_data_set_array(result, "bindings", bindings);
+	OBSDataArrayAutoRelease results = obs_data_array_create();
+	for (const auto &r : hotkeys_.results()) {
+		OBSDataAutoRelease it = obs_data_create();
+		obs_data_set_string(it, "status", r.empty() ? "ok" : r.c_str());
+		obs_data_array_push_back(results, it);
+	}
+	obs_data_set_array(result, "results", results);
+	obs_data_set_int(result, "registered", static_cast<long long>(hotkeys_.registered()));
+	return true;
 }
 
 void DesktopApp::run_file_command()
@@ -516,6 +740,7 @@ void DesktopApp::request_close(bool forced)
 void DesktopApp::begin_shutdown()
 {
 	shutting_down_ = true;
+	web_.stop_retries();
 	shutdown_started_ms_ = GetTickCount64();
 	host_log::info("shutdown: stopping every output and the recording");
 	if (engine_ && engine_->ready())
@@ -544,6 +769,8 @@ void DesktopApp::finish_shutdown()
 	KillTimer(hwnd_, kTimerLevels);
 	KillTimer(hwnd_, kTimerStats);
 	preview_.destroy_display();
+	hotkeys_.clear();    // global shortcuts released before the program ends
+	docks_.close_all(); // browser docks before the UI WebView and the window
 	if (config_) {
 		config_->flush(); // scene / volume state of the active scene collection
 		config_->attach(nullptr);
@@ -592,6 +819,10 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		run_file_command();
 		return 0;
 	case WM_TIMER:
+		if (wparam == WebViewHost::kRetryTimerId) {
+			web_.retry_now(); // bounded retry of a transient WebView2 failure (logged)
+			return 0;
+		}
 		drain_events();
 		if (!engine_)
 			return 0;
@@ -632,6 +863,10 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 	}
 	case WM_CLOSE:
 		request_close(wparam == 1);
+		return 0;
+	case WM_HOTKEY:
+		if (!shutting_down_)
+			hotkeys_.on_hotkey(wparam);
 		return 0;
 	case WM_DESTROY:
 		PostQuitMessage(exit_code_);

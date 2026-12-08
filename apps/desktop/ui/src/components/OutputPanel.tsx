@@ -1,16 +1,24 @@
 import { useApp } from '../app/context';
 import { formatDuration, formatKbps } from '../app/format';
 import { useT } from '../i18n';
-import type { OutputInfo, ProfileDoc } from '../protocol/types';
+import type { ConfigSnapshot, OutputInfo, PlatformInfo, ProfileDoc, StreamPresetDoc } from '../protocol/types';
 import { configName } from './ConfigManager';
 import { canStart, canStop, stateTone } from './stateTone';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
+import { usePlatforms } from './PlatformFields';
 import { Panel } from './ui/Panel';
 import { usePending } from './usePending';
 
+function platformName(cfg: ConfigSnapshot | null | undefined, platforms: PlatformInfo[], id: string): string {
+  const sp = cfg?.items.streamPreset.find((x) => x.id === id) as StreamPresetDoc | undefined;
+  const adapter = sp?.service.adapter ?? 'custom-rtmp';
+  return platforms.find((p) => p.id === adapter)?.name ?? adapter;
+}
+
 function OutputCard({ o, profile }: { o: OutputInfo; profile: ProfileDoc | undefined }) {
   const { run, state, openConfig } = useApp();
+  const platforms = usePlatforms();
   const hasKey = !!state.config?.secrets.some((s) => s.id === o.id);
   const inStartAll = profile?.outputs.find((x) => x.streamPresetId === o.id)?.enabled ?? true;
   const idle = o.state === 'Idle' || o.state === 'Failed';
@@ -23,7 +31,7 @@ function OutputCard({ o, profile }: { o: OutputInfo; profile: ProfileDoc | undef
         <div className="output__title">
           <div className="output__name">{o.name}</div>
           <div className="small muted mono">
-            {o.server} · {o.profile}
+            {platformName(state.config, platforms, o.id)} · {o.server} · {o.profile}
           </div>
         </div>
         <Badge tone={stateTone(o.state)} title={stopping ? t('outputs.stoppingHint') : undefined}>

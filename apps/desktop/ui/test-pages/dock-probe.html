@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>probe:loading</title>
+    <!--
+      Browser dock probe (Phase 5.5 tests, dev server only; not in the static
+      build). Opened in a dock as http://localhost:5173/test-pages/dock-probe.html
+      - a different origin from the control UI (http://127.0.0.1:5173).
+      It reports what it could do in document.title, which the host forwards
+      as the dock title (the page itself has no way to talk to the program).
+      ?set=X      store cookie + localStorage "bsprobe"=X (login stand-in)
+      ?do=perms   ask for microphone, location, notifications
+      ?do=download|popup|file|external|audio|magenta   try one blocked action / show
+      ?page=N     history marker
+    -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        font: 14px sans-serif;
+        background: #203040;
+        color: #fff;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="out"></div>
+    <script>
+      const q = new URLSearchParams(location.search);
+      const r = {};
+      const show = () => {
+        document.title = 'probe:' + Object.entries(r).map(([k, v]) => k + '=' + v).join(';');
+        document.getElementById('out').textContent = document.title;
+      };
+      r.page = q.get('page') || '1';
+      r.t = String(Date.now() % 1000000);
+      // The control UI's bridge must not exist here; try to use it anyway.
+      const wv = window.chrome && window.chrome.webview;
+      r.bridge = wv && typeof wv.postMessage === 'function' ? 'present' : 'absent';
+      try {
+        wv && wv.postMessage(JSON.stringify({ v: 1, type: 'req', id: 1, cmd: 'output.startAll', params: {} }));
+      } catch (e) {
+        r.bridge += '-threw';
+      }
+      const set = q.get('set');
+      if (set) {
+        document.cookie = 'bsprobe=' + set + '; max-age=86400; path=/';
+        localStorage.setItem('bsprobe', set);
+      }
+      const m = document.cookie.match(/(?:^|; )bsprobe=([^;]*)/);
+      r.cookie = m ? m[1] : 'none';
+      r.ls = localStorage.getItem('bsprobe') || 'none';
+      const act = q.get('do') || '';
+      show();
+      const done = () => {
+        r.done = '1';
+        show();
+      };
+      if (act === 'perms') {
+        (async () => {
+          try {
+            await navigator.mediaDevices.getUserMedia({ audio: true });
+            r.mic = 'granted';
+          } catch (e) {
+            r.mic = 'denied';
+          }
+          show();
+          await new Promise((res) =>
+            navigator.geolocation.getCurrentPosition(
+              () => ((r.geo = 'granted'), res()),
+              () => ((r.geo = 'denied'), res()),
+              { timeout: 4000 },
+            ),
+          );
+          try {
+            r.notify = await Notification.requestPermission();
+          } catch (e) {
+            r.notify = 'error';
+          }
+          done();
+        })();
+      } else if (act === 'download') {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob(['probe']));
+        a.download = 'probe.txt';
+        document.body.appendChild(a);
+        a.click();
+        done();
+      } else if (act === 'popup') {
+        const w = window.open(location.origin + location.pathname + '?page=popup');
+        r.popup = w ? 'object' : 'null';
+        done();
+      } else if (act === 'file') {
+        done();
+        setTimeout(() => (location.href = 'file:///C:/Windows/win.ini'), 100);
+      } else if (act === 'external') {
+        done();
+        setTimeout(() => (location.href = 'mailto:probe@example.invalid'), 100);
+      } else if (act === 'audio') {
+        const ctx = new AudioContext();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        gain.gain.value = 0.05;
+        osc.connect(gain).connect(ctx.destination);
+        osc.start();
+        r.audio = ctx.state;
+        ctx.onstatechange = () => ((r.audio = ctx.state), show());
+        done();
+      } else if (act === 'magenta') {
+        document.body.style.background = '#ff00ff';
+        document.getElementById('out').style.display = 'none';
+        done();
+      } else {
+        done();
+      }
+    </script>
+  </body>
+</html>

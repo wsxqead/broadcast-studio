@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
 import { useOcclusion } from '../app/occlusion';
@@ -49,17 +49,24 @@ export function hexToColor(hex: string, alpha: number): number {
 export function PropertiesPanel({
   sourceId,
   created,
+  filter,
+  embedded = false,
   onClose,
 }: {
   sourceId: string;
   created?: { sceneId: string; itemId: number };
+  /** Phase 5.4: edit this filter of the source instead of the source. */
+  filter?: string;
+  /** Inside another floating panel (the filter panel): form only, no title, buttons or occlusion of its own. */
+  embedded?: boolean;
   onClose: () => void;
 }) {
   const { bridge, dispatch, run } = useApp();
   const t = useT();
   const lang = useLang();
   const ref = useRef<HTMLDivElement>(null);
-  useOcclusion(ref, true);
+  useOcclusion(ref, !embedded);
+  const target = useMemo(() => (filter ? { filter } : {}), [filter]);
   const [desc, setDesc] = useState<SourceProperties | null>(null);
   const [gone, setGone] = useState(false);
   const [error, setError] = useState('');
@@ -80,13 +87,13 @@ export function PropertiesPanel({
 
   useEffect(() => {
     bridge
-      .request<SourceProperties>('source.getProperties', { sourceId })
+      .request<SourceProperties>('source.getProperties', { sourceId, ...target })
       .then(load)
       .catch((e: unknown) => {
         if (e instanceof BridgeError && e.code === 'not_found') setGone(true);
         else setError(describeError(lang, e));
       });
-  }, [bridge, sourceId, load, lang]);
+  }, [bridge, sourceId, target, load, lang]);
 
   const send = useCallback(() => {
     window.clearTimeout(timer.current);
@@ -94,7 +101,7 @@ export function PropertiesPanel({
     pending.current = {};
     if (Object.keys(batch).length === 0) return inflight.current;
     inflight.current = inflight.current
-      .then(() => bridge.request<SourceProperties>('source.setProperties', { sourceId, settings: batch }))
+      .then(() => bridge.request<SourceProperties>('source.setProperties', { sourceId, ...target, settings: batch }))
       .then((r) => {
         setError('');
         load(r);
@@ -107,12 +114,19 @@ export function PropertiesPanel({
           for (const k of Object.keys(batch)) delete next[k];
           return next;
         });
-        return bridge.request<SourceProperties>('source.getProperties', { sourceId }).then(load, () => undefined);
+        return bridge.request<SourceProperties>('source.getProperties', { sourceId, ...target }).then(load, () => undefined);
       });
     return inflight.current;
-  }, [bridge, sourceId, load, lang]);
+  }, [bridge, sourceId, target, load, lang]);
 
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  // Closing (or switching filters) sends what is still waiting for the pause.
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current);
+      if (Object.keys(pending.current).length > 0) void send();
+    },
+    [send],
+  );
 
   const change = (name: string, value: unknown, now = false) => {
     changed.current.add(name);
@@ -142,12 +156,12 @@ export function PropertiesPanel({
     }
     const all = Object.fromEntries(keys.map((k) => [k, orig[k]]));
     void inflight.current
-      .then(() => bridge.request('source.setProperties', { sourceId, settings: all }))
+      .then(() => bridge.request('source.setProperties', { sourceId, ...target, settings: all }))
       .catch(() =>
         // A restored value may be hidden by another restored value (e.g. URL vs local
         // file): restore one by one, ignoring the ones the source no longer shows.
         keys.reduce<Promise<unknown>>(
-          (p, k) => p.then(() => bridge.request('source.setProperties', { sourceId, settings: { [k]: orig[k] } }).catch(() => undefined)),
+          (p, k) => p.then(() => bridge.request('source.setProperties', { sourceId, ...target, settings: { [k]: orig[k] } }).catch(() => undefined)),
           Promise.resolve(),
         ),
       )
@@ -358,7 +372,7 @@ export function PropertiesPanel({
               title={p.allowed ? p.longDescription : t('props.buttonBlocked')}
               onClick={() =>
                 void inflight.current
-                  .then(() => bridge.request<SourceProperties>('source.pressButton', { sourceId, name: p.name }))
+                  .then(() => bridge.request<SourceProperties>('source.pressButton', { sourceId, ...target, name: p.name }))
                   .then(load)
                   .catch((e: unknown) => setError(describeError(lang, e)))
               }
@@ -394,6 +408,24 @@ export function PropertiesPanel({
         );
     }
   };
+
+  const body = gone ? (
+    <p className="small muted">{t('props.gone')}</p>
+  ) : !desc ? (
+    <p className="small muted">{t('props.loading')}</p>
+  ) : desc.properties.length === 0 ? (
+    <p className="small muted">{t('props.none')}</p>
+  ) : (
+    desc.properties.map((p) => field(p, false))
+  );
+  if (embedded)
+    // Filter settings inside the filter panel: changes apply live (no OK/cancel).
+    return (
+      <div className="props-embedded" data-testid="filter-properties">
+        {body}
+        {error && <p className="small output__error">{error}</p>}
+      </div>
+    );
 
   return (
     <div className="props-panel" ref={ref} role="dialog" aria-label={t('props.title', { name: desc?.name ?? '' })} data-testid="properties-panel">

@@ -2,6 +2,8 @@
 
 #include "host_log.hpp"
 
+#include <filesystem>
+
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 
@@ -52,6 +54,43 @@ bool WebViewHost::trusted(const wchar_t *uri) const
 	       u[origin_.size()] == L'#';
 }
 
+namespace {
+
+// Failures that are known to be temporary (the profile folder is still being released by a
+// browser process that is shutting down, a broken pipe to the browser process, ...). Anything
+// else is reported at once: a retry must never hide the cause.
+bool transient(HRESULT hr)
+{
+	switch (static_cast<unsigned long>(hr)) {
+	case 0x8007139FUL: // ERROR_INVALID_STATE
+	case 0x80070020UL: // ERROR_SHARING_VIOLATION
+	case 0x80070021UL: // ERROR_LOCK_VIOLATION
+	case 0x800700B7UL: // ERROR_ALREADY_EXISTS
+	case 0x80010108UL: // RPC_E_DISCONNECTED
+	case 0x800706BAUL: // RPC_S_SERVER_UNAVAILABLE
+	case 0x800706BEUL: // RPC_S_CALL_FAILED
+	case 0x80004004UL: // E_ABORT
+		return true;
+	}
+	return false;
+}
+
+std::string hresult_text(HRESULT hr)
+{
+	wchar_t buf[256] = {};
+	FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, static_cast<DWORD>(hr), 0, buf,
+		       255, nullptr);
+	std::wstring t(buf);
+	while (!t.empty() && iswspace(t.back()))
+		t.pop_back();
+	return t.empty() ? std::string("(no system text)") : utf8(t.c_str()); // the log is UTF-8
+}
+
+constexpr int kMaxAttempts = 3; // first try + 2 retries
+const UINT kRetryDelaysMs[] = {1000, 2500};
+
+} // namespace
+
 bool WebViewHost::create(HWND parent, const Config &config, MessageFn on_message, ReadyFn on_ready)
 {
 	parent_ = parent;
@@ -59,14 +98,82 @@ bool WebViewHost::create(HWND parent, const Config &config, MessageFn on_message
 	on_message_ = std::move(on_message);
 	on_ready_ = std::move(on_ready);
 	origin_ = dev_mode() ? origin_of(config_.dev_url) : std::wstring(L"https://") + kVirtualHost;
+	t_create_ = GetTickCount64();
+	attempt_ = 0;
+	start_environment();
+	return true; // failures are reported through on_ready (after the bounded retries)
+}
 
+void WebViewHost::fail(const char *stage, HRESULT hr, bool runtime_missing)
+{
+	failure_.stage = stage;
+	failure_.hr = hr;
+	failure_.runtime_missing = runtime_missing;
+	failure_.attempts = attempt_;
+	(closing_ ? host_log::info : host_log::error)("webview: %s stage=%s hr=0x%08lx (%s) attempt=%d/%d runtime_missing=%d after %llu ms, profile folder %s",
+			closing_ ? "start-up aborted because the program is closing (not an error)" : "FAILED", stage, static_cast<unsigned long>(hr), hresult_text(hr).c_str(), attempt_, kMaxAttempts,
+			runtime_missing ? 1 : 0, GetTickCount64() - t_create_, utf8(config_.user_data_dir.c_str()).c_str());
+	const bool retry = !runtime_missing && !closing_ && attempt_ < kMaxAttempts && transient(hr) && IsWindow(parent_);
+	if (retry) {
+		const UINT delay = kRetryDelaysMs[attempt_ - 1];
+		host_log::info("webview: transient failure, retry %d/%d in %u ms (the failure above is the cause, not hidden)",
+			       attempt_ + 1, kMaxAttempts, delay);
+		controller_ = nullptr;
+		webview_ = nullptr;
+		env_ = nullptr;
+		SetTimer(parent_, kRetryTimerId, delay, nullptr);
+		return;
+	}
+	if (!closing_)
+		on_ready_(false, hr);
+}
+
+void WebViewHost::retry_now()
+{
+	KillTimer(parent_, kRetryTimerId);
+	if (!closing_)
+		start_environment();
+}
+
+void WebViewHost::start_environment()
+{
+	++attempt_;
+	const ULONGLONG t0 = GetTickCount64();
+	if (config_.simulate_failure != 0) { // mock for the automatic test of logging / retry / messages
+		if (config_.simulate_failure < 0) {
+			host_log::info("webview: SIMULATED missing runtime (test option)");
+			fail("runtime-check", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), true);
+			return;
+		}
+		if (attempt_ <= config_.simulate_failure) {
+			host_log::info("webview: SIMULATED transient failure %d/%d (test option)", attempt_, config_.simulate_failure);
+			fail("environment", static_cast<HRESULT>(0x8007139F), false);
+			return;
+		}
+	}
+	// 1) Is a runtime installed at all? (separates "not installed" from "failed to start")
+	LPWSTR installed = nullptr;
+	const HRESULT vr = GetAvailableCoreWebView2BrowserVersionString(nullptr, &installed);
+	if (FAILED(vr) || !installed) {
+		fail("runtime-check", FAILED(vr) ? vr : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), true);
+		return;
+	}
+	host_log::info("webview: attempt %d/%d, installed runtime %s, profile folder %s", attempt_, kMaxAttempts,
+		       utf8(installed).c_str(), utf8(config_.user_data_dir.c_str()).c_str());
+	CoTaskMemFree(installed);
+	std::error_code ec;
+	std::filesystem::create_directories(config_.user_data_dir, ec);
+	if (ec)
+		host_log::error("webview: profile folder cannot be created: %s", ec.message().c_str());
+
+	// 2) Environment (starts/attaches the browser process for the profile folder), 3) controller.
 	const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
 		nullptr, config_.user_data_dir.c_str(), nullptr,
 		Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-			[this](HRESULT result, ICoreWebView2Environment *env) -> HRESULT {
+			[this, t0](HRESULT result, ICoreWebView2Environment *env) -> HRESULT {
 				if (FAILED(result) || !env) {
-					host_log::error("webview: environment creation failed 0x%08lx", result);
-					on_ready_(false, result);
+					// 0x80070002 here = the runtime vanished between the check and now (update/uninstall).
+					fail("environment", result, result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
 					return S_OK;
 				}
 				env_ = env;
@@ -75,16 +182,18 @@ bool WebViewHost::create(HWND parent, const Config &config, MessageFn on_message
 					host_log::info("webview: runtime %s", utf8(version).c_str());
 					CoTaskMemFree(version);
 				}
+				host_log::info("webview: environment ready after %llu ms", GetTickCount64() - t0);
 				return env_->CreateCoreWebView2Controller(
 					parent_, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-							 [this](HRESULT r, ICoreWebView2Controller *controller) -> HRESULT {
+							 [this, t0](HRESULT r, ICoreWebView2Controller *controller) -> HRESULT {
 								 if (FAILED(r) || !controller) {
-									 host_log::error("webview: controller creation failed 0x%08lx", r);
-									 on_ready_(false, r);
+									 fail("controller", r, false);
 									 return S_OK;
 								 }
 								 controller_ = controller;
 								 controller_->get_CoreWebView2(&webview_);
+								 host_log::info("webview: controller ready after %llu ms (attempt %d)",
+										GetTickCount64() - t0, attempt_);
 								 configure();
 								 on_ready_(true, S_OK);
 								 return S_OK;
@@ -92,13 +201,8 @@ bool WebViewHost::create(HWND parent, const Config &config, MessageFn on_message
 							 .Get());
 			})
 			.Get());
-	if (FAILED(hr)) {
-		host_log::error("webview: CreateCoreWebView2EnvironmentWithOptions failed 0x%08lx (is the WebView2 runtime "
-				"installed?)",
-				hr);
-		return false;
-	}
-	return true;
+	if (FAILED(hr))
+		fail("environment", hr, hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
 }
 
 void WebViewHost::configure()
@@ -110,6 +214,14 @@ void WebViewHost::configure()
 	settings->put_IsStatusBarEnabled(FALSE);
 	settings->put_IsZoomControlEnabled(FALSE);
 	settings->put_IsWebMessageEnabled(TRUE);
+	// Phase 5.5: F5 / Ctrl+R would reload the control UI (losing its state) and
+	// browser shortcuts would compete with the program's keyboard shortcuts.
+	ComPtr<ICoreWebView2Settings3> s3;
+	if (SUCCEEDED(settings.As(&s3)))
+		s3->put_AreBrowserAcceleratorKeysEnabled(dev_mode() ? TRUE : FALSE);
+	UINT32 pid = 0;
+	webview_->get_BrowserProcessId(&pid);
+	host_log::info("webview: control UI browser process %u", pid);
 
 	EventRegistrationToken token;
 	// Only our own origin may be shown in this WebView.
@@ -208,6 +320,9 @@ double WebViewHost::rasterization_scale() const
 
 void WebViewHost::close()
 {
+	closing_ = true;
+	if (parent_ && IsWindow(parent_))
+		KillTimer(parent_, kRetryTimerId);
 	if (controller_) {
 		controller_->Close();
 		controller_ = nullptr;

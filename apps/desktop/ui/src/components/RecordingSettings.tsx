@@ -1,0 +1,335 @@
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useApp } from '../app/context';
+import { describeError } from '../app/errors';
+import { useLang, useT, type MessageKey } from '../i18n';
+import { BridgeError } from '../protocol/bridge';
+import {
+  AUDIO_TRACKS,
+  RECORD_FORMATS,
+  type AppSettings,
+  type EncoderCapability,
+  type FolderCheck,
+  type RateControl,
+  type RecordFormat,
+  type RecordingPresetDoc,
+  type RecordingVideo,
+  type StreamPresetDoc,
+  type VideoEncoderKind,
+} from '../protocol/types';
+import { Button } from './ui/Button';
+
+/** File extension the host adds for a format (output_session.cpp record_format_info). */
+export function formatExtension(format: RecordFormat | undefined): string {
+  switch (format ?? 'mp4') {
+    case 'mkv':
+      return '.mkv';
+    case 'mov':
+    case 'fragmented_mov':
+      return '.mov';
+    default:
+      return '.mp4';
+  }
+}
+
+/** Formats that can hold the codec (no AV1 in MOV; same rule as the host). */
+export function formatSupports(format: RecordFormat, encoder: VideoEncoderKind): boolean {
+  return encoder !== 'av1' || format === 'mkv' || format === 'mp4' || format === 'fragmented_mp4';
+}
+
+/** The name a recording started at `when` would get (before " (2)" for a taken name). */
+export function previewFileName(pattern: string, format: RecordFormat | undefined, when: Date): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  const parts: Record<string, string> = {
+    Y: String(when.getFullYear()),
+    m: two(when.getMonth() + 1),
+    d: two(when.getDate()),
+    H: two(when.getHours()),
+    M: two(when.getMinutes()),
+    S: two(when.getSeconds()),
+  };
+  return pattern.replace(/%([YmdHMS])/g, (_, k: string) => parts[k]) + formatExtension(format);
+}
+
+export function formatBytes(n: number): string {
+  if (n < 0) return '?';
+  const gb = n / 1024 ** 3;
+  return gb >= 10 ? `${gb.toFixed(0)} GB` : gb >= 1 ? `${gb.toFixed(1)} GB` : `${(n / 1024 ** 2).toFixed(0)} MB`;
+}
+
+const FALLBACK_ENCODERS: EncoderCapability[] = [
+  { kind: 'nvenc', id: 'obs_nvenc_h264_tex', name: 'NVIDIA NVENC H.264' },
+  { kind: 'x264', id: 'obs_x264', name: 'x264' },
+];
+
+function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+  return (
+    <label className="cfg-field">
+      <span className="cfg-field__label small muted">{label}</span>
+      {children}
+      {hint && <span className="small muted">{hint}</span>}
+    </label>
+  );
+}
+
+/**
+ * Recording folder (program setting, not part of a preset: presets stay
+ * portable). Applied with settings.set; the host checks it again when a
+ * recording starts (exists/created, writable, free space).
+ */
+export function RecordingFolderField({ recordingOn }: { recordingOn: boolean }) {
+  const { bridge } = useApp();
+  const t = useT();
+  const lang = useLang();
+  const [saved, setSaved] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const [check, setCheck] = useState<FolderCheck | null>(null);
+  const [error, setError] = useState('');
+
+  const recheck = useCallback(
+    (folder?: string) =>
+      bridge
+        .request<FolderCheck>('recording.check', folder ? { folder } : {})
+        .then(setCheck)
+        .catch(() => setCheck(null)),
+    [bridge],
+  );
+  useEffect(() => {
+    void bridge.request<AppSettings>('settings.get').then((s) => {
+      setSaved(s.recordingFolder ?? '');
+      setDraft(s.recordingFolder ?? '');
+    });
+    void recheck();
+  }, [bridge, recheck]);
+
+  const apply = (folder: string) =>
+    bridge
+      .request('settings.set', { recordingFolder: folder })
+      .then(() => {
+        setSaved(folder);
+        setDraft(folder);
+        setError('');
+        return recheck(folder || undefined);
+      })
+      .catch((e: unknown) => setError(describeError(lang, e)));
+
+  const status = !check
+    ? ''
+    : !check.absolute
+      ? t('rec.folderInvalid')
+      : !check.exists
+        ? t('rec.folderMissing', { free: formatBytes(check.freeBytes) })
+        : !check.writable
+          ? t('rec.folderReadOnly')
+          : t('rec.folderOk', { free: formatBytes(check.freeBytes), total: formatBytes(check.totalBytes) });
+  return (
+    <fieldset className="cfg-fields rec-folder" disabled={recordingOn}>
+      <Field label={t('rec.folder')} hint={recordingOn ? t('reason.recording_on') : t('rec.folderHint')}>
+        <div className="cfg-row">
+          <input
+            type="text"
+            className="grow"
+            value={draft}
+            placeholder={check?.defaultFolder ?? ''}
+            spellCheck={false}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={() => draft && void recheck(draft)}
+          />
+          <Button
+            small
+            onClick={() =>
+              bridge
+                .request<{ path: string }>('dialog.openFile', { mode: 'dir', ...(draft || check?.folder ? { defaultPath: draft || check?.folder } : {}) }, 600000)
+                .then((r) => apply(r.path))
+                .catch((e: unknown) => {
+                  if (!(e instanceof BridgeError && e.message.startsWith('cancelled|'))) setError(describeError(lang, e));
+                })
+            }
+          >
+            {t('props.browse')}
+          </Button>
+          <Button small variant="primary" disabled={saved === null || draft === saved} onClick={() => void apply(draft.trim())}>
+            {t('cfg.save')}
+          </Button>
+          <Button small disabled={saved === ''} onClick={() => void apply('')}>
+            {t('rec.folderDefault')}
+          </Button>
+        </div>
+      </Field>
+      <p className={`small ${check && (!check.writable || !check.absolute) && check.exists ? 'output__error' : 'muted'}`} data-testid="rec-folder-status">
+        {status}
+      </p>
+      {error && <p className="small output__error">{error}</p>}
+    </fieldset>
+  );
+}
+
+/** Recording preset form (Phase 5.4): format, encoder (own or shared with a stream preset), quality, tracks. */
+export function RecordingFields({
+  doc,
+  set,
+  streamPresets,
+  encoders,
+  locked,
+}: {
+  doc: RecordingPresetDoc;
+  set: (d: RecordingPresetDoc) => void;
+  streamPresets: StreamPresetDoc[];
+  encoders?: EncoderCapability[];
+  locked: boolean;
+}) {
+  const t = useT();
+  const format: RecordFormat = doc.container ?? 'mp4';
+  const mode = doc.encoderMode ?? 'own';
+  const v = doc.video;
+  const rc: RateControl = v.rateControl ?? 'cbr';
+  const list = encoders && encoders.length > 0 ? encoders : FALLBACK_ENCODERS;
+  const video = (patch: Partial<RecordingVideo>) => set({ ...doc, video: { ...v, ...patch } });
+  const tracks = new Set((doc.audio.tracks ?? [{ track: 1 }]).map((x) => x.track));
+  const setTrack = (n: number, on: boolean) => {
+    const next = new Set(tracks);
+    if (on) next.add(n);
+    else next.delete(n);
+    if (next.size === 0) return; // at least one track
+    set({ ...doc, audio: { ...doc.audio, tracks: [...next].sort((a, b) => a - b).map((track) => ({ track })) } });
+  };
+  const shared = streamPresets.find((s) => s.id === doc.streamPresetId);
+  const codec: VideoEncoderKind = mode === 'stream' ? (shared?.video.encoder ?? 'nvenc') : v.encoder;
+  return (
+    <fieldset className="cfg-fields" disabled={locked}>
+      {locked && <p className="small warning">{t('reason.recording_on')}</p>}
+      <Field label={t('cfg.pattern')} hint={t('rec.patternHint', { name: previewFileName(doc.fileNamePattern, format, new Date()) })}>
+        <input type="text" value={doc.fileNamePattern} spellCheck={false} onChange={(e) => set({ ...doc, fileNamePattern: e.target.value })} />
+      </Field>
+      <Field label={t('cfg.container')} hint={t(`rec.formatHint.${format}` as MessageKey)}>
+        <select value={format} onChange={(e) => set({ ...doc, container: e.target.value as RecordFormat })}>
+          {RECORD_FORMATS.map((f) => (
+            <option key={f} value={f} disabled={!formatSupports(f, codec)}>
+              {t(`rec.format.${f}` as MessageKey)}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label={t('rec.encoderMode')}>
+        <div className="cfg-row">
+          <label className="radio-row">
+            <input type="radio" checked={mode === 'own'} onChange={() => set({ ...doc, encoderMode: 'own' })} />
+            {t('rec.encoderOwn')}
+          </label>
+          <label className="radio-row">
+            <input
+              type="radio"
+              checked={mode === 'stream'}
+              disabled={streamPresets.length === 0}
+              onChange={() => set({ ...doc, encoderMode: 'stream', streamPresetId: doc.streamPresetId || streamPresets[0]?.id || '' })}
+            />
+            {t('rec.encoderStream')}
+          </label>
+        </div>
+      </Field>
+      {mode === 'stream' ? (
+        <>
+          <Field label={t('rec.sharedPreset')} hint={t('rec.sharedHint')}>
+            <select value={doc.streamPresetId ?? ''} onChange={(e) => set({ ...doc, streamPresetId: e.target.value })}>
+              {streamPresets.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {shared && (
+            <p className="small muted">
+              {t('rec.sharedSummary', {
+                enc: shared.video.encoder,
+                size: `${shared.video.width}×${shared.video.height}`,
+                kbps: shared.video.bitrateKbps,
+              })}
+            </p>
+          )}
+        </>
+      ) : (
+        <>
+          <Field label={t('cfg.encoder')}>
+            <select value={v.encoder} onChange={(e) => video({ encoder: e.target.value as VideoEncoderKind })}>
+              {list.map((enc) => (
+                <option key={enc.kind} value={enc.kind}>
+                  {enc.name}
+                </option>
+              ))}
+              {!list.some((enc) => enc.kind === v.encoder) && <option value={v.encoder}>{t('rec.encoderUnavailable', { name: v.encoder })}</option>}
+            </select>
+          </Field>
+          <div className="cfg-row">
+            <Field label={t('cfg.outputSize')}>
+              <select
+                value={`${v.width}x${v.height}`}
+                onChange={(e) => {
+                  const [width, height] = e.target.value.split('x').map(Number);
+                  video({ width, height });
+                }}
+              >
+                {[
+                  [3840, 2160],
+                  [2560, 1440],
+                  [1920, 1080],
+                  [1280, 720],
+                ].map(([a, b]) => (
+                  <option key={`${a}x${b}`} value={`${a}x${b}`}>
+                    {a}×{b}
+                  </option>
+                ))}
+                {![3840, 2560, 1920, 1280].includes(v.width) && <option value={`${v.width}x${v.height}`}>{`${v.width}×${v.height}`}</option>}
+              </select>
+            </Field>
+            <Field label={t('cfg.fpsDivisor')}>
+              <select value={v.fpsDivisor} onChange={(e) => video({ fpsDivisor: Number(e.target.value) })}>
+                <option value={1}>{t('cfg.fpsFull')}</option>
+                <option value={2}>{t('cfg.fpsHalf')}</option>
+              </select>
+            </Field>
+          </div>
+          <div className="cfg-row">
+            <Field label={t('rec.rateControl')} hint={t(`rec.rc.${rc}Hint` as MessageKey)}>
+              <select value={rc} onChange={(e) => video({ rateControl: e.target.value as RateControl })}>
+                <option value="cbr">{t('rec.rc.cbr')}</option>
+                <option value="vbr">{t('rec.rc.vbr')}</option>
+                <option value="cqp">{t('rec.rc.cqp')}</option>
+              </select>
+            </Field>
+            {rc === 'cqp' ? (
+              <Field label={t('rec.cqLevel')}>
+                <input type="number" min={1} max={51} value={v.cqLevel ?? 23} onChange={(e) => video({ cqLevel: Number(e.target.value) })} />
+              </Field>
+            ) : (
+              <Field label={t('cfg.bitrate')}>
+                <input type="number" min={300} max={50000} value={v.bitrateKbps} onChange={(e) => video({ bitrateKbps: Number(e.target.value) })} />
+              </Field>
+            )}
+            <Field label={t('cfg.keyint')}>
+              <input type="number" min={1} max={10} value={v.keyintSec} onChange={(e) => video({ keyintSec: Number(e.target.value) })} />
+            </Field>
+          </div>
+          <Field label={t('cfg.audioBitrate')}>
+            <select value={doc.audio.bitrateKbps} onChange={(e) => set({ ...doc, audio: { ...doc.audio, bitrateKbps: Number(e.target.value) } })}>
+              {[96, 128, 160, 192, 256, 320].map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </>
+      )}
+      <Field label={t('rec.tracks')} hint={t('rec.tracksHint')}>
+        <div className="cfg-row" role="group" aria-label={t('rec.tracks')}>
+          {AUDIO_TRACKS.map((n) => (
+            <label key={n} className="radio-row">
+              <input type="checkbox" checked={tracks.has(n)} onChange={(e) => setTrack(n, e.target.checked)} />
+              {n}
+            </label>
+          ))}
+        </div>
+      </Field>
+    </fieldset>
+  );
+}

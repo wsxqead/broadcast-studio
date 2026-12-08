@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <wincred.h>
 
+#include <cstdio>
 #include <vector>
 
 namespace credential_store {
@@ -32,7 +33,70 @@ void wipe(std::string &s)
 	s.clear();
 }
 
+std::string narrow(const wchar_t *w)
+{
+	if (!w)
+		return {};
+	const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+	std::string s(static_cast<size_t>(n > 0 ? n - 1 : 0), '\0');
+	if (n > 1)
+		WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+	return s;
+}
+
 } // namespace
+
+std::string target_of(const std::string &preset_id)
+{
+	return g_prefix + "/" + g_scope + "/stream/" + preset_id;
+}
+
+std::vector<Entry> list_mine()
+{
+	std::vector<Entry> out;
+	DWORD count = 0;
+	PCREDENTIALW *creds = nullptr;
+	// The filter matches by target prefix only; values are not read.
+	const std::wstring filter = wide(g_prefix + "/*");
+	if (!CredEnumerateW(filter.c_str(), 0, &count, &creds))
+		return out; // ERROR_NOT_FOUND: none
+	for (DWORD i = 0; i < count; ++i) {
+		const CREDENTIALW *c = creds[i];
+		if (c->Type != CRED_TYPE_GENERIC)
+			continue;
+		Entry e;
+		e.target = narrow(c->TargetName);
+		const size_t a = e.target.find('/'), b = a == std::string::npos ? a : e.target.find('/', a + 1);
+		if (a != std::string::npos && b != std::string::npos)
+			e.scope = e.target.substr(a + 1, b - a - 1);
+		e.comment = narrow(c->Comment);
+		FILETIME local{};
+		SYSTEMTIME st{};
+		if (FileTimeToLocalFileTime(&c->LastWritten, &local) && FileTimeToSystemTime(&local, &st)) {
+			char buf[32];
+			std::snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+			e.written = buf;
+		}
+		out.push_back(std::move(e));
+	}
+	CredFree(creds);
+	return out;
+}
+
+int purge_scope(const std::string &scope)
+{
+	if (scope.empty())
+		return 0;
+	int removed = 0;
+	for (const auto &e : list_mine()) {
+		// Exact scope match, and only below "<prefix>/<scope>/" (nothing else is touched).
+		if (e.scope != scope || e.target.rfind(g_prefix + "/" + scope + "/", 0) != 0)
+			continue;
+		if (CredDeleteW(wide(e.target).c_str(), CRED_TYPE_GENERIC, 0))
+			++removed;
+	}
+	return removed;
+}
 
 void configure(const std::string &prefix, const std::string &scope)
 {
@@ -40,7 +104,7 @@ void configure(const std::string &prefix, const std::string &scope)
 	g_scope = scope;
 }
 
-bool set(const std::string &preset_id, const std::string &value, std::string &error)
+bool set(const std::string &preset_id, const std::string &value, std::string &error, const std::string &comment)
 {
 	if (value.empty() || value.size() > kMaxSecretBytes) {
 		error = "the key must be 1 to 512 bytes";
@@ -59,6 +123,9 @@ bool set(const std::string &preset_id, const std::string &value, std::string &er
 	cred.CredentialBlob = reinterpret_cast<LPBYTE>(const_cast<char *>(value.data()));
 	cred.Persist = CRED_PERSIST_LOCAL_MACHINE; // this user, this PC (not roaming)
 	cred.UserName = const_cast<LPWSTR>(L"stream-key");
+	const std::wstring wcomment = wide(comment);
+	if (!comment.empty())
+		cred.Comment = const_cast<LPWSTR>(wcomment.c_str());
 	if (!CredWriteW(&cred, 0)) {
 		error = "Credential Manager write failed (" + std::to_string(GetLastError()) + ")";
 		host_log::error("credentials: write failed for a stream preset (error %lu)", GetLastError());
@@ -111,6 +178,21 @@ int self_test()
 	check(!set(id, std::string("bad\nkey"), err), "control characters rejected");
 	check(!set(id, std::string(600, 'x'), err), "too long rejected");
 	check(remove(id) && !exists(id), "delete");
+	// Phase 5.4: purge removes one scope only, and keeps the comment marker.
+	configure(g_prefix, "selftest-keep");
+	check(set("keep", "fake-key-keep", err, "selftest"), "write (other scope)");
+	configure(g_prefix, "selftest-purge");
+	check(set("a", "fake-key-a", err, "selftest test key") && set("b", "fake-key-b", err, "selftest test key"),
+	      "write two (purged scope)");
+	bool commented = false;
+	for (const auto &e : list_mine())
+		if (e.scope == "selftest-purge" && e.comment == "selftest test key")
+			commented = true;
+	check(commented, "list shows scope and comment (no values)");
+	check(purge_scope("selftest-purge") == 2 && !exists("a") && !exists("b"), "purge removes the two of its scope");
+	configure(g_prefix, "selftest-keep");
+	check(exists("keep"), "other scope untouched");
+	remove("keep");
 	configure(saved_prefix, saved_scope);
 	return failures;
 }

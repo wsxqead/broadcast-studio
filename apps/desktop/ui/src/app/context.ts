@@ -21,6 +21,16 @@ export interface AppContextValue {
    * added, so "cancel" removes it again (Phase 5.2).
    */
   editSource: (sourceId: string, created?: { sceneId: string; itemId: number }) => void;
+  /** Opens the numeric transform panel of a scene item (Phase 5.3). */
+  editTransform: (sceneId: string, itemId: number) => void;
+  /** Advanced audio properties (all mixer channels; `focus` highlights one), Phase 5.4. */
+  openAudioAdvanced: (focus?: string) => void;
+  /** Filters of a source or mixer channel (floating panel): audio (5.4) and video (5.5). */
+  openFilters: (sourceId: string) => void;
+  /** Browser dock manager (Phase 5.5), optionally at one dock. */
+  openDocks: (id?: string) => void;
+  /** Keyboard shortcut settings (Phase 5.5). */
+  openHotkeys: () => void;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

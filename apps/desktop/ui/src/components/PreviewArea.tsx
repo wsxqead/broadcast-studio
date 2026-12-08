@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../app/context';
 import { clipRects, PREVIEW_POINTER_DOWN, useOcclusions } from '../app/occlusion';
 import { useT } from '../i18n';
+import { TRANSFORM_ACTIONS, type TransformAction } from '../protocol/types';
 import { Button } from './ui/Button';
 import { ContextMenu, type MenuItem } from './ui/Menu';
 import { Panel } from './ui/Panel';
 import { Tooltip } from './ui/Tooltip';
+
+type EditorOp = 'move' | 'resize' | 'crop' | 'rotate' | 'nudge' | 'transform';
 
 /**
  * Reserves the rectangle where the native GPU preview window is placed.
@@ -15,7 +18,7 @@ import { Tooltip } from './ui/Tooltip';
  * of the native window so the HTML stays visible, docs/25).
  */
 export function PreviewArea() {
-  const { bridge, state, overlayOpen, previewEnabled, setPreviewEnabled, run } = useApp();
+  const { bridge, state, overlayOpen, previewEnabled, setPreviewEnabled, run, editSource, editTransform } = useApp();
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const occlusions = useOcclusions();
@@ -69,12 +72,38 @@ export function PreviewArea() {
     [bridge],
   );
 
+  // Preview editor (Phase 5.3): the selection is the host's (editor.state).
+  const ed = state.editor;
+  const sceneId = state.sources?.sceneId ?? '';
+  const selected = ed && ed.sceneId === sceneId ? (state.sources?.items.find((i) => i.itemId === ed.itemId) ?? null) : null;
+  const opLabel = (op: string) =>
+    (TRANSFORM_ACTIONS as readonly string[]).includes(op) ? t(`transform.action.${op as TransformAction}`) : t(`editor.op.${op as EditorOp}`);
+  const transformItems: MenuItem[] = selected
+    ? [
+        { label: t('transform.edit'), onSelect: () => editTransform(sceneId, selected.itemId) },
+        ...TRANSFORM_ACTIONS.map((a, i) => ({
+          label: t(`transform.action.${a}`),
+          disabled: selected.locked,
+          separator: i === 0,
+          onSelect: () => void run('source.transformAction', { sceneId, itemId: selected.itemId, action: a }),
+        })),
+        {
+          label: selected.locked ? t('sources.unlock') : t('sources.lock'),
+          separator: true,
+          onSelect: () => void run('source.setLocked', { sceneId, itemId: selected.itemId, locked: !selected.locked }),
+        },
+        { label: t('sources.properties'), disabled: selected.isScene, onSelect: () => editSource(selected.sourceId) },
+      ]
+    : [];
+
   const scenes = state.scenes;
   const items: MenuItem[] = [
-    ...(scenes?.scenes ?? []).map((s) => ({
+    ...transformItems,
+    ...(scenes?.scenes ?? []).map((s, i) => ({
       label: s.name,
       checked: s.id === scenes?.currentSceneId, // read back from the engine
       disabled: !state.engineReady,
+      separator: i === 0 && transformItems.length > 0,
       onSelect: () => void run('scene.select', { sceneId: s.id }),
     })),
     {
@@ -86,18 +115,61 @@ export function PreviewArea() {
 
   const v = state.video;
   const fps = state.stats?.activeFps;
+  const ready = state.engineReady && !!ed;
+  const editorTools = (
+    <span className="editor-tools">
+      <Tooltip text={t('editor.modeHint')}>
+        <span className="editor-tools" role="group" aria-label={t('editor.mode')}>
+          {(['edit', 'interact'] as const).map((m) => (
+            <Button key={m} small aria-pressed={ed?.mode === m} disabled={!ready} onClick={() => void run('editor.set', { mode: m })}>
+              {t(`editor.mode.${m}`)}
+            </Button>
+          ))}
+        </span>
+      </Tooltip>
+      <Button small aria-pressed={!!ed?.snap} title={t('editor.snapHint')} disabled={!ready} onClick={() => void run('editor.set', { snap: !ed?.snap })}>
+        {t('editor.snap')}
+      </Button>
+      <Button
+        small
+        aria-label={t('editor.undo')}
+        title={ed?.canUndo ? t('editor.undoWhat', { d: opLabel(ed.undoLabel) }) : t('editor.undo')}
+        disabled={!ready || !ed?.canUndo}
+        onClick={() => void run('editor.undo')}
+      >
+        ↶
+      </Button>
+      <Button
+        small
+        aria-label={t('editor.redo')}
+        title={ed?.canRedo ? t('editor.redoWhat', { d: opLabel(ed.redoLabel) }) : t('editor.redo')}
+        disabled={!ready || !ed?.canRedo}
+        onClick={() => void run('editor.redo')}
+      >
+        ↷
+      </Button>
+      <Tooltip text={t('editor.help')}>
+        <span className="small editor-tools__selection" data-testid="editor-selection">
+          {selected ? `${t('editor.selected', { name: selected.name })}${selected.locked ? ` 🔒 ${t('sources.locked')}` : ''}` : t('editor.none')}
+        </span>
+      </Tooltip>
+    </span>
+  );
   return (
     <Panel
       title={t('preview.title')}
       className="area-preview"
       bodyClassName="preview__body"
       actions={
-        <Tooltip text={t('preview.infoHint')}>
-          <span className="small muted mono">
-            {v ? `${t('preview.resolution')} ${v.baseWidth}×${v.baseHeight}` : ''}
-            {fps !== undefined ? ` · ${t('preview.fps')} ${fps.toFixed(1)}` : ''}
-          </span>
-        </Tooltip>
+        <span className="editor-tools">
+          {editorTools}
+          <Tooltip text={t('preview.infoHint')}>
+            <span className="small muted mono">
+              {v ? `${t('preview.resolution')} ${v.baseWidth}×${v.baseHeight}` : ''}
+              {fps !== undefined ? ` · ${t('preview.fps')} ${fps.toFixed(1)}` : ''}
+            </span>
+          </Tooltip>
+        </span>
       }
     >
       <div

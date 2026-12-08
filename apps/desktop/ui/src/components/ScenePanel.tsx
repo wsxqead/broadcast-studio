@@ -17,6 +17,65 @@ export function nextName(pattern: (n: number) => string, taken: readonly string[
   }
 }
 
+/**
+ * Scene transition (Phase 5.5): type and duration, saved in the scene
+ * collection. While one runs, a click on another scene waits for its end
+ * (the last one asked for wins); the host reports both states.
+ */
+function TransitionBar() {
+  const { state, run } = useApp();
+  const t = useT();
+  const tr = state.transition;
+  // Text being typed (null = show the host's value).
+  const [draft, setDraft] = useState<string | null>(null);
+  if (!tr) return null;
+  const ms = draft ?? String(tr.durationMs);
+  const fixed = tr.types.find((x) => x.id === tr.type)?.fixed ?? false;
+  const transitioning = !!state.scenes?.transitioning;
+  const pending = state.scenes?.scenes.find((s) => s.id === state.scenes?.pendingSceneId);
+  const n = Number(ms);
+  const valid = Number.isInteger(n) && n >= tr.minDurationMs && n <= tr.maxDurationMs;
+  const commit = () => {
+    if (valid && n !== tr.durationMs) void run('transition.set', { durationMs: n });
+    setDraft(null);
+  };
+  return (
+    <div className="transition-bar small" data-testid="transition-bar">
+      <select
+        aria-label={t('transition.type')}
+        title={t('transition.type')}
+        value={tr.type}
+        disabled={transitioning}
+        onChange={(e) => void run('transition.set', { type: e.target.value })}
+      >
+        {tr.types
+          .filter((x) => x.available)
+          .map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name}
+            </option>
+          ))}
+      </select>
+      <input
+        type="number"
+        className="transition-bar__ms"
+        aria-label={t('transition.duration')}
+        title={t('transition.durationHint', { min: tr.minDurationMs, max: tr.maxDurationMs })}
+        min={tr.minDurationMs}
+        max={tr.maxDurationMs}
+        step={50}
+        value={ms}
+        disabled={fixed || transitioning}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === 'Enter' && commit()}
+      />
+      <span className="muted">ms</span>
+      {transitioning && <span className="transition-bar__state">{pending ? t('transition.pending', { name: pending.name }) : t('transition.running')}</span>}
+    </div>
+  );
+}
+
 export function ScenePanel() {
   const { state, run } = useApp();
   const t = useT();
@@ -99,6 +158,7 @@ export function ScenePanel() {
           );
         })}
       </ul>
+      <TransitionBar />
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.scene)} onClose={() => setMenu(null)} />}
       {dialog?.kind === 'add' && (
         <NameDialog

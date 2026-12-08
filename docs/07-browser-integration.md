@@ -1,7 +1,7 @@
 # 07. 브라우저 연동 — Browser Source / Browser Dock
 
 - 작성일: 2026-12-04
-- 상태: 설계 제안. 실측 전.
+- 상태: 설계 제안(2026-12-04). **Browser Dock은 Phase 5.5에서 WebView2로 구현·실측**([30](30-browser-dock-extensions.md), D-61·D-62). Browser Source는 Phase 4~5.2에서 obs-browser로 구현(D-20·D-23·D-42). 아래 §3·§4는 당시 설계이며 실제 정책은 30번 문서가 기준이다.
 
 ## 1. 두 기능의 구분
 

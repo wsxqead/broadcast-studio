@@ -6,12 +6,15 @@
 // It contains no UI layout or styling: the UI decides how to show things.
 
 #include "audio_mixer.hpp"
+#include "audio_source.hpp"
 #include "encoder_manager.hpp"
 #include "event_queue.hpp"
+#include "global_audio.hpp"
 #include "multistream_controller.hpp"
 #include "obs_runtime.hpp"
 #include "protocol.hpp"
 #include "scene_catalog.hpp"
+#include "scene_editor.hpp"
 
 #include <functional>
 #include <map>
@@ -29,6 +32,17 @@ struct EngineConfig {
 	std::string locale = "en-US"; // plugin texts (property labels, type names); from the UI language
 };
 
+// Global audio of the active audio preset (Phase 5.4). Device "disabled" =
+// no source (nothing opened); "default" follows the Windows default device.
+struct AudioSpec {
+	std::string preset_id; // another preset = the global channels start from its saved state
+	std::string desktop_device = "disabled";
+	std::string mic_device = "disabled";
+	std::string monitoring_device = "default";
+	OBSData desktop_state; // {volumeDb, muted, audio, filters} saved from the last run (may be null)
+	OBSData mic_state;
+};
+
 // What the active profile asks the engine to run (Phase 5.1). Built by
 // ConfigService from the settings files; the engine knows nothing about files,
 // presets or keys storage.
@@ -39,7 +53,8 @@ struct ContentSpec {
 	std::vector<Destination> outputs; // kind rtmp; key filled from the Credential Manager (may be empty)
 	std::map<std::string, std::string> output_blocked; // id -> reason it cannot start (e.g. no key)
 	Destination recording;         // kind record (id "REC")
-	std::string recording_pattern = "rec-%Y%m%d-%H%M%S"; // strftime, ".mp4" added
+	std::string recording_pattern = "rec-%Y%m%d-%H%M%S"; // strftime, the format's extension added
+	AudioSpec audio;
 };
 
 class EngineController {
@@ -58,6 +73,15 @@ public:
 	bool set_output(const Destination &d, const std::string &blocked_reason, std::string &error); // add or replace one
 	bool remove_output(const std::string &id, std::string &error);
 	bool set_recording(const Destination &d, const std::string &pattern, std::string &error);
+	// Phase 5.4: global audio devices + monitoring device (allowed while on air).
+	void set_audio(const AudioSpec &audio);
+	// {desktop: state|null, mic: state|null} of the global channels (for the audio preset).
+	obs_data_t *global_audio_state() const;
+	// Recording folder (UTF-8). Empty = the default folder (--recordings / run folder).
+	void set_recording_folder(const std::string &folder) { recording_folder_ = folder; }
+	std::string recording_folder() const { return recording_folder_.empty() ? config_.recordings_dir : recording_folder_; }
+	// Folder check for the UI and before a recording: {folder, exists, writable, freeBytes, totalBytes}.
+	static obs_data_t *check_folder(const std::string &folder); // caller releases
 	bool output_settled(const std::string &id) const { return streams_.has(id) ? streams_.settled(id) : true; }
 	// The loaded scene collection read back from libobs ({sources, scenes,
 	// currentSceneId}, "asset:" paths restored), and the settings id it came from.
@@ -79,6 +103,8 @@ public:
 	// Canvas-coordinate input from the preview; true when it went to the
 	// browser source. The preview.pointer event is the host's (desktop_app).
 	bool forward_pointer(const char *kind, int x, int y, int button);
+	// Preview scene editor (Phase 5.3): pointer/keys/overlay from the host.
+	SceneEditor &editor() { return editor_; }
 
 	// Shutdown support
 	std::vector<std::string> active_outputs() const;
@@ -98,6 +124,15 @@ private:
 	std::string unresolve_path(const std::string &value) const;
 	void sync_mixer(); // mixer channels follow the catalog's audio inputs
 	bool handle_scene_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
+	bool handle_audio_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
+	bool handle_filter_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
+	obs_data_t *transition_json() const; // {type, durationMs, min/max, types}
+	bool start_recording(OBSDataAutoRelease &result, protocol::Error &error);
+	obs_source_t *audio_target(const std::string &id) const; // global channel or catalog source (borrowed)
+	obs_data_t *channel_json(const AudioChannelInfo &c) const;
+	obs_data_t *devices_json() const;
+	void refresh_devices(bool emit_changes);
+	void emit_audio_list(); // audio.devicesChanged: channels + devices
 	void emit_state_changes();
 	void emit_scene_changed();
 	void emit_source_changed(const std::string &scene_id, int64_t item_id);
@@ -123,17 +158,24 @@ private:
 	MultistreamController streams_{queue_, encoders_};
 	MultistreamController recording_{queue_, encoders_}; // one session "REC", kept out of start_all/stop_all
 	SceneCatalog scenes_;
+	GlobalAudio global_; // after the catalog: released before it (reverse order)
 	AudioMixer mixer_;
+	SceneEditor editor_{scenes_, [this](const char *event, obs_data_t *data) { emit_(event, data); }};
 	VideoSettings video_;
 	std::string collection_id_;
 	std::map<std::string, std::string> output_blocked_;
 	std::string recording_pattern_ = "rec-%Y%m%d-%H%M%S";
+	std::string recording_folder_;
+	AudioSpec audio_spec_;
+	std::vector<audio_source::Device> inputs_, outputs_, monitors_; // device lists (refreshed every 3 s)
+	uint64_t device_ticks_ = 0;
 	bool has_browser_ = false;
 
 	bool ready_ = false;
 	bool released_ = false;
 	std::string start_error_;
 	uint64_t ticks_ = 0;
+	bool last_transitioning_ = false;
 	std::string last_clock_;
 	const void *last_clock_source_ = nullptr; // identity only (a new clock source gets the text at once)
 	struct Seen {

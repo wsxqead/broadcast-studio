@@ -8,6 +8,7 @@
 #include <mutex>
 
 #include <share.h>
+#include <windows.h>
 
 namespace {
 
@@ -44,6 +45,10 @@ void open_file(const std::string &path)
 	std::lock_guard lock(g_mutex);
 	if (g_file)
 		std::fclose(g_file);
+	// Keep the previous run's log (the next start would overwrite it, and a failed start
+	// is exactly the log one needs). Fails harmlessly while another instance has it open.
+	if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+		MoveFileExA(path.c_str(), (path + ".prev").c_str(), MOVEFILE_REPLACE_EXISTING);
 	// _fsopen with _SH_DENYWR lets test scripts read the log while the host
 	// runs (fopen_s opens files without sharing).
 	g_file = _fsopen(path.c_str(), "w", _SH_DENYWR);

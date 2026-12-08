@@ -13,12 +13,13 @@
 // Video and audio are compared separately: two destinations may share the
 // audio encoder while needing different video encoders.
 struct EncoderProfile {
-	std::string video_kind = "nvenc"; // nvenc | hevc | x264
+	std::string video_kind = "nvenc"; // nvenc | hevc | av1 (NVENC) | x264
 	uint32_t width = 1920;            // encoded size; scaled on the GPU if it differs from the canvas output
 	uint32_t height = 1080;
 	uint32_t fps_divisor = 1; // libobs only supports integer divisors of the canvas fps
 	int video_bitrate_kbps = 6000;
-	std::string rate_control = "cbr";
+	std::string rate_control = "cbr"; // cbr | vbr | cqp (constant quality: NVENC CQP, x264 CRF)
+	int cq_level = 23;                // cqp only: lower = better quality, bigger file
 	int keyint_sec = 2;
 	std::string preset = "p5"; // NVENC preset; x264 always uses "veryfast" here
 	int audio_bitrate_kbps = 160;
@@ -48,11 +49,16 @@ public:
 	struct Acquired {
 		OBSEncoder video;
 		OBSEncoder audio;
+		std::vector<OBSEncoder> audio_extra; // further mixer tracks (recordings), in the order asked
 		bool video_shared = false;
 		bool audio_shared = false;
 	};
 
-	std::optional<Acquired> acquire(const EncoderProfile &profile, const std::string &user);
+	// extra_tracks: more libobs mixer indices (0..5) besides profile.audio_track,
+	// each with its own AAC encoder (shared by key like the first one).
+	std::optional<Acquired> acquire(const EncoderProfile &profile, const std::string &user,
+					const std::vector<size_t> &extra_tracks = {});
+	static const char *video_encoder_id(const std::string &kind);
 	void release(const std::string &user);
 	void release_all();
 	void log_state(const char *when) const;

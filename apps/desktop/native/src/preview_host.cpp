@@ -7,6 +7,8 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cmath>
+#include <string>
 
 namespace {
 
@@ -46,9 +48,10 @@ PreviewHost::~PreviewHost()
 	destroy_window();
 }
 
-bool PreviewHost::create(HWND parent, PointerFn on_pointer)
+bool PreviewHost::create(HWND parent, PointerFn on_pointer, KeyFn on_key)
 {
 	on_pointer_ = std::move(on_pointer);
+	on_key_ = std::move(on_key);
 	HINSTANCE inst = GetModuleHandleW(nullptr);
 	WNDCLASSEXW wc = {sizeof(wc)};
 	wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -167,6 +170,12 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 	obs_render_main_texture();
 	gs_projection_pop();
 	gs_viewport_pop();
+	// Editing overlay (Phase 5.3): drawn into this window's swap chain only,
+	// after the program frame, so it never reaches the canvas or the outputs.
+	if (self->overlay_) {
+		const OverlayView ov{cx, cy, v.x, v.y, v.cx, v.cy, v.scale, self->dpi_.load()};
+		self->overlay_(ov);
+	}
 	self->frames_drawn_.fetch_add(1);
 }
 
@@ -201,19 +210,163 @@ LRESULT CALLBACK PreviewHost::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONUP:
 	case WM_RBUTTONDOWN:
-	case WM_RBUTTONUP: {
-		if (self && self->on_pointer_) {
-			Pointer p{};
-			p.kind = msg == WM_MOUSEMOVE ? "move" : (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP) ? "up" : "down";
-			p.button = (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) ? 2 : 0;
-			p.view_x = GET_X_LPARAM(lparam);
-			p.view_y = GET_Y_LPARAM(lparam);
-			p.in_canvas = self->to_canvas(lparam, p.canvas_x, p.canvas_y);
-			self->on_pointer_(p);
-		}
+	case WM_RBUTTONUP:
+	case WM_MOUSELEAVE:
+	case WM_CAPTURECHANGED:
+		if (self)
+			self->pointer(msg, wparam, lparam);
 		return 0;
-	}
+	case WM_SETCURSOR:
+		if (self && LOWORD(lparam) == HTCLIENT) {
+			SetCursor(LoadCursorW(nullptr, self->cursor_ ? self->cursor_ : IDC_ARROW));
+			return TRUE;
+		}
+		return DefWindowProcW(hwnd, msg, wparam, lparam);
+	case WM_KEYDOWN:
+		if (self && self->on_key_ &&
+		    self->on_key_(static_cast<int>(wparam), self->injecting_key_ ? self->test_shift_ : (GetKeyState(VK_SHIFT) < 0 || self->test_shift_),
+				  self->injecting_key_ ? self->test_ctrl_ : (GetKeyState(VK_CONTROL) < 0 || self->test_ctrl_), false))
+			return 0;
+		return DefWindowProcW(hwnd, msg, wparam, lparam);
+	case WM_SYSKEYDOWN:
+		// Alt + key (or F10): keyboard shortcuts (Phase 5.5).
+		if (wparam != VK_MENU && self && self->on_key_ &&
+		    self->on_key_(static_cast<int>(wparam), GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_CONTROL) < 0,
+				  GetKeyState(VK_MENU) < 0))
+			return 0;
+		[[fallthrough]];
+	case WM_SYSKEYUP:
+		// Alt alone is the crop / overlap modifier here, not "activate the menu".
+		if (wparam == VK_MENU)
+			return 0;
+		return DefWindowProcW(hwnd, msg, wparam, lparam);
 	default:
 		return DefWindowProcW(hwnd, msg, wparam, lparam);
 	}
+}
+
+void PreviewHost::pointer(UINT msg, WPARAM wparam, LPARAM lparam)
+{
+	if (injected_drag_ && !injecting_) {
+		// A message that did not come from the test input arrived inside an injected drag (real mouse,
+		// Windows-generated move after a layout change, capture lost). Logged so the cause is visible.
+		// Phase 5.6 (D-67): confirmed cause of the editorTest flakiness. With the real cursor over the preview, real
+		// WM_MOUSEMOVE messages (position = the real cursor) were mixed into the automated drag. They are dropped here;
+		// this branch only runs while diag.previewInput (development mode) has an injected drag open.
+		++foreign_in_drag_;
+		if (foreign_in_drag_ <= 20)
+			host_log::info("preview: FOREIGN pointer msg=0x%04X x=%d y=%d capture=%d fg=%d", msg,
+				       static_cast<int>(GET_X_LPARAM(lparam)), static_cast<int>(GET_Y_LPARAM(lparam)),
+				       GetCapture() == hwnd_ ? 1 : 0, GetForegroundWindow() == GetAncestor(hwnd_, GA_ROOT) ? 1 : 0);
+		return;
+	}
+	if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)
+		SetFocus(hwnd_); // arrow keys, Ctrl+Z/Y and Escape go to the editor
+	if (msg == WM_LBUTTONDOWN)
+		SetCapture(hwnd_); // a drag continues outside the preview
+	if (msg == WM_MOUSEMOVE && !tracking_leave_) {
+		TRACKMOUSEEVENT t = {sizeof(t), TME_LEAVE, hwnd_, 0};
+		tracking_leave_ = TrackMouseEvent(&t) != FALSE;
+	}
+	if (msg == WM_MOUSELEAVE)
+		tracking_leave_ = false;
+	if (!on_pointer_)
+		return;
+	Pointer p{};
+	switch (msg) {
+	case WM_MOUSEMOVE:
+		p.kind = "move";
+		break;
+	case WM_LBUTTONDOWN:
+	case WM_RBUTTONDOWN:
+		p.kind = "down";
+		break;
+	case WM_LBUTTONUP:
+	case WM_RBUTTONUP:
+		p.kind = "up";
+		break;
+	case WM_MOUSELEAVE:
+		p.kind = "leave";
+		break;
+	default:
+		p.kind = "cancel"; // WM_CAPTURECHANGED
+		break;
+	}
+	p.button = (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) ? 2 : 0;
+	const bool positioned = msg != WM_MOUSELEAVE && msg != WM_CAPTURECHANGED;
+	if (positioned) {
+		p.view_x = GET_X_LPARAM(lparam);
+		p.view_y = GET_Y_LPARAM(lparam);
+		p.in_canvas = to_canvas(lparam, p.canvas_x, p.canvas_y);
+		obs_video_info ovi = {};
+		uint32_t cx, cy;
+		client_size(hwnd_, cx, cy);
+		if (obs_get_video_info(&ovi)) {
+			const View v = fit(cx, cy, ovi.base_width, ovi.base_height);
+			if (v.scale > 0.0f) {
+				p.fx = (p.view_x - v.x) / static_cast<double>(v.scale);
+				p.fy = (p.view_y - v.y) / static_cast<double>(v.scale);
+				p.canvas_per_px = 1.0 / v.scale;
+			}
+		}
+		p.shift = (wparam & MK_SHIFT) != 0;
+		p.ctrl = (wparam & MK_CONTROL) != 0;
+		p.alt = GetKeyState(VK_MENU) < 0 || test_alt_;
+	}
+	cursor_ = on_pointer_(p);
+	if (msg == WM_MOUSEMOVE)
+		SetCursor(LoadCursorW(nullptr, cursor_ ? cursor_ : IDC_ARROW));
+	if (msg == WM_LBUTTONUP && GetCapture() == hwnd_)
+		ReleaseCapture(); // after the "up" was handled (the capture change is then a no-op)
+}
+
+bool PreviewHost::inject_pointer(const char *kind, int button, double canvas_x, double canvas_y, bool shift, bool ctrl, bool alt)
+{
+	obs_video_info ovi = {};
+	if (!hwnd_ || !obs_get_video_info(&ovi))
+		return false;
+	uint32_t cx, cy;
+	client_size(hwnd_, cx, cy);
+	const View v = fit(cx, cy, ovi.base_width, ovi.base_height);
+	const int px = static_cast<int>(std::lround(v.x + canvas_x * v.scale));
+	const int py = static_cast<int>(std::lround(v.y + canvas_y * v.scale));
+	const std::string k = kind;
+	UINT msg = WM_MOUSEMOVE;
+	if (k == "down")
+		msg = button == 2 ? WM_RBUTTONDOWN : WM_LBUTTONDOWN;
+	else if (k == "up")
+		msg = button == 2 ? WM_RBUTTONUP : WM_LBUTTONUP;
+	else if (k != "move")
+		return false;
+	WPARAM wp = (shift ? MK_SHIFT : 0) | (ctrl ? MK_CONTROL : 0);
+	if (k == "move" && GetCapture() == hwnd_)
+		wp |= MK_LBUTTON;
+	test_alt_ = alt;
+	if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) {
+		injected_drag_ = true;
+		foreign_in_drag_ = 0;
+	}
+	injecting_ = true;
+	SendMessageW(hwnd_, msg, wp, MAKELPARAM(static_cast<WORD>(static_cast<short>(px)), static_cast<WORD>(static_cast<short>(py))));
+	injecting_ = false;
+	test_alt_ = false;
+	if (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP) {
+		injected_drag_ = false;
+		if (foreign_in_drag_ > 0)
+			host_log::info("preview: injected drag ended with %d foreign message(s)", foreign_in_drag_);
+	}
+	return true;
+}
+
+bool PreviewHost::inject_key(int vk, bool shift, bool ctrl)
+{
+	if (!hwnd_)
+		return false;
+	test_shift_ = shift;
+	test_ctrl_ = ctrl;
+	injecting_key_ = true; // only the requested modifiers count, not the real keyboard state
+	SendMessageW(hwnd_, WM_KEYDOWN, static_cast<WPARAM>(vk), 0);
+	injecting_key_ = false;
+	test_shift_ = test_ctrl_ = false;
+	return true;
 }

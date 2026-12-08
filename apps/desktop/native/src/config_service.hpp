@@ -33,13 +33,14 @@ public:
 
 	void load();                                               // settings files + first-run template
 	bool active_spec(ContentSpec &out, std::string &error);    // for engine start
-	void attach(EngineController *engine) { engine_ = engine; }
+	void attach(EngineController *engine); // also hands over the recording folder setting
 
 	static bool is_config_command(const std::string &cmd);
 	bool handle(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	// After scene.select / source.setVisible / audio.* succeeded: remember to
 	// save that state into the active scene collection (on the next tick).
 	void after_engine_command(const std::string &cmd);
+	void content_changed() { content_dirty_ = true; } // edits without a command (preview editor mouse/keys)
 	void tick_1s();
 	void flush(); // before the engine is released
 	// Scene edits are refused when the loaded collection's file is read-only (newer version).
@@ -50,6 +51,13 @@ public:
 	bool import_file(const std::filesystem::path &file, std::string &new_profile_id, std::string &error);
 	std::string profile_name(const std::string &id) const;
 
+	// Phase 5.5: browser docks of the active workspace (DockHost owns them at
+	// run time; this is their file) and the keyboard shortcuts (app settings).
+	obs_data_array_t *workspace_docks() const; // caller releases
+	void save_workspace_docks(obs_data_array_t *docks);
+	obs_data_array_t *hotkeys() const; // caller releases (validated by the caller)
+	bool set_hotkeys(obs_data_array_t *list, std::string &error);
+
 private:
 	obs_data_t *snapshot() const; // caller releases
 	void changed();               // emits config.changed
@@ -57,6 +65,8 @@ private:
 	bool build_spec(obs_data_t *profile, ContentSpec &out, std::string &error) const;
 	Destination stream_destination(obs_data_t *preset, bool enabled, std::string &blocked) const;
 	Destination recording_destination(obs_data_t *preset) const;
+	AudioSpec audio_spec(const std::string &audio_preset_id) const;
+	void save_audio_state(); // global channel state -> the active audio preset (only when changed)
 	std::vector<std::string> profiles_using(const std::string &kind, const std::string &id) const;
 	bool in_active_profile(const std::string &stream_preset_id, bool *enabled = nullptr) const;
 	bool save(const std::string &kind, const std::string &id, obs_data_t *doc, protocol::Error &err);
@@ -72,5 +82,6 @@ private:
 	EmitFn emit_;
 	EngineController *engine_ = nullptr;
 	bool content_dirty_ = false;
+	bool audio_dirty_ = false;
 	std::set<std::string> has_secret_; // stream preset ids with a stored key (presence only)
 };

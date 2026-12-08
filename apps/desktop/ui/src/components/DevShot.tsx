@@ -10,12 +10,15 @@ import { useApp } from '../app/context';
  *   props      — properties of the template's browser source, its scene on program
  *   fileDialog — dialog.openFile (path property "Browse…")
  *   export     — config.export of the active profile (Phase 5.1 file dialog)
+ *   docks      — browser dock manager (Phase 5.5)
+ *   hotkeys    — keyboard shortcut settings (Phase 5.5)
+ *   filters    — filter panel of the first source with video filters (Phase 5.5)
  */
 export const DEV_SHOT_EVENT = 'bs:devshot';
 let done = false;
 
 export function DevShot({ shot }: { shot: string }) {
-  const { bridge, state, editSource } = useApp();
+  const { bridge, state, editSource, openDocks, openHotkeys, openFilters } = useApp();
   const ready = state.engineReady && !!state.config && !!state.sources;
   useEffect(() => {
     if (!ready || done) return;
@@ -48,9 +51,22 @@ export function DevShot({ shot }: { shot: string }) {
             .catch((e: unknown) => log(`export closed: ${e instanceof Error ? e.message : String(e)}`)),
         );
         break;
+      case 'docks':
+        later(1500, () => openDocks());
+        break;
+      case 'hotkeys':
+        later(1500, () => openHotkeys());
+        break;
+      case 'filters':
+        // The dockTest colour source (with video filters) when it exists.
+        void bridge
+          .request<{ sources: { id: string; name: string }[] }>('source.listAll')
+          .then((r) => r.sources.find((s) => s.name === 'DT red')?.id ?? state.sources?.items.find((i) => !i.isScene && !i.hasAudio)?.sourceId)
+          .then((id) => later(1500, () => id && openFilters(id)));
+        break;
       default:
         log(`unknown shot ${shot}`);
     }
-  }, [ready, shot, bridge, state, editSource]);
+  }, [ready, shot, bridge, state, editSource, openDocks, openHotkeys, openFilters]);
   return null;
 }

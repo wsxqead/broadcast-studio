@@ -59,6 +59,42 @@ export const COMMANDS = [
   'source.pressButton',
   'dialog.openFile',
   'diag.log',
+  // Phase 5.3: preview editor
+  'editor.set',
+  'editor.select',
+  'editor.undo',
+  'editor.redo',
+  'source.getTransform',
+  'source.setTransform',
+  'source.transformAction',
+  'diag.previewInput',
+  'diag.resizeWindow',
+  'diag.checkBoxes',
+  // Phase 5.4: audio devices, advanced audio, filters, recording folder check
+  'audio.devices',
+  'audio.setAdvanced',
+  'filter.list',
+  'filter.add',
+  'filter.remove',
+  'filter.update',
+  'recording.check',
+  // Phase 5.5: browser docks, workspaces, transitions, keyboard shortcuts
+  'dock.list',
+  'dock.create',
+  'dock.update',
+  'dock.remove',
+  'dock.duplicate',
+  'dock.navigate',
+  'dock.setBounds',
+  'dock.clearData',
+  'dock.diag',
+  'workspace.switch',
+  'transition.list',
+  'transition.set',
+  'hotkey.get',
+  'hotkey.set',
+  'platform.list',
+  'preset.check',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -78,6 +114,13 @@ export const EVENTS = [
   'app.closeRequested',
   'app.shutdown',
   'config.changed',
+  'editor.state',
+  'source.transformChanged',
+  'audio.devicesChanged',
+  'filter.changed',
+  'dock.changed',
+  'transition.changed',
+  'hotkey.triggered',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
@@ -120,6 +163,26 @@ export interface SceneInfo {
 export interface ScenesData {
   scenes: SceneInfo[];
   currentSceneId: string;
+  /** A scene transition is running (Phase 5.5). */
+  transitioning?: boolean;
+  /** Scene asked for during the running transition; started when it ends ('' = none). */
+  pendingSceneId?: string;
+}
+
+/** Scene transition (Phase 5.5): saved in the scene collection. */
+export interface TransitionTypeInfo {
+  id: string;
+  name: string;
+  /** Ignores the duration (cut). */
+  fixed: boolean;
+  available: boolean;
+}
+export interface TransitionInfo {
+  type: string;
+  durationMs: number;
+  minDurationMs: number;
+  maxDurationMs: number;
+  types: TransitionTypeInfo[];
 }
 
 export interface SceneItem {
@@ -141,23 +204,166 @@ export interface SceneItem {
   height: number;
 }
 
+/**
+ * Preview scene editor (Phase 5.3). `edit`: clicks on the preview select and
+ * move sources; `interact`: clicks go to the browser source under the pointer.
+ * itemId 0 = nothing selected (always an item of the program scene).
+ */
+export type EditorMode = 'edit' | 'interact';
+export interface EditorState {
+  mode: EditorMode;
+  snap: boolean;
+  sceneId: string;
+  itemId: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel: string;
+  redoLabel: string;
+}
+
+export interface ItemCrop {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Placement of a source in one scene (read back from libobs). Canvas pixels unless noted. */
+export interface ItemTransform {
+  sceneId: string;
+  itemId: number;
+  name: string;
+  /** Position of the alignment point (top-left unless the stored alignment says otherwise). */
+  x: number;
+  y: number;
+  /** Negative = flipped. */
+  scaleX: number;
+  scaleY: number;
+  /** Degrees, clockwise. */
+  rot: number;
+  /** Size of the item box (after crop and scale). */
+  width: number;
+  height: number;
+  /** Source size in its own pixels (0 = no video yet). */
+  sourceWidth: number;
+  sourceHeight: number;
+  /** Source pixels cut off each edge. */
+  crop: ItemCrop;
+  alignment: number;
+  boundsType: number;
+  boundsWidth: number;
+  boundsHeight: number;
+  flipH: boolean;
+  flipV: boolean;
+  locked: boolean;
+  visible: boolean;
+}
+
+export const TRANSFORM_ACTIONS = [
+  'fit',
+  'fill',
+  'stretch',
+  'center',
+  'centerH',
+  'centerV',
+  'flipH',
+  'flipV',
+  'rotateCw',
+  'rotateCcw',
+  'reset',
+] as const;
+export type TransformAction = (typeof TRANSFORM_ACTIONS)[number];
+
 export interface SourcesData {
   sceneId: string;
   items: SceneItem[];
 }
 
+/** Device of a WASAPI audio source (Phase 5.4). status from the host's device list (every 3 s). */
+export interface AudioChannelDevice {
+  id: string;
+  /** Windows name now ('' when not found). */
+  name: string;
+  status: 'ok' | 'not_found';
+}
+
 export interface AudioChannel {
   id: string;
   name: string;
+  /** 'desktop' | 'mic' for the global channels of the audio preset, '' for scene sources. */
+  role: '' | 'desktop' | 'mic';
+  sourceType: string;
   volumeDb: number;
   volumeMul: number;
   muted: boolean;
   active: boolean;
+  monitoring: boolean;
+  mono: boolean;
+  /** 0 = left, 0.5 = center, 1 = right. */
+  balance: number;
+  syncOffsetMs: number;
+  tracks: { track: number }[];
+  filters: number;
+  device?: AudioChannelDevice;
+}
+
+export interface AudioDevice {
+  id: string;
+  name: string;
+}
+export interface AudioDevices {
+  inputs: AudioDevice[];
+  outputs: AudioDevice[];
+  monitoring: AudioDevice[];
+  processCapture: boolean;
+  monitoringAvailable: boolean;
 }
 
 export interface AudioData {
   channels: AudioChannel[];
-  devicesConnected: boolean;
+  /** Devices of the global channels ('disabled' = nothing opened). */
+  global: { desktop: string; mic: string };
+  monitoringDevice: string;
+  devices: AudioDevices;
+}
+
+export const AUDIO_TRACKS = [1, 2, 3, 4, 5, 6] as const;
+export const SYNC_OFFSET_MIN_MS = -950;
+export const SYNC_OFFSET_MAX_MS = 20000;
+
+export type FilterKind = 'audio' | 'video';
+export interface FilterInfo {
+  name: string;
+  type: string;
+  typeName: string;
+  enabled: boolean;
+  supported: boolean;
+  /** '' for a type outside the allow-list (Phase 5.5). */
+  kind?: FilterKind | '';
+}
+export interface FilterType {
+  id: string;
+  name: string;
+  available: boolean;
+  kind?: FilterKind;
+}
+export interface FilterList {
+  sourceId: string;
+  sourceName?: string;
+  filters: FilterInfo[];
+  types?: FilterType[];
+}
+
+/** recording.check result. freeBytes/totalBytes are -1 when unknown. */
+export interface FolderCheck {
+  folder: string;
+  absolute: boolean;
+  exists: boolean;
+  writable: boolean;
+  freeBytes: number;
+  totalBytes: number;
+  isDefault?: boolean;
+  defaultFolder?: string;
 }
 
 export interface AudioLevel {
@@ -191,6 +397,11 @@ export interface OutputInfo {
   server?: string;
   profile?: string;
   path?: string;
+  /** Recording (Phase 5.4). */
+  format?: RecordFormat;
+  folder?: string;
+  audioTracks?: number;
+  encoderName?: string;
 }
 
 export interface OutputsData {
@@ -198,10 +409,17 @@ export interface OutputsData {
   recording?: OutputInfo;
 }
 
+export interface EncoderCapability {
+  kind: VideoEncoderKind;
+  id: string;
+  name: string;
+}
 export interface Capabilities {
   browserSource: boolean;
   qtApplication: boolean;
   videoEncoder: string;
+  /** Video encoders the runtime registered (Phase 5.4). */
+  videoEncoders?: EncoderCapability[];
 }
 
 export interface EngineState {
@@ -213,6 +431,8 @@ export interface EngineState {
   audio?: AudioData;
   outputs?: OutputsData;
   capabilities?: Capabilities;
+  editor?: EditorState;
+  transition?: TransitionInfo;
 }
 
 export interface EngineStats {
@@ -262,6 +482,13 @@ export interface EventPayloads {
   'app.closeRequested': CloseRequest;
   'app.shutdown': ShutdownProgress;
   'config.changed': ConfigSnapshot;
+  'editor.state': EditorState;
+  'source.transformChanged': ItemTransform;
+  'audio.devicesChanged': AudioData;
+  'filter.changed': FilterList;
+  'dock.changed': DockList;
+  'transition.changed': TransitionInfo;
+  'hotkey.triggered': { action: HotkeyAction; arg: string; source: 'global' | 'preview' };
 }
 
 // ---- envelopes ----
@@ -320,22 +547,53 @@ export interface ProfileDoc extends ConfigDoc {
   recordingPresetId: string;
   audioPresetId: string;
 }
+/** Platform adapter catalog entry (Phase 6, D-69). */
+export interface PlatformInfo {
+  id: string;
+  name: string;
+  verified: boolean;
+  source: string;
+  checked: string;
+  note: string;
+}
+export interface PresetFinding {
+  level: 'error' | 'warn' | 'info';
+  code: string;
+  a?: string;
+  b?: string;
+}
 export interface StreamPresetDoc extends ConfigDoc {
   service: { adapter: string; settings: { server: string } };
   video: VideoEncoding;
-  audio: { bitrateKbps: number };
+  /** track: mixer track sent to this destination (1-6, Phase 5.4; missing = 1). */
+  audio: { bitrateKbps: number; track?: number };
   reconnect: { enabled: boolean; retryDelaySec: number; maxRetries: number };
+}
+export const RECORD_FORMATS = ['mkv', 'mp4', 'fragmented_mp4', 'mov', 'fragmented_mov'] as const;
+export type RecordFormat = (typeof RECORD_FORMATS)[number];
+export type VideoEncoderKind = 'nvenc' | 'hevc' | 'av1' | 'x264';
+export type RateControl = 'cbr' | 'vbr' | 'cqp';
+export interface RecordingVideo extends Omit<VideoEncoding, 'encoder'> {
+  encoder: VideoEncoderKind;
+  rateControl?: RateControl;
+  cqLevel?: number;
 }
 export interface RecordingPresetDoc extends ConfigDoc {
   fileNamePattern: string;
-  container: 'mp4';
-  video: VideoEncoding;
-  audio: { bitrateKbps: number };
+  /** Missing in Phase 5.1 files = 'mp4' (hybrid MP4). */
+  container?: RecordFormat;
+  /** 'stream': video encoding of streamPresetId (the running encoder is shared). */
+  encoderMode?: 'own' | 'stream';
+  streamPresetId?: string;
+  video: RecordingVideo;
+  audio: { bitrateKbps: number; tracks?: { track: number }[] };
 }
 export interface AudioPresetDoc extends ConfigDoc {
   sampleRate: number;
+  /** 'disabled' | 'default' | WASAPI endpoint id. */
   desktopDevice: string;
   micDevice: string;
+  monitoringDevice?: string;
 }
 export interface SceneCollectionDoc extends ConfigDoc {
   scenes: { id: string; name: string; items: unknown[] }[];
@@ -357,16 +615,23 @@ export interface LayoutData {
   right?: number;
   bottom?: number;
   split?: number;
+  /** Browser dock columns (Phase 5.5). */
+  dockLeft?: number;
+  dockRight?: number;
 }
 export interface WorkspaceData {
   layout?: LayoutData;
   previewEnabled?: boolean;
+  previewEditMode?: EditorMode;
+  previewSnap?: boolean;
   /** True until the UI saved the workspace once (then localStorage values are migrated). */
   fresh: boolean;
 }
 export interface AppSettings {
   language: string;
   theme: string;
+  /** '' = default folder (Phase 5.4). */
+  recordingFolder?: string;
 }
 
 // ---- scenes and sources (Phase 5.2) ----
@@ -383,7 +648,8 @@ export type SourceCategory =
   | 'browser'
   | 'scene'
   | 'audioInput'
-  | 'audioOutput';
+  | 'audioOutput'
+  | 'audioProcess';
 
 export interface SourceType {
   category: SourceCategory;
@@ -392,7 +658,7 @@ export interface SourceType {
   /** Plugin display name (libobs locale). */
   name: string;
   available: boolean;
-  /** Listed, but created in a later phase (audio devices: Phase 5.4). */
+  /** Listed, but created in a later phase (none since Phase 5.4). */
   deferred: boolean;
   hasAudio: boolean;
   hasVideo: boolean;
@@ -455,4 +721,70 @@ export interface SourceProperties {
   name: string;
   type: string;
   properties: SourceProperty[];
+}
+
+// ---- browser docks (Phase 5.5) ----
+
+export type DockStorage = 'shared' | 'isolated';
+export type DockHiddenPolicy = 'keep' | 'unload';
+export type DockSide = 'left' | 'right';
+export type DockStatus = 'idle' | 'creating' | 'loading' | 'loaded' | 'failed' | 'crashed' | 'unloaded';
+export interface DockInfo {
+  id: string;
+  name: string;
+  url: string;
+  storage: DockStorage;
+  hiddenPolicy: DockHiddenPolicy;
+  side: DockSide;
+  visible: boolean;
+  muted: boolean;
+  floating: boolean;
+  /** Relative height in its column. */
+  size: number;
+  status: DockStatus;
+  /** Navigation error key (cannot_connect, certificate, http_404, renderer_exited, ...). */
+  error: string;
+  httpStatus: number;
+  title: string;
+  currentUrl: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  audioPlaying: boolean;
+  /** A WebView exists (the page is loaded or loading). */
+  live: boolean;
+  /** Last blocked action: scheme | download | popup | permission | certificate | external. */
+  blocked: string;
+  blockedCount: number;
+  dataClears: number;
+  /** Web messages that reached the host from this dock (dropped; expected 0). */
+  messagesDropped: number;
+}
+export interface DockList {
+  docks: DockInfo[];
+  environment: 'ready' | 'creating' | 'failed' | 'none';
+  environmentError: string;
+  maxDocks: number;
+}
+
+// ---- keyboard shortcuts (Phase 5.5) ----
+
+export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle'] as const;
+export type HotkeyAction = (typeof HOTKEY_ACTIONS)[number];
+export interface HotkeyBinding {
+  action: HotkeyAction;
+  /** Scene id (scene.select) or audio channel id (audio.toggleMute). */
+  arg?: string;
+  /** KeyboardEvent.code ("KeyS", "F5", "Digit1", "Numpad1", ...). */
+  code: string;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  /** Registered system-wide (works while another program has the focus). */
+  global: boolean;
+}
+export interface HotkeyState {
+  bindings: HotkeyBinding[];
+  /** Per binding: ok, or taken (another program owns the global chord). */
+  results: { status: 'ok' | 'taken' }[];
+  registered: number;
 }
