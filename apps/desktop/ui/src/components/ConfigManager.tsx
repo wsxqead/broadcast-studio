@@ -20,6 +20,7 @@ import { activeOutputCount } from '../state/store';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
+import { Tabs } from './ui/Tabs';
 import { RecordingFields, RecordingFolderField } from './RecordingSettings';
 import { AudioPresetFields } from './AudioDeviceSettings';
 import { PlatformSelect, PresetFindings } from './PlatformFields';
@@ -394,22 +395,17 @@ export function ConfigManager({
       }
     >
       <div className="cfg" data-testid="config-manager">
-        <nav className="cfg-tabs">
-          {CONFIG_KINDS.map((k) => (
-            <button
-              key={k}
-              type="button"
-              className={`cfg-tab${k === kind ? ' cfg-tab--active' : ''}`}
-              onClick={() => {
-                setKind(k);
-                select(undefined);
-                setMsg(null);
-              }}
-            >
-              {t(`cfg.kind.${k}` as MessageKey)}
-            </button>
-          ))}
-        </nav>
+        <Tabs
+          idBase="cfg"
+          label={t('cfg.title')}
+          items={CONFIG_KINDS.map((k) => ({ id: k, label: t(`cfg.kind.${k}` as MessageKey) }))}
+          value={kind}
+          onChange={(k) => {
+            setKind(k as typeof kind);
+            select(undefined);
+            setMsg(null);
+          }}
+        />
         <div className="cfg-body">
           <div className="cfg-list">
             <ul className="list">

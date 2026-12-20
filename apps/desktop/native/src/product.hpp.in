@@ -2,6 +2,9 @@
 // Generated from apps/desktop/product.json by CMake. Do not edit.
 namespace product {
 inline constexpr wchar_t kNameW[] = L"@BS_PRODUCT_NAME@";
+// User-visible product name (window title, message boxes). kNameW stays the internal development name
+// (data folders, credential names, logs) until a separate decision (D-87, D-92).
+inline constexpr wchar_t kDisplayNameW[] = L"@BS_DISPLAY_NAME@";
 inline constexpr wchar_t kVersionW[] = L"@BS_PRODUCT_VERSION@";
 inline constexpr char kId[] = "@BS_PRODUCT_ID@";
 inline constexpr char kChannel[] = "@BS_PRODUCT_CHANNEL@";

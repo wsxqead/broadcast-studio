@@ -13,8 +13,9 @@
   background: var(--color-surface);
   border-bottom: var(--border-width) solid var(--color-border);
 }
-.topbar__name {
-  font-weight: var(--font-weight-strong);
+.topbar__brand {
+  display: inline-flex;
+  align-items: center;
 }
 .topbar__menus {
   display: flex;
@@ -319,13 +320,13 @@
   padding: 0 var(--space-1);
   border-radius: var(--radius-sm);
   font-size: 0.75em;
-  color: var(--color-accent-text);
+  color: var(--color-on-fill);
 }
 .scene-badge--program {
-  background: var(--color-live);
+  background: var(--color-live-fill);
 }
 .scene-badge--preview {
-  background: var(--color-success);
+  background: var(--color-success-fill);
 }
 .preview__placeholder {
   position: absolute;
@@ -373,6 +374,7 @@
 .output {
   padding: var(--space-2);
   border: var(--border-width) solid var(--color-border);
+  border-left: var(--space-1) solid var(--color-border-strong);
   border-radius: var(--radius-sm);
   background: var(--color-surface-2);
 }
@@ -381,7 +383,10 @@
 }
 .output[data-state='Reconnecting'],
 .output[data-state='Stopping'] {
-  border-color: var(--color-warning);
+  border-color: var(--color-reconnect);
+}
+.output[data-state='Failed'] {
+  border-color: var(--color-danger);
 }
 .output__head {
   display: flex;
@@ -462,6 +467,11 @@
   border-radius: 50%;
   background: var(--color-warning);
 }
+.statusbar__dot--err,
+.statusbar__dot--ok,
+.statusbar__dot {
+  display: inline-block;
+}
 .statusbar__dot--ok {
   background: var(--color-success);
 }
@@ -510,7 +520,6 @@
   background: var(--color-surface-2);
   border: var(--border-width) solid var(--color-warning);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-popup);
   z-index: 25;
 }
 
@@ -519,23 +528,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-}
-.cfg-tabs {
-  display: flex;
-  gap: var(--space-1);
-  border-bottom: var(--border-width) solid var(--color-border);
-}
-.cfg-tab {
-  padding: var(--space-1) var(--space-3);
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-.cfg-tab--active {
-  color: var(--color-text);
-  border-bottom-color: var(--color-accent);
 }
 .cfg-body {
   display: grid;
@@ -639,13 +631,6 @@
   background: var(--color-surface-3);
 }
 .ui-input {
-  min-height: var(--size-control);
-  padding: 0 var(--space-2);
-  background: var(--color-surface-2);
-  color: var(--color-text);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font: inherit;
   min-width: 0;
 }
 .ui-input--wide {
@@ -719,7 +704,6 @@ textarea.ui-input {
   background: var(--color-surface);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-popup);
   z-index: 15;
 }
 .props-panel__title {
@@ -859,7 +843,7 @@ textarea.ui-input {
   padding: 0;
   border: none;
   background: none;
-  color: var(--color-accent);
+  color: var(--color-accent-fg);
   font: inherit;
   cursor: pointer;
   text-decoration: underline;
@@ -942,4 +926,56 @@ textarea.ui-input {
   border: none;
   padding: 0;
   margin: 0 0 var(--space-2);
+}
+
+/* About dialog */
+.about__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.about__name {
+  font-family: var(--font-family-display);
+  font-size: var(--font-size-lg);
+  letter-spacing: var(--letter-spacing-wordmark);
+}
+
+/* Design showcase (test bundle only) */
+.showcase {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.showcase h4 {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+.showcase__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.showcase__meters {
+  flex-direction: column;
+  align-items: stretch;
+  max-width: 320px;
+}
+.showcase__stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.showcase__icons {
+  gap: var(--space-3);
+  color: var(--color-text);
+}
+.popup-shot__anchor {
+  position: fixed;
+  left: 45%;
+  top: 28%;
+  width: var(--size-number-input);
+  height: var(--space-4);
 }

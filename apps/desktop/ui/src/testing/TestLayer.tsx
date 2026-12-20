@@ -1,8 +1,10 @@
+import { useEffect } from 'react';
 import { Dialog } from '../components/ui/Dialog';
 import { useApp } from '../app/context';
 import { testQuery as query } from '../app/testBuild';
 import { AudioTest } from '../components/AudioTest';
 import { ConfigTest } from '../components/ConfigTest';
+import { DesignShowcase, PopupShot } from '../components/DesignShowcase';
 import { DevShot } from '../components/DevShot';
 import { DockTest } from '../components/DockTest';
 import { EditorTest } from '../components/EditorTest';
@@ -24,6 +26,9 @@ const n = (key: string) => Number(query.get(key) ?? 0);
 
 export const testFlags = {
   overlayTest: query.get('overlayTest') === '1',
+  designTest: query.get('designTest') === '1',
+  popupTest: query.get('popupTest') === '1',
+  theme: query.get('theme') ?? '',
   configTest: n('configTest'),
   platformTest: n('platformTest'),
   sceneTest: n('sceneTest'),
@@ -38,13 +43,31 @@ export const testFlags = {
   devShot: query.get('shot') ?? '',
 };
 
+/** ?theme=light|dark: forces the theme for screenshots (re-asserted when the app applies the stored one). */
+function useForcedTheme(theme: string) {
+  useEffect(() => {
+    if (theme !== 'light' && theme !== 'dark') return;
+    const root = document.documentElement;
+    const apply = () => {
+      if (root.dataset.theme !== theme) root.dataset.theme = theme;
+    };
+    apply();
+    const mo = new MutationObserver(apply);
+    mo.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => mo.disconnect();
+  }, [theme]);
+}
+
 export default function TestLayer({ slot, onHotkeys }: { slot: 'topbar' | 'main'; onHotkeys: (b: HotkeyBinding[]) => void }) {
   const { state } = useApp();
+  useForcedTheme(testFlags.theme);
   const f = testFlags;
   if (slot === 'topbar') return f.overlayTest ? <OverlayTest /> : null;
   const ready = state.engineReady;
   return (
     <>
+      {f.designTest && <DesignShowcase />}
+      {f.popupTest && ready && <PopupShot />}
       {f.dockTest > 0 && ready && <DockTest mode={f.dockTest} onHotkeys={onHotkeys} />}
       {f.platformTest > 0 && ready && state.config && (
         <Dialog title="platformTest" actions={null}>

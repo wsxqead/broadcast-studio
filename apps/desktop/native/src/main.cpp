@@ -302,7 +302,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 									  : "no window found: it may still be shutting down");
 		if (!shown)
 			MessageBoxW(nullptr, L"The program is already running or is still closing.\nWait a few seconds and start it again.",
-				    product::kNameW, MB_ICONINFORMATION);
+				    product::kDisplayNameW, MB_ICONINFORMATION);
 		host_log::close_file();
 		CloseHandle(mutex);
 		return 2;

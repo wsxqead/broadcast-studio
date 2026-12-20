@@ -1,6 +1,7 @@
 import { useApp } from '../app/context';
 import { useT } from '../i18n';
 import { activeOutputCount } from '../state/store';
+import { Icon } from './ui/Icon';
 
 export function StatusBar() {
   const { state } = useApp();
@@ -30,7 +31,11 @@ export function StatusBar() {
         {t('status.recording')}: {rec ? t('rec.recording') : t('rec.idle')}
       </span>
       <span className="grow" />
-      {notice && <span className={`statusbar__notice statusbar__notice--${notice.level}`}>{notice.text}</span>}
+      {notice && (
+        <span className={`statusbar__notice statusbar__notice--${notice.level}`}>
+          <Icon name={notice.level === 'error' ? 'error' : 'info'} size={14} /> {notice.text}
+        </span>
+      )}
     </footer>
   );
 }

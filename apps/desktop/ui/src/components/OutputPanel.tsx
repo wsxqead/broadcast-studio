@@ -38,13 +38,14 @@ function OutputCard({ o, profile }: { o: OutputInfo; profile: ProfileDoc | undef
           {stopping ? t('outputs.stopping', { s: o.stateElapsedS.toFixed(1) }) : t(`state.${o.state}`)}
         </Badge>
         {canStop(o.state) || stopping ? (
-          <Button small disabled={pending || stopping || !!state.shutdown} onClick={() => wrap(() => actions.outputStop(o.id))}>
+          <Button small icon="stop" disabled={pending || stopping || !!state.shutdown} onClick={() => wrap(() => actions.outputStop(o.id))}>
             {t('outputs.stop')}
           </Button>
         ) : (
           <Button
             small
             variant="primary"
+            icon="play"
             disabled={pending || !canStart(o.state) || !state.engineReady || !!state.shutdown}
             onClick={() => wrap(() => actions.outputStart(o.id))}
           >
@@ -87,7 +88,7 @@ function OutputCard({ o, profile }: { o: OutputInfo; profile: ProfileDoc | undef
         {!hasKey && <Badge tone="warn">{t('outputs.noKey')}</Badge>}
         {!inStartAll && <Badge>{t('outputs.excluded')}</Badge>}
         <span className="grow" />
-        <Button small onClick={() => openConfig('streamPreset', o.id)}>
+        <Button small icon="edit" onClick={() => openConfig('streamPreset', o.id)}>
           {t('outputs.edit')}
         </Button>
         <Button
@@ -137,7 +138,7 @@ export function OutputPanel() {
           <OutputCard key={id} o={state.outputs[id]} profile={profile} />
         ))}
         {state.outputOrder.length === 0 && <p className="small muted">{t('outputs.none')}</p>}
-        <Button small disabled={!profile || !!state.shutdown} onClick={() => void add()}>
+        <Button small icon="plus" disabled={!profile || !!state.shutdown} onClick={() => void add()}>
           {t('outputs.add')}
         </Button>
       </div>

@@ -48,12 +48,15 @@ bool DesktopApp::create()
 	wc.lpfnWndProc = window_proc;
 	wc.hInstance = inst;
 	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-	wc.hbrBackground = CreateSolidBrush(RGB(24, 24, 27));
+	wc.hbrBackground = CreateSolidBrush(RGB(11, 14, 19)); // --color-bg (dark), shown until the UI paints
 	wc.lpszClassName = kClassName;
-	wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+	wc.hIcon = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+	wc.hIconSm = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+	if (!wc.hIcon)
+		wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
 	RegisterClassExW(&wc);
 
-	const std::wstring title = std::wstring(product::kNameW) + L"  v" + product::kVersionW + L"  (development build)";
+	const std::wstring title = std::wstring(product::kDisplayNameW) + L"  v" + product::kVersionW + L"  (development build)";
 	// Initial size in physical pixels for the primary monitor's DPI.
 	const UINT dpi = GetDpiForSystem();
 	const int w = MulDiv(1440, static_cast<int>(dpi), 96), h = MulDiv(900, static_cast<int>(dpi), 96);
@@ -148,7 +151,7 @@ bool DesktopApp::create()
 					    else
 						    swprintf_s(text, L"The WebView2 Runtime is installed but could not be started.\nStage: %S, error 0x%08lX, tries: %d.\nStarting the program again usually helps. Details: logs\\desktop.log (the previous run is kept as desktop.log.prev).",
 							       f.stage.c_str(), static_cast<unsigned long>(hr), f.attempts);
-					    MessageBoxW(hwnd_, text, product::kNameW, MB_ICONERROR);
+					    MessageBoxW(hwnd_, text, product::kDisplayNameW, MB_ICONERROR);
 				    }
 			    }
 			    layout();

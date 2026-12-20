@@ -12,11 +12,16 @@ body,
   color: var(--color-text);
   font-family: var(--font-family);
   font-size: var(--font-size-md);
+  line-height: var(--line-height-base);
   user-select: none;
 }
 
-button {
+button,
+input,
+select,
+textarea {
   font: inherit;
+  color: inherit;
 }
 
 .mono {
@@ -30,4 +35,137 @@ button {
 
 .small {
   font-size: var(--font-size-sm);
+}
+
+/* Keyboard focus: one ring for every interactive element (never removed). */
+:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: 1px;
+}
+
+/* Text-like form controls. Checkbox/radio/range have their own rules below. */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+select,
+textarea {
+  min-height: var(--size-control);
+  padding: 0 var(--space-2);
+  background: var(--color-control-bg);
+  color: var(--color-text);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  user-select: text;
+}
+textarea {
+  padding: var(--space-1) var(--space-2);
+}
+input:not([type='checkbox']):not([type='radio']):not([type='range']):hover:not(:disabled),
+select:hover:not(:disabled),
+textarea:hover:not(:disabled) {
+  border-color: var(--color-text-disabled);
+}
+input:not([type='checkbox']):not([type='radio']):not([type='range']):focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline-offset: 0;
+  border-color: var(--color-focus);
+}
+input:disabled,
+select:disabled,
+textarea:disabled {
+  color: var(--color-text-disabled);
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
+  cursor: default;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--color-text-disabled);
+}
+input[aria-invalid='true'],
+select[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+select option {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+
+/* Checkbox / radio: native control tinted with the brand colour. */
+input[type='checkbox'],
+input[type='radio'] {
+  width: var(--size-check);
+  height: var(--size-check);
+  margin: 0;
+  accent-color: var(--color-accent-fill);
+  vertical-align: middle;
+}
+input[type='checkbox']:disabled,
+input[type='radio']:disabled {
+  opacity: 0.5;
+}
+
+/* Slider: flat track, round thumb, brand fill up to the thumb. */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: var(--size-check);
+  margin: 0;
+  background: transparent;
+  accent-color: var(--color-accent-fill);
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--color-surface-3);
+}
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  border: 2px solid var(--color-accent-fill);
+  background: var(--color-surface);
+}
+input[type='range']:hover:not(:disabled)::-webkit-slider-thumb {
+  background: var(--color-accent-fill);
+}
+input[type='range']:disabled {
+  opacity: 0.5;
+}
+
+/* Scrollbars follow the theme (WebView2 is Chromium). */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-border-strong);
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-disabled);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Users who asked the OS for less motion get none (the UI has no animation otherwise). */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* Windows high-contrast mode: keep controls and focus visible with system colours. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline-color: Highlight;
+  }
 }

@@ -191,7 +191,9 @@ void DockHost::init(HWND main, std::wstring data_dir, bool dev_mode, EmitFn emit
 	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
 	wc.hbrBackground = CreateSolidBrush(RGB(24, 24, 27));
 	wc.lpszClassName = kClassName;
-	wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+	wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+	if (!wc.hIcon)
+		wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
 	RegisterClassExW(&wc);
 }
 

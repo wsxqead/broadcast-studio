@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { PRODUCT_NAME, PRODUCT_VERSION } from '../app/product';
+import { PRODUCT_VERSION } from '../app/product';
+import { BrandLockup } from '../brand/BrandMark';
 import { useT, type Lang } from '../i18n';
 import type { ConfigDoc, DockInfo } from '../protocol/types';
 import { Menu } from './ui/Menu';
@@ -39,7 +40,9 @@ export function TopBar(props: {
   const setter = (name: string) => (o: boolean) => setOpen(o ? name : null);
   return (
     <header className="topbar">
-      <span className="topbar__name">{PRODUCT_NAME}</span>
+      <span className="topbar__brand">
+        <BrandLockup size={20} />
+      </span>
       <span className="topbar__version small muted">
         v{PRODUCT_VERSION} · {t('app.devBuild')}
         {props.mode === 'dev' ? ' · dev server' : ''}

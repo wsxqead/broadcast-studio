@@ -1,49 +1,92 @@
-/* Design tokens (Cycle 1 development theme, not the final brand design).
-   Components use only these variables; Cycle 2 can replace the whole look
-   by changing this file. */
+/* Design tokens — Onframe design system (Phase 11, D-92).
+   Components use only these variables (no raw colour/size in component CSS).
+   Brand colours: dark #4A67FF, light #2845F5 (D-90). Surfaces, lines and state
+   colours follow docs/brand/p91 (A: OF monogram, ultramarine).
+   State colours are always paired with an icon or text (never colour alone).
+   Rules from Phase 10 (docs/37 section 9): no shadows, blur, transforms or
+   translucent fills on anything that can overlap the native preview. */
 :root,
 [data-theme='dark'] {
-  --color-bg: #121316;
-  --color-surface: #1b1d22;
-  --color-surface-2: #23262d;
-  --color-surface-3: #2c3038;
-  --color-border: #343843;
-  --color-text: #e7e9ee;
-  --color-text-muted: #9aa1ae;
-  --color-text-disabled: #5d6370;
-  --color-accent: #4c8dff;
-  --color-accent-text: #ffffff;
-  --color-danger: #e5484d;
-  --color-warning: #f5a524;
-  --color-success: #30a46c;
-  --color-live: #e5484d;
-  --color-info: #3e8ed0;
-  --color-preview-bg: #0b0c0e;
-  --color-meter-low: #30a46c;
-  --color-meter-mid: #f5a524;
-  --color-meter-high: #e5484d;
-  --color-overlay: rgb(0 0 0 / 55%);
+  color-scheme: dark;
+  /* surfaces */
+  --color-bg: #0b0e13;
+  --color-surface: #12161d;
+  --color-surface-2: #1a2029;
+  --color-surface-3: #232b37;
+  --color-preview-bg: #06080b;
+  --color-overlay: rgb(5 7 10 / 62%);
+  /* lines */
+  --color-border: #262e3a;
+  --color-border-strong: #394456;
+  /* text */
+  --color-text: #e8ecf3;
+  --color-text-muted: #8c97a9;
+  --color-text-disabled: #667286;
+  /* brand */
+  --color-brand: #4a67ff; /* logo, focus ring, selection marks */
+  --color-accent: #4a67ff;
+  --color-accent-fill: #4560f5; /* filled primary controls (white text 4.9:1) */
+  --color-accent-fill-hover: #5873ff;
+  --color-accent-fg: #8fa2ff; /* accent-coloured text on surfaces (7.6:1) */
+  --color-accent-soft: #1b2347; /* selected row / active tab background */
+  --color-accent-text: #ffffff; /* text on --color-accent-fill */
+  --color-focus: #8fa2ff;
+  /* states (each is shown with an icon or a label too) */
+  --color-danger: #ff6b7a;
+  --color-danger-fill: #d92b38;
+  --color-warning: #f5b83d;
+  --color-success: #3ddc97;
+  --color-live: #ff4b55;
+  --color-live-fill: #d92b38;
+  --color-success-fill: #12805a;
+  --color-reconnect: #ff9142;
+  --color-info: #8fa2ff;
+  --color-on-state: #0b0e13; /* text on warning/success fills */
+  --color-on-fill: #ffffff; /* text on live/danger/success fills */
+  --color-meter-low: #3ddc97;
+  --color-meter-mid: #f5b83d;
+  --color-meter-high: #ff4b55;
+  --color-meter-track: #232b37;
+  --color-control-bg: #0e1218; /* text fields, selects */
+  --color-hover: rgb(255 255 255 / 6%);
 
-  --font-family: 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
-  --font-mono: 'Cascadia Mono', Consolas, monospace;
+  --font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
+  --font-family-display: 'Segoe UI Variable Display', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, 'Malgun Gothic', monospace;
   --font-size-xs: 11px;
   --font-size-sm: 12px;
   --font-size-md: 13px;
-  --font-size-lg: 15px;
+  --font-size-lg: 14px; /* dialog titles; compact tool, no larger headings */
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
   --font-weight-strong: 600;
+  --line-height-tight: 1.25;
+  --line-height-base: 1.45;
+  --letter-spacing-wordmark: -0.035em;
 
+  --space-0: 2px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  --space-5: 24px;
 
   --radius-sm: 4px;
   --radius-md: 6px;
+  --radius-lg: 8px;
   --border-width: 1px;
+  --focus-width: 2px;
 
   --size-topbar: 36px;
   --size-statusbar: 26px;
   --size-control: 28px;
+  --size-control-sm: 22px;
+  --size-icon: 16px;
+  --size-icon-sm: 14px;
+  --size-check: 16px;
+  --size-switch-w: 30px;
+  --size-switch-h: 16px;
+  --size-brand-mark: 20px;
   --size-sidebar: 260px;
   --size-outputs: 380px;
   --size-bottom: 240px;
@@ -54,26 +97,56 @@
   --size-panel-min: 72px;
   --size-menu-min-width: 180px;
   --size-tooltip-max-width: 320px;
+  --size-popover-max-width: 360px;
   --size-dialog-wide: 900px;
   --size-dialog-chrome: 160px;
   --size-dock-column: 300px; /* browser dock column (Phase 5.5) */
   --size-dock-header: 30px;
   --size-number-input: 72px;
+  --size-row: 30px; /* compact list row */
   --layout-split-default: 0.4; /* share of the scenes panel in the left column */
-  --shadow-popup: 0 8px 24px rgb(0 0 0 / 35%);
+  /* Popups are opaque and flat: a shadow would be hidden by (or clipped at) the native preview. */
+  --shadow-popup: none;
 }
 
 [data-theme='light'] {
+  color-scheme: light;
   --color-bg: #eef0f4;
   --color-surface: #ffffff;
-  --color-surface-2: #f4f5f8;
-  --color-surface-3: #e8eaf0;
-  --color-border: #d3d7df;
-  --color-text: #1d2129;
-  --color-text-muted: #5b6270;
-  --color-text-disabled: #a3a9b5;
-  --color-preview-bg: #1b1d22;
-  --color-overlay: rgb(20 24 32 / 40%);
+  --color-surface-2: #f4f6f9;
+  --color-surface-3: #e7eaf0;
+  --color-preview-bg: #12161d;
+  --color-overlay: rgb(17 21 28 / 42%);
+  --color-border: #dce0e8;
+  --color-border-strong: #c3cad6;
+  --color-text: #11151c;
+  --color-text-muted: #5b667a;
+  --color-text-disabled: #8d96a6;
+  --color-brand: #2845f5;
+  --color-accent: #2845f5;
+  --color-accent-fill: #2845f5;
+  --color-accent-fill-hover: #1f38d6;
+  --color-accent-fg: #2845f5;
+  --color-accent-soft: #e4e9ff;
+  --color-accent-text: #ffffff;
+  --color-focus: #2845f5;
+  --color-danger: #c42235;
+  --color-danger-fill: #c42235;
+  --color-warning: #9a610e;
+  --color-success: #12805a;
+  --color-live: #d92b38;
+  --color-live-fill: #d92b38;
+  --color-success-fill: #12805a;
+  --color-reconnect: #b8520a;
+  --color-info: #2845f5;
+  --color-on-state: #ffffff;
+  --color-on-fill: #ffffff;
+  --color-meter-low: #12805a;
+  --color-meter-mid: #c9830f;
+  --color-meter-high: #d92b38;
+  --color-meter-track: #e7eaf0;
+  --color-control-bg: #ffffff;
+  --color-hover: rgb(17 21 28 / 6%);
 }
 
 /* Phase 5.2: scene/source management (both themes) */

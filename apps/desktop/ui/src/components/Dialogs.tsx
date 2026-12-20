@@ -1,5 +1,7 @@
 import { useApp } from '../app/context';
-import { PRODUCT_NAME, PRODUCT_VERSION } from '../app/product';
+import { PRODUCT_VERSION } from '../app/product';
+import { BrandMark } from '../brand/BrandMark';
+import { BRAND_NAME_EN, BRAND_NAME_KO } from '../brand/brand';
 import { useT } from '../i18n';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
@@ -39,9 +41,13 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
   const t = useT();
   return (
     <Dialog title={t('about.title')} actions={<Button onClick={onClose}>{t('common.close')}</Button>}>
-      <p>
-        <strong>{PRODUCT_NAME}</strong> v{PRODUCT_VERSION}
-      </p>
+      <div className="about__head">
+        <BrandMark size={40} />
+        <div>
+          <strong className="about__name">{BRAND_NAME_EN}</strong> <span className="muted">· {BRAND_NAME_KO}</span>
+          <div className="small muted mono">v{PRODUCT_VERSION}</div>
+        </div>
+      </div>
       <p className="muted">{t('about.body')}</p>
     </Dialog>
   );

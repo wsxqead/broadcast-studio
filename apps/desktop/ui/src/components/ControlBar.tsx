@@ -28,25 +28,25 @@ export function ControlBar({ onOpenSettings }: { onOpenSettings: () => void }) {
   const recPresetId = (state.config?.items.profile.find((p) => p.id === state.config?.activeProfileId) as { recordingPresetId?: string } | undefined)
     ?.recordingPresetId;
   return (
-    <Panel title={t('controls.title')} className="area-controls" actions={<Button small onClick={onOpenSettings}>{t('menu.settings')}</Button>}>
+    <Panel title={t('controls.title')} className="area-controls" actions={<Button small variant="ghost" icon="settings" onClick={onOpenSettings}>{t('menu.settings')}</Button>}>
       <div className="controls">
         <div className="controls__label small muted">{t('controls.broadcast')}</div>
         <div className="controls__row">
-          <Button variant="primary" disabled={disabled || pendingAll} onClick={() => wrapAll(() => actions.outputStartAll())}>
+          <Button variant="primary" icon="play" disabled={disabled || pendingAll} onClick={() => wrapAll(() => actions.outputStartAll())}>
             {t('outputs.startAll')}
           </Button>
-          <Button disabled={disabled || pendingAll} onClick={() => wrapAll(() => actions.outputStopAll())}>
+          <Button icon="stop" disabled={disabled || pendingAll} onClick={() => wrapAll(() => actions.outputStopAll())}>
             {t('outputs.stopAll')}
           </Button>
         </div>
         <div className="controls__label small muted">{t('controls.recording')}</div>
         <div className="controls__row">
           {recording ? (
-            <Button variant="danger" disabled={disabled || pendingRec || rec?.state === 'Stopping'} onClick={() => wrapRec(() => actions.recordingStop())}>
+            <Button variant="danger" icon="stop" disabled={disabled || pendingRec || rec?.state === 'Stopping'} onClick={() => wrapRec(() => actions.recordingStop())}>
               {t('rec.stop')}
             </Button>
           ) : (
-            <Button variant="primary" disabled={disabled || pendingRec} onClick={() => wrapRec(startRecording)}>
+            <Button variant="primary" icon="record" disabled={disabled || pendingRec} onClick={() => wrapRec(startRecording)}>
               {t('rec.start')}
             </Button>
           )}

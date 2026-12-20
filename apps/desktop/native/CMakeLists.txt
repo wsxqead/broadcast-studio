@@ -15,6 +15,7 @@ endif()
 # Product name/version: single source apps/desktop/product.json -> product.hpp
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../product.json" BS_PRODUCT_JSON)
 string(JSON BS_PRODUCT_NAME GET "${BS_PRODUCT_JSON}" name)
+string(JSON BS_DISPLAY_NAME GET "${BS_PRODUCT_JSON}" displayName)
 string(JSON BS_PRODUCT_VERSION GET "${BS_PRODUCT_JSON}" version)
 set(BS_VERSION_OVERRIDE "" CACHE STRING "Test builds only: report this version instead of product.json (update tests)")
 if(BS_VERSION_OVERRIDE)
@@ -92,8 +93,15 @@ add_executable(broadcast-studio-desktop WIN32
   src/crash_report.cpp
   src/settings_store.cpp
   src/webview_host.cpp
-  app.manifest)
+  app.manifest
+  app.rc)
 
+# Resource file: icon + version info (numeric version = first three numbers of product version + 0).
+string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)" BS_VER_MATCH "${BS_PRODUCT_VERSION}")
+set(BS_VERSION_RC "${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},0")
+set_source_files_properties(app.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../brand/app.ico")
+target_compile_definitions(broadcast-studio-desktop PRIVATE
+  "BS_DISPLAY_NAME=\"${BS_DISPLAY_NAME}\"" "BS_PRODUCT_VERSION_STR=\"${BS_PRODUCT_VERSION}\"" "BS_VERSION_RC=${BS_VERSION_RC}")
 target_include_directories(broadcast-studio-desktop PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(broadcast-studio-desktop SYSTEM PRIVATE "${BS_WEBVIEW2_SDK}/build/native/include")
 # Static WebView2 loader: no WebView2Loader.dll to ship. version.lib is its dependency.

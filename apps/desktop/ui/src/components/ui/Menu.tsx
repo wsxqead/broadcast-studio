@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { PREVIEW_POINTER_DOWN, useOcclusion } from '../../app/occlusion';
+import { Icon } from './Icon';
 
 export interface MenuItem {
   label: string;
@@ -50,7 +51,7 @@ function MenuList({ items, onClose }: { items: MenuItem[]; onClose: () => void }
           }}
         >
           <span className="ui-menu__check" aria-hidden>
-            {it.checked ? '✓' : ''}
+            {it.checked ? <Icon name="check" size={14} /> : null}
           </span>
           {it.label}
         </button>

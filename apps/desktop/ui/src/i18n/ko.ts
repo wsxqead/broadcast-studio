@@ -99,7 +99,7 @@ export const ko = {
   'settings.runtime': '실행 환경',
   'settings.close': '닫기',
   'about.title': '정보',
-  'about.body': '개인 독립 범용 방송 송출 소프트웨어의 개발 버전입니다. 이름은 임시이며 최종 제품명과 디자인은 이후 단계에서 정합니다.',
+  'about.body': '독립 범용 방송 송출 소프트웨어의 개발 버전입니다. 제품 코드의 내부 식별자(설치 경로·설정 폴더 등)는 아직 개발 이름을 사용합니다.',
   'common.unsupported': '미지원',
   'common.close': '닫기',
   'notice.commandFailed': '{cmd} 실패: {msg}',

@@ -1,9 +1,11 @@
 {
   "name": "Broadcast Studio",
+  "displayName": "Onframe",
+  "displayNameKo": "온프레임",
   "version": "0.1.0-dev",
   "id": "broadcast-studio",
   "publisher": "Broadcast Studio (development)",
   "installDirName": "Broadcast Studio",
   "updateChannel": "dev",
-  "note": "Temporary development name (D-38). The final product name and brand are decided in Cycle 2. Read by apps/desktop/native/CMakeLists.txt and apps/desktop/ui; do not repeat the name elsewhere. Installer, update checks and crash dumps read id/publisher/installDirName/updateChannel from here (Phase 7, D-76)."
+  "note": "Internal development identity (name/id/publisher/installDirName) is kept until a separate decision (D-87, D-92): it names data folders, credentials and install paths. displayName/displayNameKo are the user-visible product names (Phase 11, D-92). Read by apps/desktop/native/CMakeLists.txt and apps/desktop/ui; do not repeat the names elsewhere. Installer, update checks and crash dumps read id/publisher/installDirName/updateChannel from here (Phase 7, D-76)."
 }

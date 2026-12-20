@@ -99,7 +99,7 @@ export const en: Messages = {
   'settings.runtime': 'Runtime',
   'settings.close': 'Close',
   'about.title': 'About',
-  'about.body': 'Development build of an independent general-purpose broadcasting app. The name is temporary; the final name and design come later.',
+  'about.body': 'Development build of an independent, general-purpose broadcasting tool. Internal identifiers (install paths, settings folders) still use the development name.',
   'common.unsupported': 'Not supported',
   'common.close': 'Close',
   'notice.commandFailed': '{cmd} failed: {msg}',
