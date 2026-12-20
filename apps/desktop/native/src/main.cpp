@@ -189,6 +189,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 			opt.qt_app = true;
 		else if (a == L"--simulate-webview-failure" && has_value)
 			opt.simulate_webview_failure = _wtoi(args[++i].c_str()); // test only (mock): N>0 = N transient failures, -1 = runtime missing
+		else if (a == L"--simulate-ui-crash" && has_value)
+			opt.simulate_ui_crash = utf8(args[++i]); // dev builds only (checked below): "render" | "browser"
 		else if (a == L"--exit-after-ms" && has_value)
 			opt.exit_after_ms = _wtoi(args[++i].c_str());
 		else if (a == L"--selftest" && has_value)
@@ -312,6 +314,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		const auto pr = crash_report::previous_run();
 		host_log::info("layout: installed=%d data-root=%s previous-run unclean=%d dumps=%d", installed ? 1 : 0, utf8(data_root.wstring()).c_str(),
 			       pr.unclean ? 1 : 0, pr.dumps);
+	}
+	if (!opt.simulate_ui_crash.empty() && !(dev_build_product && !trusted_keys::kReleaseBuild)) {
+		host_log::error("--simulate-ui-crash ignored (development build only)");
+		opt.simulate_ui_crash.clear();
 	}
 	if (simulate_crash && dev_build_product && !trusted_keys::kReleaseBuild) {
 		host_log::info("simulating a crash (dev build, test)");

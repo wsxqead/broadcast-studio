@@ -17,7 +17,7 @@ function platformName(cfg: ConfigSnapshot | null | undefined, platforms: Platfor
 }
 
 function OutputCard({ o, profile }: { o: OutputInfo; profile: ProfileDoc | undefined }) {
-  const { run, state, openConfig } = useApp();
+  const { run, actions, state, openConfig } = useApp();
   const platforms = usePlatforms();
   const hasKey = !!state.config?.secrets.some((s) => s.id === o.id);
   const inStartAll = profile?.outputs.find((x) => x.streamPresetId === o.id)?.enabled ?? true;
@@ -38,7 +38,7 @@ function OutputCard({ o, profile }: { o: OutputInfo; profile: ProfileDoc | undef
           {stopping ? t('outputs.stopping', { s: o.stateElapsedS.toFixed(1) }) : t(`state.${o.state}`)}
         </Badge>
         {canStop(o.state) || stopping ? (
-          <Button small disabled={pending || stopping || !!state.shutdown} onClick={() => wrap(() => run('output.stop', { id: o.id }))}>
+          <Button small disabled={pending || stopping || !!state.shutdown} onClick={() => wrap(() => actions.outputStop(o.id))}>
             {t('outputs.stop')}
           </Button>
         ) : (
@@ -46,7 +46,7 @@ function OutputCard({ o, profile }: { o: OutputInfo; profile: ProfileDoc | undef
             small
             variant="primary"
             disabled={pending || !canStart(o.state) || !state.engineReady || !!state.shutdown}
-            onClick={() => wrap(() => run('output.start', { id: o.id }))}
+            onClick={() => wrap(() => actions.outputStart(o.id))}
           >
             {t('outputs.start')}
           </Button>

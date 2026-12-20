@@ -1,28 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { bridge } from './app/bridgeInstance';
+import { testQuery } from './app/testBuild';
+import { createActions } from './app/actions';
 import { AppContext, type AppContextValue } from './app/context';
 import { ConfigManager } from './components/ConfigManager';
-import { ConfigTest } from './components/ConfigTest';
-import { PlatformTest } from './components/PlatformTest';
-import { Dialog } from './components/ui/Dialog';
 import { AboutDialog, CloseDialog, SettingsDialog, ShutdownOverlay } from './components/Dialogs';
 import { StatusBar } from './components/StatusBar';
-import { OverlayTest } from './components/OverlayTest';
 import { PropertiesPanel } from './components/PropertiesPanel';
 import { FilterPanel } from './components/FilterPanel';
 import { AudioAdvancedDialog } from './components/AudioAdvancedDialog';
-import { AudioTest } from './components/AudioTest';
 import { TransformPanel } from './components/TransformPanel';
-import { SceneTest } from './components/SceneTest';
-import { ObsImportTest } from './components/ObsImportTest';
-import { StudioTest } from './components/StudioTest';
-import { IntegrationTest } from './components/IntegrationTest';
-import { ProfileTest } from './components/ProfileTest';
-import { EditorTest } from './components/EditorTest';
-import { DevShot } from './components/DevShot';
 import { DockBoundsSync, DockColumn, columnDocks } from './components/DockColumn';
 import { DockManager } from './components/DockManager';
-import { DockTest } from './components/DockTest';
 import { HotkeyDialog } from './components/HotkeyDialog';
 import { ObsImportDialog } from './components/ObsImportDialog';
 import { CrashNoticeDialog, UpdateDialog } from './components/UpdateDialog';
@@ -55,37 +44,16 @@ import {
 import { setLevels } from './state/levels';
 import { activeOutputCount, initialState, reducer } from './state/store';
 
-// Diagnostics (dev server only): ?keepPreview=1 keeps the native preview
-// visible under dialogs, to observe the airspace limit.
-const query = new URLSearchParams(window.location.search);
+// Diagnostics (dev server / test bundle only, empty in the product build):
+// ?keepPreview=1 keeps the native preview visible under dialogs, ?pingTest=N
+// measures N diag.ping round trips (W-2); the scenarios live in testing/TestLayer.
+const query = testQuery;
 const keepPreviewUnderDialogs = query.get('keepPreview') === '1';
-// ?pingTest=N: measures N sequential diag.ping round trips (W-2) and shows p50/p99.
 const pingTestCount = Number(query.get('pingTest') ?? 0);
-// ?overlayTest=1: floating UI test strip in the top bar (docs/25).
-const overlayTest = query.get('overlayTest') === '1';
-// ?configTest=1|2: Phase 5.1 settings scenario through the real host (components/ConfigTest.tsx).
 const configTest = Number(query.get('configTest') ?? 0);
-// ?platformTest=1|2: Phase 6 platform adapter scenario through the real host (components/PlatformTest.tsx).
 const platformTest = Number(query.get('platformTest') ?? 0);
-// ?sceneTest=1|2: Phase 5.2 scene/source scenario through the real host (components/SceneTest.tsx).
-const sceneTest = Number(query.get('sceneTest') ?? 0);
-// ?studioTest=1|2: Phase 6.1 studio mode scenario through the real host (components/StudioTest.tsx).
-const studioTest = Number(query.get('studioTest') ?? 0);
-// ?obsImportTest=1|2&obsDir=...: Phase 6.2 OBS import scenario on a synthetic OBS folder (components/ObsImportTest.tsx).
-const obsImportTest = Number(query.get('obsImportTest') ?? 0);
-// ?editorTest=1|2: Phase 5.3 preview editor scenario through the real host (components/EditorTest.tsx).
-const editorTest = Number(query.get('editorTest') ?? 0);
-// ?audioTest=1|2: Phase 5.4 audio + recording scenario through the real host (components/AudioTest.tsx).
-const audioTest = Number(query.get('audioTest') ?? 0);
-// ?dockTest=1|2: Phase 5.5 docks, video filters, transitions, shortcuts (components/DockTest.tsx).
-const dockTest = Number(query.get('dockTest') ?? 0);
-// ?integrationTest=1|2 (&minutes=N): Phase 5.6 output integration / soak (components/IntegrationTest.tsx).
-const integrationTest = Number(query.get('integrationTest') ?? 0);
-const integrationMinutes = Number(query.get('minutes') ?? 60);
-// ?profileTest=1|2: Phase 5.6 profile A/B scenario (components/ProfileTest.tsx).
-const profileTest = Number(query.get('profileTest') ?? 0);
-// ?shot=...: opens one UI state for window captures (components/DevShot.tsx).
-const devShot = query.get('shot') ?? '';
+// Written inline (not via TEST_BUNDLE) so the bundler can drop the dynamic import in the product build.
+const TestLayer = import.meta.env.DEV || import.meta.env.MODE === 'test-bundle' ? lazy(() => import('./testing/TestLayer')) : null;
 
 function runPingTest(n: number): Promise<number[]> {
   const times: number[] = [];
@@ -301,12 +269,14 @@ export function App() {
     },
     [replaceLayout],
   );
+  const actions = useMemo(() => createActions(run), [run]);
   const ctx: AppContextValue = useMemo(
     () => ({
       bridge,
       state,
       dispatch,
       run,
+      actions,
       overlayOpen,
       previewEnabled,
       setPreviewEnabled,
@@ -319,7 +289,7 @@ export function App() {
       openHotkeys,
       openUpdate,
     }),
-    [state, run, overlayOpen, previewEnabled, openConfig, editSource, editTransform, openAudioAdvanced, openFilters, openDocks, openHotkeys, openUpdate],
+    [state, run, actions, overlayOpen, previewEnabled, openConfig, editSource, editTransform, openAudioAdvanced, openFilters, openDocks, openHotkeys, openUpdate],
   );
 
   // Phase 5.5: keyboard shortcut actions are existing commands. Local chords
@@ -447,7 +417,11 @@ export function App() {
             live={live}
             onProfile={(id) => void run('profile.apply', { id })}
           >
-            {overlayTest && <OverlayTest />}
+            {TestLayer && (
+              <Suspense fallback={null}>
+                <TestLayer slot="topbar" onHotkeys={setHotkeyBindings} />
+              </Suspense>
+            )}
           </TopBar>
           {state.host === 'no_host' ? (
             <div className="nohost">{translate(lang, 'host.none')}</div>
@@ -470,17 +444,6 @@ export function App() {
           {dialog === 'obsImport' && <ObsImportDialog autoPreview={obsAutoPreview} onClose={() => setDialog(null)} />}
           {dialog === 'hotkeys' && <HotkeyDialog onClose={() => setDialog(null)} onSaved={(h) => setHotkeyBindings(h.bindings)} />}
           <DockBoundsSync />
-          {dockTest > 0 && state.engineReady && <DockTest mode={dockTest} onHotkeys={setHotkeyBindings} />}
-          {platformTest > 0 && state.engineReady && state.config && (
-            <Dialog title="platformTest" actions={null}>
-              <PlatformTest mode={platformTest} />
-            </Dialog>
-          )}
-          {configTest > 0 && state.engineReady && state.config && (
-            <Dialog title="configTest" actions={null}>
-              <ConfigTest mode={configTest} />
-            </Dialog>
-          )}
           {transformTarget && (
             <TransformPanel
               key={`${transformTarget.sceneId}/${transformTarget.itemId}`}
@@ -492,14 +455,11 @@ export function App() {
           {editing && <PropertiesPanel key={editing.sourceId} sourceId={editing.sourceId} created={editing.created} onClose={() => setEditing(null)} />}
           {filtersFor && <FilterPanel key={filtersFor} sourceId={filtersFor} onClose={() => setFiltersFor(null)} />}
           {advancedAudio && <AudioAdvancedDialog focus={advancedAudio.focus} onClose={() => setAdvancedAudio(null)} />}
-          {audioTest > 0 && state.engineReady && <AudioTest mode={audioTest} />}
-          {sceneTest > 0 && state.engineReady && <SceneTest mode={sceneTest} />}
-          {studioTest > 0 && state.engineReady && <StudioTest mode={studioTest} />}
-          {obsImportTest > 0 && state.engineReady && <ObsImportTest mode={obsImportTest} />}
-          {editorTest > 0 && state.engineReady && <EditorTest mode={editorTest} />}
-          {integrationTest > 0 && state.engineReady && <IntegrationTest mode={integrationTest} minutes={integrationMinutes} />}
-          {profileTest > 0 && state.engineReady && <ProfileTest mode={profileTest} />}
-          {devShot && <DevShot shot={devShot} />}
+          {TestLayer && (
+            <Suspense fallback={null}>
+              <TestLayer slot="main" onHotkeys={setHotkeyBindings} />
+            </Suspense>
+          )}
           <CloseDialog />
           <ShutdownOverlay />
         </div>

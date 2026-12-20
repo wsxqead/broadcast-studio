@@ -2,6 +2,7 @@
 
 #include "host_log.hpp"
 
+#include <algorithm>
 #include <filesystem>
 
 using Microsoft::WRL::Callback;
@@ -126,6 +127,74 @@ void WebViewHost::fail(const char *stage, HRESULT hr, bool runtime_missing)
 	}
 	if (!closing_)
 		on_ready_(false, hr);
+}
+
+// At most 3 automatic recoveries in 5 minutes: a UI that keeps dying is reported, not restarted forever.
+bool WebViewHost::recovery_allowed()
+{
+	const ULONGLONG now = GetTickCount64();
+	recoveries_.erase(std::remove_if(recoveries_.begin(), recoveries_.end(), [now](ULONGLONG t) { return now - t > 300000; }),
+			  recoveries_.end());
+	if (recoveries_.size() >= 3)
+		return false;
+	recoveries_.push_back(now);
+	return true;
+}
+
+// Phase 9.0: ProcessFailed recovery. Kinds (COREWEBVIEW2_PROCESS_FAILED_KIND): 0 browser, 1 render, 2 render
+// unresponsive, 3 frame render, 4 utility, 5 sandbox helper, 6 GPU, 7/8 PPAPI, 9 unknown.
+// The engine, the outputs and the native preview live in this process and are not affected; the UI
+// rebuilds its state from engine.getState and the events after the page is loaded again.
+void WebViewHost::on_process_failed(int kind, int exit_code, const std::string &description)
+{
+	host_log::error("webview: process failed (kind %d, exit code %d, '%s')%s", kind, exit_code, description.c_str(),
+			closing_ ? " while closing" : "");
+	if (closing_)
+		return;
+	switch (kind) {
+	case 0: // browser process: this WebView is unusable, a new environment + controller is needed
+		if (!recovery_allowed()) {
+			host_log::error("webview: browser process failed again and the recovery budget (3 in 5 min) is used up: the UI stays down; outputs and recording keep running");
+			return;
+		}
+		host_log::info("webview: recovering - the UI browser is created again (deferred)");
+		SetTimer(parent_, kRecoverTimerId, 200, nullptr);
+		return;
+	case 1: // render process died
+	case 3: // frame render process died (the UI has no frames, so this is the page itself)
+		if (!recovery_allowed()) {
+			host_log::error("webview: render process failed again and the recovery budget (3 in 5 min) is used up: the UI stays down; outputs and recording keep running");
+			return;
+		}
+		host_log::info("webview: recovering - the UI page is loaded again");
+		if (webview_)
+			webview_->Reload();
+		return;
+	case 2:
+		// Unresponsive: only reported. The host never terminates WebView2/Edge processes by itself.
+		host_log::error("webview: the UI render process is not responding (no automatic action)");
+		return;
+	default: // GPU/utility/sandbox helpers: WebView2 restarts them by itself
+		host_log::info("webview: auxiliary process failed, WebView2 handles it itself");
+		return;
+	}
+}
+
+void WebViewHost::recover_now()
+{
+	KillTimer(parent_, kRecoverTimerId);
+	if (closing_)
+		return;
+	if (controller_) {
+		controller_->Close(); // releases the dead browser's resources; the profile folder is kept
+		controller_ = nullptr;
+	}
+	webview_ = nullptr;
+	env_ = nullptr;
+	recovering_ = true;
+	attempt_ = 0;
+	t_create_ = GetTickCount64();
+	start_environment();
 }
 
 void WebViewHost::retry_now()
@@ -268,14 +337,59 @@ void WebViewHost::configure()
 			.Get(),
 		&token);
 	webview_->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
-					    [](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *args) -> HRESULT {
+					    [this](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *args) -> HRESULT {
 						    COREWEBVIEW2_PROCESS_FAILED_KIND kind;
 						    args->get_ProcessFailedKind(&kind);
-						    host_log::error("webview: process failed (kind %d)", static_cast<int>(kind));
+						    int exit_code = 0;
+						    std::string description;
+						    ComPtr<ICoreWebView2ProcessFailedEventArgs2> a2;
+						    if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&a2)))) {
+							    a2->get_ExitCode(&exit_code);
+							    LPWSTR desc = nullptr;
+							    if (SUCCEEDED(a2->get_ProcessDescription(&desc)) && desc) {
+								    description = utf8(desc);
+								    CoTaskMemFree(desc);
+							    }
+						    }
+						    on_process_failed(static_cast<int>(kind), exit_code, description);
 						    return S_OK;
 					    })
 					    .Get(),
 				    &token);
+	if (!config_.simulate_ui_crash.empty()) {
+		// Test of the ProcessFailed recovery: crash our own UI browser/renderer once through the DevTools protocol.
+		webview_->add_NavigationCompleted(
+			Callback<ICoreWebView2NavigationCompletedEventHandler>(
+				[this](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *) -> HRESULT {
+					if (crash_simulated_ || !webview_)
+						return S_OK;
+					crash_simulated_ = true;
+					const bool browser = config_.simulate_ui_crash == "browser";
+					host_log::info("webview: SIMULATED UI %s process crash (test option)", browser ? "browser" : "render");
+					webview_->CallDevToolsProtocolMethod(browser ? L"Browser.crash" : L"Page.crash", L"{}", nullptr);
+					return S_OK;
+				})
+				.Get(),
+			&token);
+	}
+	// Evidence for diagnosing UI browser crashes: every exit of the browser process is logged.
+	ComPtr<ICoreWebView2Environment5> env5;
+	if (env_ && SUCCEEDED(env_.As(&env5))) {
+		env5->add_BrowserProcessExited(
+			Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
+				[this](ICoreWebView2Environment *, ICoreWebView2BrowserProcessExitedEventArgs *args) -> HRESULT {
+					COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND kind = COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL;
+					UINT32 pid = 0;
+					args->get_BrowserProcessExitKind(&kind);
+					args->get_BrowserProcessId(&pid);
+					const bool failed = kind == COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED;
+					(failed && !closing_ ? host_log::error : host_log::info)("webview: browser process %u exited (%s)", pid,
+												   failed ? "FAILED" : "normal");
+					return S_OK;
+				})
+				.Get(),
+			&token);
+	}
 
 	std::wstring start;
 	if (dev_mode()) {

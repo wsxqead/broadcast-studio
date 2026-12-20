@@ -1,0 +1,69 @@
+import { Dialog } from '../components/ui/Dialog';
+import { useApp } from '../app/context';
+import { testQuery as query } from '../app/testBuild';
+import { AudioTest } from '../components/AudioTest';
+import { ConfigTest } from '../components/ConfigTest';
+import { DevShot } from '../components/DevShot';
+import { DockTest } from '../components/DockTest';
+import { EditorTest } from '../components/EditorTest';
+import { IntegrationTest } from '../components/IntegrationTest';
+import { ObsImportTest } from '../components/ObsImportTest';
+import { OverlayTest } from '../components/OverlayTest';
+import { PlatformTest } from '../components/PlatformTest';
+import { ProfileTest } from '../components/ProfileTest';
+import { SceneTest } from '../components/SceneTest';
+import { StudioTest } from '../components/StudioTest';
+import type { HotkeyBinding } from '../protocol/types';
+
+/**
+ * All test scenarios and diagnostics of the UI, selected by query parameters
+ * (?configTest=1 ...). Loaded lazily from App.tsx only when TEST_BUNDLE is true
+ * (dev server or `vite build --mode test-bundle`), never in the product build.
+ */
+const n = (key: string) => Number(query.get(key) ?? 0);
+
+export const testFlags = {
+  overlayTest: query.get('overlayTest') === '1',
+  configTest: n('configTest'),
+  platformTest: n('platformTest'),
+  sceneTest: n('sceneTest'),
+  studioTest: n('studioTest'),
+  obsImportTest: n('obsImportTest'),
+  editorTest: n('editorTest'),
+  audioTest: n('audioTest'),
+  dockTest: n('dockTest'),
+  integrationTest: n('integrationTest'),
+  integrationMinutes: Number(query.get('minutes') ?? 60),
+  profileTest: n('profileTest'),
+  devShot: query.get('shot') ?? '',
+};
+
+export default function TestLayer({ slot, onHotkeys }: { slot: 'topbar' | 'main'; onHotkeys: (b: HotkeyBinding[]) => void }) {
+  const { state } = useApp();
+  const f = testFlags;
+  if (slot === 'topbar') return f.overlayTest ? <OverlayTest /> : null;
+  const ready = state.engineReady;
+  return (
+    <>
+      {f.dockTest > 0 && ready && <DockTest mode={f.dockTest} onHotkeys={onHotkeys} />}
+      {f.platformTest > 0 && ready && state.config && (
+        <Dialog title="platformTest" actions={null}>
+          <PlatformTest mode={f.platformTest} />
+        </Dialog>
+      )}
+      {f.configTest > 0 && ready && state.config && (
+        <Dialog title="configTest" actions={null}>
+          <ConfigTest mode={f.configTest} />
+        </Dialog>
+      )}
+      {f.audioTest > 0 && ready && <AudioTest mode={f.audioTest} />}
+      {f.sceneTest > 0 && ready && <SceneTest mode={f.sceneTest} />}
+      {f.studioTest > 0 && ready && <StudioTest mode={f.studioTest} />}
+      {f.obsImportTest > 0 && ready && <ObsImportTest mode={f.obsImportTest} />}
+      {f.editorTest > 0 && ready && <EditorTest mode={f.editorTest} />}
+      {f.integrationTest > 0 && ready && <IntegrationTest mode={f.integrationTest} minutes={f.integrationMinutes} />}
+      {f.profileTest > 0 && ready && <ProfileTest mode={f.profileTest} />}
+      {f.devShot && <DevShot shot={f.devShot} />}
+    </>
+  );
+}

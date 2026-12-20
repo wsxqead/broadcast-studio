@@ -10,7 +10,8 @@
     "typecheck": "tsc -b --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "preview": "vite preview --host 127.0.0.1"
+    "preview": "vite preview --host 127.0.0.1",
+    "build:test": "tsc -b && vite build --mode test-bundle --outDir dist-test"
   },
   "dependencies": {
     "react": "19.3.1",

@@ -15,7 +15,7 @@ import { useApp } from '../app/context';
  *   update     — update dialog (Phase 7)
  *   filters    — filter panel of the first source with video filters (Phase 5.5)
  */
-export const DEV_SHOT_EVENT = 'bs:devshot';
+import { DEV_SHOT_EVENT } from '../app/devEvents';
 let done = false;
 
 export function DevShot({ shot }: { shot: string }) {

@@ -129,6 +129,7 @@ bool DesktopApp::create()
 	WebViewHost::Config cfg;
 	cfg.user_data_dir = options_.webview_data_dir;
 	cfg.simulate_failure = options_.simulate_webview_failure;
+	cfg.simulate_ui_crash = options_.simulate_ui_crash;
 	cfg.ui_dir = options_.ui_dir;
 	cfg.dev_url = options_.dev_url;
 	if (!web_.create(
@@ -151,7 +152,10 @@ bool DesktopApp::create()
 				    }
 			    }
 			    layout();
-			    if (ok && config_) {
+			    if (ok && web_.recovering()) {
+				    // Phase 9.0: the UI browser was recreated; the docks run in their own browser and were not lost.
+				    host_log::info("webview: UI recovered");
+			    } else if (ok && config_) {
 				    // Docks appear once the UI places them (dock.setBounds).
 				    OBSDataArrayAutoRelease defs = config_->workspace_docks();
 				    docks_.load(defs);
@@ -885,6 +889,11 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 	case WM_TIMER:
 		if (wparam == WebViewHost::kRetryTimerId) {
 			web_.retry_now(); // bounded retry of a transient WebView2 failure (logged)
+			return 0;
+		}
+		if (wparam == WebViewHost::kRecoverTimerId) {
+			web_ready_ = false;
+			web_.recover_now(); // Phase 9.0: the UI browser process died; create it again (bounded budget)
 			return 0;
 		}
 		drain_events();

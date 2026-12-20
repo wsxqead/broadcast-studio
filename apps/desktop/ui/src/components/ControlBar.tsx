@@ -9,7 +9,7 @@ import { Panel } from './ui/Panel';
 import { usePending } from './usePending';
 
 export function ControlBar({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const { state, run, bridge, dispatch, openConfig } = useApp();
+  const { state, actions, bridge, dispatch, openConfig } = useApp();
   const lang = useLang();
   const t = useT();
   const [pendingAll, wrapAll] = usePending();
@@ -32,17 +32,17 @@ export function ControlBar({ onOpenSettings }: { onOpenSettings: () => void }) {
       <div className="controls">
         <div className="controls__label small muted">{t('controls.broadcast')}</div>
         <div className="controls__row">
-          <Button variant="primary" disabled={disabled || pendingAll} onClick={() => wrapAll(() => run('output.startAll'))}>
+          <Button variant="primary" disabled={disabled || pendingAll} onClick={() => wrapAll(() => actions.outputStartAll())}>
             {t('outputs.startAll')}
           </Button>
-          <Button disabled={disabled || pendingAll} onClick={() => wrapAll(() => run('output.stopAll'))}>
+          <Button disabled={disabled || pendingAll} onClick={() => wrapAll(() => actions.outputStopAll())}>
             {t('outputs.stopAll')}
           </Button>
         </div>
         <div className="controls__label small muted">{t('controls.recording')}</div>
         <div className="controls__row">
           {recording ? (
-            <Button variant="danger" disabled={disabled || pendingRec || rec?.state === 'Stopping'} onClick={() => wrapRec(() => run('recording.stop'))}>
+            <Button variant="danger" disabled={disabled || pendingRec || rec?.state === 'Stopping'} onClick={() => wrapRec(() => actions.recordingStop())}>
               {t('rec.stop')}
             </Button>
           ) : (

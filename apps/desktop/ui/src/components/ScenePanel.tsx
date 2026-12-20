@@ -23,7 +23,7 @@ export function nextName(pattern: (n: number) => string, taken: readonly string[
  * (the last one asked for wins); the host reports both states.
  */
 function TransitionBar() {
-  const { state, run } = useApp();
+  const { state, actions } = useApp();
   const t = useT();
   const tr = state.transition;
   // Text being typed (null = show the host's value).
@@ -36,7 +36,7 @@ function TransitionBar() {
   const n = Number(ms);
   const valid = Number.isInteger(n) && n >= tr.minDurationMs && n <= tr.maxDurationMs;
   const commit = () => {
-    if (valid && n !== tr.durationMs) void run('transition.set', { durationMs: n });
+    if (valid && n !== tr.durationMs) void actions.transitionSetDuration(n);
     setDraft(null);
   };
   return (
@@ -46,7 +46,7 @@ function TransitionBar() {
         title={t('transition.type')}
         value={tr.type}
         disabled={transitioning}
-        onChange={(e) => void run('transition.set', { type: e.target.value })}
+        onChange={(e) => void actions.transitionSetType(e.target.value)}
       >
         {tr.types
           .filter((x) => x.available)
@@ -77,7 +77,7 @@ function TransitionBar() {
 }
 
 export function ScenePanel() {
-  const { state, run } = useApp();
+  const { state, actions } = useApp();
   const t = useT();
   const scenes = state.scenes;
   const list = scenes?.scenes ?? [];
@@ -93,7 +93,7 @@ export function ScenePanel() {
 
   const move = (s: SceneInfo, delta: number) => {
     const index = list.findIndex((x) => x.id === s.id) + delta;
-    if (index >= 0 && index < list.length) void run('scene.move', { sceneId: s.id, index });
+    if (index >= 0 && index < list.length) void actions.sceneMove(s.id, index);
   };
   const menuItems = (s: SceneInfo): MenuItem[] => {
     const i = list.findIndex((x) => x.id === s.id);
@@ -107,7 +107,7 @@ export function ScenePanel() {
     ];
   };
 
-  const actions = (
+  const panelTools = (
     <span className="panel-tools">
       <Button small title={t('scenes.add')} aria-label={t('scenes.add')} disabled={!ready} onClick={() => setDialog({ kind: 'add' })}>
         +
@@ -137,7 +137,7 @@ export function ScenePanel() {
   );
 
   return (
-    <Panel title={t('scenes.title')} className="area-scenes" actions={actions}>
+    <Panel title={t('scenes.title')} className="area-scenes" actions={panelTools}>
       <ul className="list" data-testid="scene-list">
         {list.map((s) => {
           const isCurrent = s.id === currentId; // read back from the engine
@@ -150,7 +150,7 @@ export function ScenePanel() {
                 aria-pressed={isCurrent}
                 title={studioOn ? (isProgram ? t('scenes.program') : isCurrent ? t('scenes.preview') : undefined) : isCurrent ? t('scenes.current') : undefined}
                 disabled={!ready}
-                onClick={() => void run('scene.select', { sceneId: s.id })}
+                onClick={() => void actions.sceneSelect(s.id)}
                 onDoubleClick={() => setDialog({ kind: 'rename', scene: s })}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -171,7 +171,7 @@ export function ScenePanel() {
         <NameDialog
           title={t('scenes.addTitle')}
           initial={nextName((n) => t('scenes.defaultName', { n }), list.map((s) => s.name))}
-          onSubmit={(name) => run('scene.create', { name })}
+          onSubmit={(name) => actions.sceneCreate(name)}
           onCancel={() => setDialog(null)}
         />
       )}
@@ -179,7 +179,7 @@ export function ScenePanel() {
         <NameDialog
           title={t('scenes.renameTitle')}
           initial={dialog.scene.name}
-          onSubmit={(name) => run('scene.rename', { sceneId: dialog.scene?.id, name })}
+          onSubmit={(name) => actions.sceneRename(dialog.scene?.id ?? '', name)}
           onCancel={() => setDialog(null)}
         />
       )}
@@ -188,7 +188,7 @@ export function ScenePanel() {
           title={t('scenes.duplicateTitle')}
           initial={t('scenes.copyName', { name: dialog.scene.name })}
           hint={t('scenes.duplicateHint')}
-          onSubmit={(name) => run('scene.duplicate', { sceneId: dialog.scene?.id, name })}
+          onSubmit={(name) => actions.sceneDuplicate(dialog.scene?.id ?? '', name)}
           onCancel={() => setDialog(null)}
         />
       )}
@@ -196,7 +196,7 @@ export function ScenePanel() {
         <ConfirmDialog
           title={t('scenes.removeTitle')}
           confirmLabel={t('cfg.delete')}
-          onConfirm={() => run('scene.remove', { sceneId: dialog.scene?.id })}
+          onConfirm={() => actions.sceneRemove(dialog.scene?.id ?? '')}
           onCancel={() => setDialog(null)}
         >
           <p>{t('scenes.removeBody', { name: dialog.scene.name })}</p>

@@ -1,0 +1,40 @@
+import type { Command } from '../protocol/types';
+
+/**
+ * UI action layer (Phase 9.0). The one place where user intents become host
+ * commands: components call `actions.sceneSelect(id)` instead of spelling
+ * command names and parameter objects, so a redesigned UI keeps the same
+ * contract (apps/desktop/protocol/protocol.json, checked in actions.test.ts).
+ * Every action resolves false (and the shell shows a notice) when the host refuses.
+ */
+export type Run = (cmd: Command, params?: Record<string, unknown>) => Promise<boolean>;
+
+export function createActions(run: Run) {
+  return {
+    // scenes
+    sceneSelect: (sceneId: string) => run('scene.select', { sceneId }),
+    sceneCreate: (name: string) => run('scene.create', { name }),
+    sceneRename: (sceneId: string, name: string) => run('scene.rename', { sceneId, name }),
+    sceneDuplicate: (sceneId: string, name: string) => run('scene.duplicate', { sceneId, name }),
+    sceneRemove: (sceneId: string) => run('scene.remove', { sceneId }),
+    sceneMove: (sceneId: string, index: number) => run('scene.move', { sceneId, index }),
+    transitionSetType: (type: string) => run('transition.set', { type }),
+    transitionSetDuration: (durationMs: number) => run('transition.set', { durationMs }),
+    // outputs and recording
+    outputStart: (id: string) => run('output.start', { id }),
+    outputStop: (id: string) => run('output.stop', { id }),
+    outputStartAll: () => run('output.startAll'),
+    outputStopAll: () => run('output.stopAll'),
+    recordingStop: () => run('recording.stop'),
+    // audio
+    audioSetVolume: (id: string, volumeDb: number) => run('audio.setVolume', { id, volumeDb }),
+    audioSetMuted: (id: string, muted: boolean) => run('audio.setMuted', { id, muted }),
+    audioSetMonitoring: (id: string, monitoring: boolean) => run('audio.setAdvanced', { id, monitoring }),
+    // studio mode
+    studioSetEnabled: (enabled: boolean) => run('studio.set', { enabled }),
+    studioSetSwap: (swap: boolean) => run('studio.set', { swap }),
+    studioTransition: () => run('studio.transition'),
+  };
+}
+
+export type Actions = ReturnType<typeof createActions>;

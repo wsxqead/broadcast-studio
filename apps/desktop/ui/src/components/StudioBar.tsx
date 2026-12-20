@@ -11,7 +11,7 @@ import { Tooltip } from './ui/Tooltip';
  * (right); the labels row matches its two halves.
  */
 export function StudioBar() {
-  const { state, run } = useApp();
+  const { state, actions } = useApp();
   const t = useT();
   const studio = state.scenes?.studio;
   const enabled = !!studio?.enabled;
@@ -25,7 +25,7 @@ export function StudioBar() {
     <div className="studio" data-testid="studio-bar">
       <div className="studio__row">
         <Tooltip text={t('studio.toggleHint')}>
-          <Button small aria-pressed={enabled} disabled={!ready} data-testid="studio-toggle" onClick={() => void run('studio.set', { enabled: !enabled })}>
+          <Button small aria-pressed={enabled} disabled={!ready} data-testid="studio-toggle" onClick={() => void actions.studioSetEnabled(!enabled)}>
             {t('studio.toggle')}
           </Button>
         </Tooltip>
@@ -37,14 +37,14 @@ export function StudioBar() {
                 variant="primary"
                 disabled={!ready || transitioning || same}
                 data-testid="studio-transition"
-                onClick={() => void run('studio.transition')}
+                onClick={() => void actions.studioTransition()}
               >
                 {transitioning ? t('transition.running') : t('studio.transition')}
               </Button>
             </Tooltip>
             <Tooltip text={t('studio.swapHint')}>
               <label className="small studio__swap">
-                <input type="checkbox" checked={!!studio?.swap} disabled={!ready} onChange={(e) => void run('studio.set', { swap: e.target.checked })} />
+                <input type="checkbox" checked={!!studio?.swap} disabled={!ready} onChange={(e) => void actions.studioSetSwap(e.target.checked)} />
                 {t('studio.swap')}
               </label>
             </Tooltip>

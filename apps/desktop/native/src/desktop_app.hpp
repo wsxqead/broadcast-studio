@@ -30,6 +30,7 @@ struct AppOptions {
 	bool browser = true;
 	bool qt_app = false;
 	int simulate_webview_failure = 0; // test only (mock of WebView2 start-up failures, docs/32)
+	std::string simulate_ui_crash; // dev builds only: crash the UI "render" or "browser" process once after the first load (Phase 9.0 test)
 	int exit_after_ms = 0; // test automation: close (forced) this long after the engine is ready
 	std::wstring settings_dir; // empty: %APPDATA%\<product>\settings
 	std::wstring obs_dir;      // test automation: OBS configuration folder instead of %APPDATA%\obs-studio (never the real one in tests)

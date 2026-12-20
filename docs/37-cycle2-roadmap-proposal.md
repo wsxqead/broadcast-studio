@@ -3,6 +3,8 @@
 > 상태: **제안 — 소유자 승인 대기.** 번호·범위는 확정이 아니다. 제품명·로고·디자인 구현·스킬 설치는 시작하지 않았다. 표기: *확인*(이번 세션에 직접 확인), *제안*(설계 제안), *추정*, *미확정*.
 > 출처: [36](36-phase8-cycle1-closure.md)의 Fable·Opus 자문 결과를 재사용했고 새 자문은 하지 않았다.
 
+> **번호 갱신(2026-12-20, D-87)**: 이 제안의 Phase 10~18 번호·주제는 소유자가 확정한 Cycle 2 구성으로 대체되었다(Phase 9.0 기반 정비·9.1 이후 브랜드, Phase 12~16 = [10-roadmap](10-roadmap.md) "Cycle 2 제품 방향 추가"). §3 표에서 **9.0만 유효**하며 나머지 행은 참고용이다(확정 구조는 [10-roadmap](10-roadmap.md) "Phase 9.0~18 구조", 충돌 시 docs/10 우선). Phase 9.0 결과는 §8.
+
 ## 1. Cycle 1 최종 상태
 
 - configTest 2 재검증(1회, 정상 준비 조건): 모드 1을 `--fresh`·`--dialog-file`로 먼저 실행(22/22) → 프로필 파일 읽기 전용 설정 → 모드 2 **5/5 통과**. 실제 앱·로컬 MediaMTX 3대·가짜 키, 시험 후 자격 증명 3건(해당 scope만) 정리, 읽기 전용 해제, 우리가 띄운 개발 서버 종료 확인. 작업 폴더 `I:\test-media\p20-config`.
@@ -106,3 +108,40 @@
 4. Phase 10 착수 조건: 디자인이 영상 위 효과를 필요로 하는지 먼저 확인(§5-①).
 5. 디자인 스킬: §6-제안 2의 "격리 폴더 읽기 검토" 진행 승인(다운로드는 소용량이나 CLAUDE §8상 승인 사항).
 6. 기존 미결: O-16 저장소 이전 방식, 이름 공간 변경 시점, L-1·L-2.
+
+## 8. Phase 9.0 기반 정비 결과 (2026-12-20)
+
+표기: **실제 테스트**(실제 앱·빌드) / **모의·단위 테스트**.
+
+| 항목 | 결과 | 검증 |
+|---|---|---|
+| 시험용/제품용 번들 분리 | 시험 시나리오·진단을 `src/testing/TestLayer.tsx` 한 곳으로 모아 `lazy` 로 로드. **제품 빌드(`npm run build`)에는 `*Test.tsx`·TestLayer 청크가 없다.** 시험 번들은 `npm run build:test` → `dist-test/`(git 제외). 개발 서버는 기존대로 모든 시험 사용. 쿼리 파라미터는 제품 빌드에서 읽지 않는다(`app/testBuild.ts`) | 실제 빌드: dist에 시험 문자열 없음(남은 것: SourcePanel의 개발 전용 이벤트 리스너 문자열 1개, 실행되지 않음). 실제 앱: 개발 서버 `sceneTest=1` 47/48 — 실패 1건은 자격 증명 쓰기 error 8(§ 아래), **마무리에서 원인 확정: 코드 회귀 아님, 자격 증명 저장소 용량 고갈(시험 환경 문제) — "9.0 마무리 3"** |
+| `protocol.json` 계약 | 101개 명령 전부에 `contracts`(params 타입·필수/선택, result 요약, 제한값·핸들러 위치 notes) 추가. 초안은 서브 에이전트(Sonnet)가 C++ 핸들러에서 추출했고 UI 호출부와 대조(불일치 없음 보고). 3곳(중첩 속성 기술자, `source.transformAction` 동작 이름, 단축키 필드)은 상세 미전개 | 모의: vitest 52개 통과(계약 개수·타입 문자열·UI 리터럴 호출부 매개변수 대조), 실제 호스트 `--selftest` 0 failure(명령마다 contract 존재 확인 추가) |
+| UI 액션 계층 | `app/actions.ts`(`createActions(run)`) + 컨텍스트 `actions`. 장면·전환·송출·녹화 정지·오디오·스튜디오 19개 의도. ControlBar·OutputPanel·AudioMixer·StudioBar·ScenePanel 이전. **나머지 컴포넌트(약 100곳 `run`/`request` 호출)는 미이전** — 점진 이전 | vitest: 액션이 계약에 없는 명령·매개변수를 보내지 않음. tsc·eslint 0 |
+| WebView2 `ProcessFailed` 복구 | 렌더러(kind 1·3): 페이지 `Reload`. 브라우저 프로세스(kind 0): 200 ms 뒤 환경·컨트롤러 재생성(독은 별도 프로필이라 재적재 안 함). 5분에 3회 예산 초과 시 복구하지 않고 오류 기록(송출·녹화는 계속). 무응답(kind 2)은 기록만 — **WebView2/Edge 프로세스를 호스트가 임의로 종료하지 않는다.** `BrowserProcessExited` 로그(종료 종류·PID) 추가. 시험용 `--simulate-ui-crash render\|browser`(개발 빌드 전용, DevTools `Page.crash`/`Browser.crash`로 우리 UI 브라우저만 1회) | **실제 앱** 2회: render → `process failed kind 1` → 페이지 재적재 → 정상 종료 `bnum_allocs=0`; browser → `kind 0`·`exited (FAILED)` → 새 컨트롤러 → `UI recovered` → 정상 종료. **재적재 후 UI가 실제로 다시 그려지는지는 화면으로 확인하지 않음**(미리보기는 계속 그려짐: frames 1434) |
+| 재연결 중단 정책 | **코드 변경 없음, 분석만.** libobs 33.0.3 `obs_output_signal_stop`/`can_reconnect` 소스 확인: 재연결은 `retry_count≠0`이고 최초 종료 코드가 DISCONNECTED일 때 시작되며, **일단 재연결 중이면 SUCCESS 외 모든 오류 코드(키 거부 포함)도 `retry_count`까지 계속 재시도**한다. `reconnect_cb`는 libobs 내부 전용이라 호스트가 쓸 수 없다. 현재 호스트 정책 = 프로필 `maxRetries`(기본 25)·`retryDelaySec`(기본 2)와 30초 초과 감시 로그(보고 전용). 사용자 정지는 재연결 중에도 동작 | 소스 확인만(동작 시험 없음). **결정(2026-12-20, D-89): 현재 엔진 동작 유지, 영구 인증 오류와 일시 네트워크 오류 구분·호스트 측 재연결 제한은 Phase 13에서 구현 가능성 검토. 9.0에서 엔진 수정 없음** |
+| rtmp-services 업데이트 OFF | **적용 완료(2026-12-20 소유자 승인, D-89) — 아래 "9.0 마무리 2" 참조.** (승인 전 분석:) 소스(`plugins/rtmp-services/CMakeLists.txt`)와 OBS 빌드 캐시 확인: `ENABLE_SERVICE_UPDATES=ON`이라 우리가 불러오는 `rtmp-services` 모듈은 로드 시 `https://obsproject.com/obs2_update/rtmp-services` 갱신 확인을 한다(런타임 트래픽은 직접 관측하지 않음, 소스 근거). 끄려면 OBS 빌드 트리(`I:\build\obs-studio-33.0.3`)에서 이 옵션을 OFF로 재구성·`rtmp-services` 재빌드해야 하며 이는 기존 개발 환경 변경이다(CLAUDE §8). 대안: 자체 `rtmp_custom`만 등록(큰 변경) | 미실시 |
+
+**부수 발견**: ① 호스트 크래시 처리기가 실제로 동작했다 — 스테이징 폴더(`preview`, Qt 없음)에서 새 exe를 실행하자 지연 로드 실패(0xc06d007e)로 덤프가 3개 쌓였다(`I:\build\broadcast-studio\preview\crashdumps`, 시험 환경 오류이며 제품 결함 아님, 덤프는 삭제하지 않음). 올바른 스테이징은 `desktop-preview`. ② `--fresh` 개발 서버 시험에서 `credentials: write failed for a stream preset (error 8)` 3건 — 이번 변경과 무관한 자격 증명 저장소 경로이며 원인은 마무리에서 확정(저장소 용량 고갈, 아래 "9.0 마무리 3"). ③ 시험이 만든 자격 증명은 해당 settings scope만 정리(3·2·0개).
+
+### 9.0 마무리 (2026-12-20, 소유자 결정 D-89 — 하위 Phase 추가 없음)
+
+**1. 재연결 정책**: 현재 엔진 동작 유지, 엔진 수정 없음. 영구 인증 오류/일시 네트워크 오류 구분과 호스트 측 재연결 제한은 **Phase 13에서 구현 가능성 검토**(`reconnect_cb`가 libobs 내부 전용이라 어려울 수 있음 — 추정).
+
+**2. rtmp-services `ENABLE_SERVICE_UPDATES=OFF`** (실제 빌드)
+- 변경 전: `CMakeCache.txt` `ENABLE_SERVICE_UPDATES:BOOL=ON`, `rtmp-services.dll` sha256 `68ab9384…bf3`(185,344 B), `obsproject.com` 문자열 1개. 백업: `I:\build\broadcast-studio\backup-rtmp-services-20261220\`(dll·pdb·변경 전 CMakeCache).
+- 변경: OBS 빌드 트리(`I:\build\obs-studio-33.0.3`)를 `cmake -S I:/references/obs-studio -B … -DENABLE_SERVICE_UPDATES=OFF`로 재구성 후 `--target rtmp-services --config RelWithDebInfo`만 재빌드. **OBS 원본 소스는 수정하지 않았다**(빌드 옵션만).
+- 변경 후: 캐시 `OFF`, dll sha256 `1c5c17fa…c5`, `obsproject.com` 문자열 0개(갱신 URL이 컴파일에서 빠짐 — 소스의 `#if defined(ENABLE_SERVICE_UPDATES)` 근거와 일치). 런타임 네트워크 트래픽은 관측하지 않음(미검증).
+- 기존 환경 보호: 재빌드 후처리 복사가 하드링크로 묶인 런타임 사본을 제자리 덮어쓰는 것을 막으려고 **빌드 전에 rundir 사본의 하드링크를 분리**했다(내용 동일). 재빌드 후 `desktop-preview`·`runtime-full`의 dll은 변경 전 해시 그대로, 설치 패키지(`installer*`)도 건드리지 않음. 새 dll은 OBS 빌드 트리의 `plugins/…`와 `rundir/…`에만 있고, **이후 스테이징할 때부터** 제품 런타임에 들어간다(스테이징 스크립트가 rundir에서 복사 — 다음 스테이징·패키징 시 반영 확인 필요).
+- 최소 회귀(실제 앱, `desktop-preview` 런타임 사본 `I:\build\broadcast-studio\p90-rtmp-verify`에서 새 dll로 교체 후 개발 서버 `sceneTest=1 --fresh`, 로컬 MediaMTX 3대·가짜 키): **52/52 통과, `bnum_allocs=0`**. 변경 전 dll 기준선도 **52/52, `bnum_allocs=0`**. 장면·소스·로컬 `rtmp_custom` 송출 경로 포함. 실제 외부 플랫폼 송출·서버 목록 갱신 비활성의 외부 관측은 하지 않음.
+
+**3. sceneTest 47/48 — 원인: Windows 자격 증명 저장소 용량 고갈(시험 환경 문제, 코드 회귀 아님)**
+- 증거: ① 호스트와 무관한 Python `CredWriteW` 프로브(본인 소유 임시 대상, 쓰고 즉시 삭제)가 자격 증명 **461개**일 때 **모든 쓰기 error 8(ERROR_NOT_ENOUGH_MEMORY)**, 456개로 줄이자 성공. ② 같은 호스트 exe가 `--selftest`(자격 증명 쓰기 포함)는 통과, 같은 `sceneTest`가 상태에 따라 52/52(기준선, 쓰기 3건 성공) → 50/52(쓰기 2건 성공, 1건 error 8) → 47/48(3건 모두 error 8)로 **단조 악화**.
+- 원인: 이 PC에는 우리 접두사(`Broadcast Studio (dev)`) 자격 증명 304개(**시험 키 표시 "test key (development template)" 282개 + 출처 불명 22개**)가 쌓여 있다. 시험이 매번 새 작업 폴더(= 새 scope)로 `--fresh` 하면 이전 scope를 정리하지 못해 시험 키가 누적되고, 다른 앱 자격 증명과 합쳐 Windows 한도(정확한 한도 종류=개수/총 크기는 **미확정**, 시험 시 총 블롭 약 260 KB·약 460개 근처)에 닿는다. 한도 아래에서는 같은 코드가 통과하므로 검증 기준 완화 없이 환경 문제로 분류.
+- 조치: **사용자 자격 증명 삭제 없음.** 이번 세션이 만든 시험 키만 해당 settings scope 단위(`--purge-credentials`, 3+2+0+0+0+3개)로 정리했고 최종 개수 456(시작 시점 456). 누적된 282개 시험 키와 출처 불명 22개는 **그대로 둠** — 정리는 소유자 승인 후(제안: 시험 키 표시가 있는 항목만 scope 단위 삭제).
+- 부수 관찰: 자격 증명 작업 1건이 약 200 ms(`list_mine`·`set`) — 항목이 많을 때 느림(추정: 열거 비용). 제품 결함으로 보지 않으나 사용자에게 저장 실패가 "error 8"로만 보이므로, Cycle 2 UI에서 "자격 증명 저장소가 가득 참" 안내를 검토할 만하다(미결정).
+- 재발 방지 제안: 시험 하네스가 종료 시 자기 scope를 `--purge-credentials`로 정리(미구현, 승인 후).
+
+**4. 문서 정합성**: [10-roadmap](10-roadmap.md)에 **Phase 9.0~18 구조표**를 추가해 확정/제안/미정을 구분했다. 이 문서 §3의 Phase 9.1~18 행은 **참고용 제안**이며 번호·주제가 다르면 docs/10(확정)이 우선한다. Phase 구조 자체는 변경하지 않았다.
+
+**남은 일(Phase 9.0 범위 내 미완)**: 액션 계층의 나머지 컴포넌트 이전(약 100곳, 점진 — 다음 Phase에서 해당 화면을 만질 때 이전). Phase 9.1은 자동 진입하지 않는다(소유자 진입 지시 대기).

@@ -18,7 +18,7 @@ export function channelLabel(t: (k: MessageKey) => string, ch: Pick<AudioChannel
 }
 
 function Channel({ ch, onMenu }: { ch: AudioChannel; onMenu: (ch: AudioChannel, x: number, y: number) => void }) {
-  const { run } = useApp();
+  const { actions } = useApp();
   const t = useT();
   const level = useLevel(ch.id);
   // While dragging, show the local value; otherwise always the engine value.
@@ -35,7 +35,7 @@ function Channel({ ch, onMenu }: { ch: AudioChannel; onMenu: (ch: AudioChannel, 
     }
     sending.current = true;
     const target = db <= SLIDER_MIN_DB ? -96 : db;
-    void run('audio.setVolume', { id: ch.id, volumeDb: target }).finally(() => {
+    void actions.audioSetVolume(ch.id, target).finally(() => {
       sending.current = false;
       const next = queued.current;
       queued.current = null;
@@ -95,7 +95,7 @@ function Channel({ ch, onMenu }: { ch: AudioChannel; onMenu: (ch: AudioChannel, 
           onPointerUp={() => setDraft(null)}
           onBlur={() => setDraft(null)}
         />
-        <Button small variant={ch.muted ? 'danger' : 'default'} onClick={() => void run('audio.setMuted', { id: ch.id, muted: !ch.muted })}>
+        <Button small variant={ch.muted ? 'danger' : 'default'} onClick={() => void actions.audioSetMuted(ch.id, !ch.muted)}>
           {ch.muted ? t('audio.unmute') : t('audio.mute')}
         </Button>
       </div>
@@ -104,7 +104,7 @@ function Channel({ ch, onMenu }: { ch: AudioChannel; onMenu: (ch: AudioChannel, 
 }
 
 export function AudioMixer() {
-  const { state, run, openConfig, openAudioAdvanced, openFilters, editSource } = useApp();
+  const { state, actions, openConfig, openAudioAdvanced, openFilters, editSource } = useApp();
   const t = useT();
   const [menu, setMenu] = useState<{ ch: AudioChannel; x: number; y: number } | null>(null);
   const info = state.audioInfo;
@@ -123,7 +123,7 @@ export function AudioMixer() {
     { label: t('audio.filters'), onSelect: () => openFilters(ch.id) },
     {
       label: ch.monitoring ? t('audio.monitorOff') : t('audio.monitorOn'),
-      onSelect: () => void run('audio.setAdvanced', { id: ch.id, monitoring: !ch.monitoring }),
+      onSelect: () => void actions.audioSetMonitoring(ch.id, !ch.monitoring),
     },
     ...(ch.role
       ? [{ label: t('audio.deviceSettings'), onSelect: () => openConfig('audioPreset', audioPresetId?.audioPresetId), separator: true }]

@@ -138,5 +138,759 @@
     "rejected",
     "not_found",
     "internal"
-  ]
+  ],
+  "contractsNote": "Phase 9.0: request parameter contract per command. Types: string,int,number,bool,object,array,rects; trailing ? = optional. 'result' is a compact description of the response keys; 'notes' records value limits and handler locations. Checked against commands in ui/src/protocol/protocol.test.ts and against UI call sites.",
+  "contracts": {
+    "app.getInfo": {
+      "params": {},
+      "result": "{name,version,protocol,mode,qtApplication,installed,channel,crash?:{unclean,dumps,folder}}",
+      "notes": "desktop_app.cpp:327; crash present only if previous run unclean or dumps>0"
+    },
+    "app.quit": {
+      "params": {
+        "confirmed": "bool"
+      },
+      "result": "{}",
+      "notes": "desktop_app.cpp:385; posts WM_CLOSE (wParam=1 if confirmed)"
+    },
+    "engine.getState": {
+      "params": {},
+      "result": "{ready,error,video?,scenes?,transition?,sources?,audio?,outputs?,capabilities?,editor?}",
+      "notes": "engine_controller.cpp:697; only ready/error when not ready; scenes=scene.list shape, transition=transition.list shape, sources=source.list shape, audio=audio.list shape, outputs=output.list shape"
+    },
+    "scene.list": {
+      "params": {},
+      "result": "{scenes:[{id,name}],currentSceneId,studio:{...studio.get},transitioning,pendingSceneId}",
+      "notes": "engine_controller.cpp:404,768"
+    },
+    "scene.select": {
+      "params": {
+        "sceneId": "string"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:772; in studio mode this sets Preview, not Program"
+    },
+    "source.list": {
+      "params": {
+        "sceneId": "string?"
+      },
+      "result": "{sceneId,items:[{itemId,name,type,typeName,visible,hasAudio,sourceId,locked,isScene,uses,width,height}]}",
+      "notes": "engine_controller.cpp:800; sceneId defaults to edit scene"
+    },
+    "source.setVisible": {
+      "params": {
+        "sceneId": "string",
+        "itemId": "int",
+        "visible": "bool"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:811"
+    },
+    "audio.list": {
+      "params": {},
+      "result": "{channels:[{id,name,role,sourceType,volumeDb,volumeMul,muted,active,monitoring,mono,balance,syncOffsetMs,tracks,filters,device?:{id,name,status}}],global:{<slot>:deviceId},monitoringDevice,devices:{inputs,outputs,monitoring,processCapture,monitoringAvailable}}",
+      "notes": "engine_controller.cpp:612,826"
+    },
+    "audio.setVolume": {
+      "params": {
+        "id": "string",
+        "volumeDb": "number"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:830; volumeDb must be in [-96,0]"
+    },
+    "audio.setMuted": {
+      "params": {
+        "id": "string",
+        "muted": "bool"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:830"
+    },
+    "recording.start": {
+      "params": {},
+      "result": "{path,freeBytes,lowDisk}",
+      "notes": "engine_controller.cpp:1443"
+    },
+    "recording.stop": {
+      "params": {},
+      "result": "{}",
+      "notes": "engine_controller.cpp:897"
+    },
+    "output.list": {
+      "params": {},
+      "result": "{outputs:[{id,name,kind,session,state,stateElapsedS,uptimeS,bytesTotal,kbps,frames,droppedFrames,congestion,reconnects,lastStopMs,lastError,videoEncoder,videoShared,audioShared,server,profile}],recording?:{...output + path,format,folder,audioTracks,profile,encoderName}}",
+      "notes": "engine_controller.cpp:683,906; id 'REC' is not a valid id for output.start/stop"
+    },
+    "output.start": {
+      "params": {
+        "id": "string"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:910; 'REC' not accepted (use recording.start)"
+    },
+    "output.stop": {
+      "params": {
+        "id": "string"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:910; 'REC' not accepted (use recording.stop)"
+    },
+    "output.startAll": {
+      "params": {},
+      "result": "{requested:{<outputId>:bool}}",
+      "notes": "engine_controller.cpp:932"
+    },
+    "output.stopAll": {
+      "params": {},
+      "result": "{}",
+      "notes": "engine_controller.cpp:945"
+    },
+    "preview.setBounds": {
+      "params": {
+        "x": "number",
+        "y": "number",
+        "width": "number",
+        "height": "number",
+        "visible": "bool",
+        "occlusions": "rects?"
+      },
+      "result": "{x,y,width,height,scale,holes}",
+      "notes": "desktop_app.cpp:351; rects = [{x,y,width,height}] non-negative size (protocol.cpp:get_rects)"
+    },
+    "diag.ping": {
+      "params": {
+        "t": "number"
+      },
+      "result": "{t}",
+      "notes": "desktop_app.cpp:345"
+    },
+    "settings.get": {
+      "params": {},
+      "result": "{language,theme,recordingFolder}",
+      "notes": "config_service.cpp:1311"
+    },
+    "settings.set": {
+      "params": {
+        "language": "string?",
+        "theme": "string?",
+        "recordingFolder": "string?"
+      },
+      "result": "{}",
+      "notes": "config_service.cpp:1318; language in {ko,en}, theme in {dark,light}, recordingFolder ''=default else absolute path; all optional, none required (absent keys ignored)"
+    },
+    "workspace.get": {
+      "params": {},
+      "result": "object",
+      "notes": "config_service.cpp:1354; copy of active workspace document (layout,previewEnabled,previewSnap,previewEditMode,docks,name,...) + fresh:bool"
+    },
+    "workspace.save": {
+      "params": {
+        "layout": "object?",
+        "previewEnabled": "bool?",
+        "previewSnap": "bool?",
+        "previewEditMode": "string?"
+      },
+      "result": "{}",
+      "notes": "config_service.cpp:1381,1099; params are workspace fields at top level; layout keys left,right,bottom,split,dockLeft,dockRight numbers (clamped); previewEditMode in {edit,interact}"
+    },
+    "config.list": {
+      "params": {},
+      "result": "{activeProfileId,activeWorkspaceId,items:{profile:[],sceneCollection:[],streamPreset:[],recordingPreset:[],audioPreset:[],workspace:[]},readOnly:[{kind,id}],secrets:[{id}],recovered:[{file,action,detail}],settingsDir}",
+      "notes": "config_service.cpp:1150"
+    },
+    "config.create": {
+      "params": {
+        "kind": "string",
+        "data": "object?",
+        "addToProfileId": "string?"
+      },
+      "result": "{id}",
+      "notes": "config_service.cpp:1483; kind in {profile,sceneCollection,streamPreset,recordingPreset,audioPreset,workspace}; config_service.cpp:1404; no id param; data = fields for the kind (sanitize); addToProfileId only for kind streamPreset"
+    },
+    "config.update": {
+      "params": {
+        "kind": "string",
+        "id": "string",
+        "data": "object"
+      },
+      "result": "{}",
+      "notes": "config_service.cpp:1531; data required (invalid_params if absent); kind in {profile,sceneCollection,streamPreset,recordingPreset,audioPreset,workspace}; config_service.cpp:1404"
+    },
+    "config.rename": {
+      "params": {
+        "kind": "string",
+        "id": "string",
+        "name": "string"
+      },
+      "result": "{}",
+      "notes": "config_service.cpp:1531; name max 96 bytes; kind in {profile,sceneCollection,streamPreset,recordingPreset,audioPreset,workspace}; config_service.cpp:1404"
+    },
+    "config.duplicate": {
+      "params": {
+        "kind": "string",
+        "id": "string",
+        "data": "object?"
+      },
+      "result": "{id}",
+      "notes": "config_service.cpp:1483; optional data overrides fields of the copy; kind in {profile,sceneCollection,streamPreset,recordingPreset,audioPreset,workspace}; config_service.cpp:1404"
+    },
+    "config.delete": {
+      "params": {
+        "kind": "string",
+        "id": "string"
+      },
+      "result": "{}",
+      "notes": "config_service.cpp:1600; kind in {profile,sceneCollection,streamPreset,recordingPreset,audioPreset,workspace}; config_service.cpp:1404"
+    },
+    "profile.apply": {
+      "params": {
+        "id": "string"
+      },
+      "result": "{}",
+      "notes": "config_service.cpp:1423; kind implied 'profile'; rejected while on air"
+    },
+    "secret.set": {
+      "params": {
+        "presetId": "string",
+        "value": "string"
+      },
+      "result": "{}",
+      "notes": "config_service.cpp:1455; value max credential_store::kMaxSecretBytes; kind implied streamPreset"
+    },
+    "secret.clear": {
+      "params": {
+        "presetId": "string"
+      },
+      "result": "{}",
+      "notes": "config_service.cpp:1455"
+    },
+    "config.export": {
+      "params": {
+        "profileId": "string"
+      },
+      "result": "{file}",
+      "notes": "desktop_app.cpp:475,run_file_command; answered after a native save dialog (cancel -> error 'cancelled|')"
+    },
+    "config.import": {
+      "params": {},
+      "result": "{file,profileId}",
+      "notes": "desktop_app.cpp:475; no params, native open dialog (cancel -> error 'cancelled|')"
+    },
+    "scene.create": {
+      "params": {
+        "name": "string"
+      },
+      "result": "{sceneId}",
+      "notes": "engine_controller.cpp:998; name max 256 bytes (catalog limits to 64 chars)"
+    },
+    "scene.remove": {
+      "params": {
+        "sceneId": "string"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:1008"
+    },
+    "scene.rename": {
+      "params": {
+        "sceneId": "string",
+        "name": "string"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:1017"
+    },
+    "scene.duplicate": {
+      "params": {
+        "sceneId": "string",
+        "name": "string"
+      },
+      "result": "{sceneId}",
+      "notes": "engine_controller.cpp:1029"
+    },
+    "scene.move": {
+      "params": {
+        "sceneId": "string",
+        "index": "int"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:1039; index>=0"
+    },
+    "source.types": {
+      "params": {},
+      "result": "{types:[{category,id,name,available,deferred,hasAudio,hasVideo}]}",
+      "notes": "engine_controller.cpp:1047"
+    },
+    "source.listAll": {
+      "params": {},
+      "result": "{sources:[{id,name,type,typeName,isScene,hasAudio,uses}]}",
+      "notes": "engine_controller.cpp:1064"
+    },
+    "source.create": {
+      "params": {
+        "sceneId": "string",
+        "type": "string",
+        "name": "string",
+        "settings": "object?"
+      },
+      "result": "{sourceId,itemId}",
+      "notes": "engine_controller.cpp:1081; for audio device types settings.device_id (non-empty string) required, optional use_device_timing:bool; for process audio capture settings.window string? and priority int 0..2; other types settings applied via source_properties"
+    },
+    "source.addExisting": {
+      "params": {
+        "sceneId": "string",
+        "sourceId": "string"
+      },
+      "result": "{itemId}",
+      "notes": "engine_controller.cpp:1142"
+    },
+    "source.remove": {
+      "params": {
+        "sceneId": "string",
+        "itemId": "int"
+      },
+      "result": "{sourceRemoved}",
+      "notes": "engine_controller.cpp:1151"
+    },
+    "source.rename": {
+      "params": {
+        "sourceId": "string",
+        "name": "string"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:1017 (shared with scene.rename)"
+    },
+    "source.duplicate": {
+      "params": {
+        "sceneId": "string",
+        "itemId": "int",
+        "independent": "bool",
+        "name": "string?"
+      },
+      "result": "{sourceId,itemId}",
+      "notes": "engine_controller.cpp:1162; independent is REQUIRED (get_bool)"
+    },
+    "source.setLocked": {
+      "params": {
+        "sceneId": "string",
+        "itemId": "int",
+        "locked": "bool"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:1178"
+    },
+    "source.move": {
+      "params": {
+        "sceneId": "string",
+        "itemId": "int",
+        "index": "int"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:1190; index>=0"
+    },
+    "source.getProperties": {
+      "params": {
+        "sourceId": "string",
+        "filter": "string?"
+      },
+      "result": "{sourceId,name,type,filter?,...source_properties::describe (properties descriptor + settings)}",
+      "notes": "engine_controller.cpp:1198; describe() shape defined in core source_properties (not expanded); sourceId may be a catalog source or global audio channel id; filter = filter name on that source"
+    },
+    "source.setProperties": {
+      "params": {
+        "sourceId": "string",
+        "filter": "string?",
+        "settings": "object"
+      },
+      "result": "{sourceId,name,type,filter?,...source_properties::describe (properties descriptor + settings)}",
+      "notes": "engine_controller.cpp:1198,1222; settings required object; rejected for global audio channels unless filter given"
+    },
+    "source.pressButton": {
+      "params": {
+        "sourceId": "string",
+        "filter": "string?",
+        "name": "string"
+      },
+      "result": "{sourceId,name,type,filter?,...source_properties::describe (properties descriptor + settings)}",
+      "notes": "engine_controller.cpp:1198,1228; name = button property name"
+    },
+    "dialog.openFile": {
+      "params": {
+        "mode": "string",
+        "filter": "string?",
+        "defaultPath": "string?"
+      },
+      "result": "{path}",
+      "notes": "desktop_app.cpp:453; mode in {open,save,dir}; filter Qt-style 'Label (*.ext);;...' max 1024; defaultPath max 4096; empty string = not given; cancel -> error 'cancelled|'"
+    },
+    "diag.log": {
+      "params": {
+        "text": "string"
+      },
+      "result": "{}",
+      "notes": "desktop_app.cpp:395; dev mode only; text max 2000 bytes"
+    },
+    "editor.set": {
+      "params": {
+        "mode": "string?",
+        "snap": "bool?"
+      },
+      "result": "{mode,snap,sceneId,itemId,canUndo,canRedo,undoLabel,redoLabel}",
+      "notes": "scene_editor.cpp:687; at least one of mode/snap required; mode in {edit,interact}"
+    },
+    "editor.select": {
+      "params": {
+        "sceneId": "string",
+        "itemId": "int"
+      },
+      "result": "{mode,snap,sceneId,itemId,canUndo,canRedo,undoLabel,redoLabel}",
+      "notes": "scene_editor.cpp:722; itemId 0 = deselect; sceneId must equal edit scene"
+    },
+    "editor.undo": {
+      "params": {},
+      "result": "{applied}",
+      "notes": "scene_editor.cpp:714"
+    },
+    "editor.redo": {
+      "params": {},
+      "result": "{applied}",
+      "notes": "scene_editor.cpp:714"
+    },
+    "source.getTransform": {
+      "params": {
+        "sceneId": "string",
+        "itemId": "int"
+      },
+      "result": "{sceneId,itemId,name,x,y,scaleX,scaleY,rot,width,height,sourceWidth,sourceHeight,crop:{left,top,right,bottom},alignment,boundsType,boundsWidth,boundsHeight,flipH,flipV,locked,visible}",
+      "notes": "scene_editor.cpp:742"
+    },
+    "source.setTransform": {
+      "params": {
+        "sceneId": "string",
+        "itemId": "int",
+        "x": "number?",
+        "y": "number?",
+        "scaleX": "number?",
+        "scaleY": "number?",
+        "width": "number?",
+        "height": "number?",
+        "rot": "number?",
+        "crop": "object?"
+      },
+      "result": "{sceneId,itemId,name,x,y,scaleX,scaleY,rot,width,height,sourceWidth,sourceHeight,crop:{left,top,right,bottom},alignment,boundsType,boundsWidth,boundsHeight,flipH,flipV,locked,visible}",
+      "notes": "scene_editor.cpp:590,755; crop = {left?,top?,right?,bottom?} ints 0..100000; scale magnitude 1e-4..1e4; width/height 1..1e6; x,y,rot within +-1e6; rejected 'locked|' if item locked"
+    },
+    "source.transformAction": {
+      "params": {
+        "sceneId": "string",
+        "itemId": "int",
+        "action": "string"
+      },
+      "result": "{sceneId,itemId,name,x,y,scaleX,scaleY,rot,width,height,sourceWidth,sourceHeight,crop:{left,top,right,bottom},alignment,boundsType,boundsWidth,boundsHeight,flipH,flipV,locked,visible}",
+      "notes": "scene_editor.cpp:758; action names defined by item_transform::parse_action (not expanded)"
+    },
+    "diag.previewInput": {
+      "params": {
+        "kind": "string?",
+        "x": "number?",
+        "y": "number?",
+        "button": "int?",
+        "key": "int?",
+        "shift": "bool?",
+        "ctrl": "bool?",
+        "alt": "bool?"
+      },
+      "result": "{}",
+      "notes": "desktop_app.cpp:404-450; dev mode only; if key present -> keyboard path (key int VK code; shift,ctrl used), else pointer path requires kind (move|down|up), x, y; button optional int"
+    },
+    "diag.resizeWindow": {
+      "params": {
+        "width": "int",
+        "height": "int"
+      },
+      "result": "{}",
+      "notes": "desktop_app.cpp:422; dev mode only; clamped width 640..4000, height 480..3000"
+    },
+    "diag.checkBoxes": {
+      "params": {},
+      "result": "{maxError,overlayDraws,framesDrawn,previewWidth,previewHeight,scale}",
+      "notes": "desktop_app.cpp:412; dev mode only"
+    },
+    "audio.devices": {
+      "params": {},
+      "result": "{inputs:[{id,name}],outputs:[{id,name}],monitoring:[{id,name}],processCapture,monitoringAvailable}",
+      "notes": "engine_controller.cpp:1258,591"
+    },
+    "audio.setAdvanced": {
+      "params": {
+        "id": "string",
+        "monitoring": "bool?",
+        "mono": "bool?",
+        "balance": "number?",
+        "syncOffsetMs": "number?",
+        "tracks": "array?"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp:1264-1275, core/audio/audio_source.cpp:99 from_json; balance 0..1; syncOffsetMs integer within kSyncMinMs..kSyncMaxMs; tracks = [{track:int 1..kTracks}]; wrong type -> invalid_params 'invalid|<key>'"
+    },
+    "filter.list": {
+      "params": {
+        "sourceId": "string"
+      },
+      "result": "{sourceId,sourceName,filters:[{name,type,typeName,enabled,supported,kind}],types:[{id,name,kind,available}]}",
+      "notes": "engine_controller.cpp:1290,1325"
+    },
+    "filter.add": {
+      "params": {
+        "sourceId": "string",
+        "name": "string",
+        "type": "string"
+      },
+      "result": "{sourceId,sourceName,filters:[{name,type,typeName,enabled,supported,kind}]}",
+      "notes": "engine_controller.cpp:1346; name max 128"
+    },
+    "filter.remove": {
+      "params": {
+        "sourceId": "string",
+        "name": "string"
+      },
+      "result": "{sourceId,sourceName,filters:[{name,type,typeName,enabled,supported,kind}]}",
+      "notes": "engine_controller.cpp:1351"
+    },
+    "filter.update": {
+      "params": {
+        "sourceId": "string",
+        "name": "string",
+        "enabled": "bool?",
+        "index": "int?",
+        "newName": "string?"
+      },
+      "result": "{sourceId,sourceName,filters:[{name,type,typeName,enabled,supported,kind}]}",
+      "notes": "engine_controller.cpp:1353; any of enabled/index/newName; none required; index must be < filter count; name = current filter name"
+    },
+    "recording.check": {
+      "params": {
+        "folder": "string?"
+      },
+      "result": "{folder,absolute,exists,writable,freeBytes,totalBytes,isDefault,defaultFolder}",
+      "notes": "engine_controller.cpp:860,1405; folder defaults to the configured recording folder; max 1024"
+    },
+    "dock.list": {
+      "params": {},
+      "result": "{docks:[{id,name,url,storage,hiddenPolicy,side,visible,muted,floating,size,status,error,httpStatus,title,currentUrl,canGoBack,canGoForward,audioPlaying,live,blocked,blockedCount,dataClears,messagesDropped}],environment,environmentError,maxDocks}",
+      "notes": "dock_host.cpp:1033,926"
+    },
+    "dock.create": {
+      "params": {
+        "name": "string",
+        "url": "string",
+        "storage": "string?",
+        "hiddenPolicy": "string?",
+        "side": "string?",
+        "visible": "bool?",
+        "muted": "bool?",
+        "floating": "bool?",
+        "size": "number?"
+      },
+      "result": "dock list + id",
+      "notes": "dock_host.cpp:1080,946; name and url REQUIRED; name max 64, url max 2048 (valid_url); storage in {shared,isolated}; hiddenPolicy in {keep,unload}; side in {left,right}; size 0.1..10"
+    },
+    "dock.update": {
+      "params": {
+        "id": "string",
+        "name": "string?",
+        "url": "string?",
+        "storage": "string?",
+        "hiddenPolicy": "string?",
+        "side": "string?",
+        "visible": "bool?",
+        "muted": "bool?",
+        "floating": "bool?",
+        "size": "number?",
+        "index": "int?"
+      },
+      "result": "{docks:[{id,name,url,storage,hiddenPolicy,side,visible,muted,floating,size,status,error,httpStatus,title,currentUrl,canGoBack,canGoForward,audioPlaying,live,blocked,blockedCount,dataClears,messagesDropped}],environment,environmentError,maxDocks}",
+      "notes": "dock_host.cpp:946,1131; id max 32; enums as dock.create; index = new position 0..count-1"
+    },
+    "dock.remove": {
+      "params": {
+        "id": "string"
+      },
+      "result": "{docks:[{id,name,url,storage,hiddenPolicy,side,visible,muted,floating,size,status,error,httpStatus,title,currentUrl,canGoBack,canGoForward,audioPlaying,live,blocked,blockedCount,dataClears,messagesDropped}],environment,environmentError,maxDocks}",
+      "notes": "dock_host.cpp:1137; id max 32"
+    },
+    "dock.duplicate": {
+      "params": {
+        "id": "string"
+      },
+      "result": "dock list + id (new dock)",
+      "notes": "dock_host.cpp:1146"
+    },
+    "dock.navigate": {
+      "params": {
+        "id": "string",
+        "action": "string"
+      },
+      "result": "{docks:[{id,name,url,storage,hiddenPolicy,side,visible,muted,floating,size,status,error,httpStatus,title,currentUrl,canGoBack,canGoForward,audioPlaying,live,blocked,blockedCount,dataClears,messagesDropped}],environment,environmentError,maxDocks}",
+      "notes": "dock_host.cpp:1172; action in {back,forward,reload,stop,home}"
+    },
+    "dock.setBounds": {
+      "params": {
+        "docks": "array",
+        "occlusions": "rects?"
+      },
+      "result": "{}",
+      "notes": "dock_host.cpp:1039; docks = [{id,x,y,width,height}] CSS px (invalid entries skipped silently; docks key itself is optional - absent = no docks placed)"
+    },
+    "dock.clearData": {
+      "params": {
+        "id": "string"
+      },
+      "result": "{storage,affected:[{id}]}",
+      "notes": "dock_host.cpp:1206"
+    },
+    "dock.diag": {
+      "params": {
+        "action": "string"
+      },
+      "result": "{browserPid,terminated?}",
+      "notes": "dock_host.cpp:1089; dev mode only; action in {info,crashRenderers,crashBrowser}"
+    },
+    "workspace.switch": {
+      "params": {
+        "id": "string"
+      },
+      "result": "object",
+      "notes": "config_service.cpp:1360; returns the target workspace document + fresh:bool (same shape as workspace.get)"
+    },
+    "transition.list": {
+      "params": {},
+      "result": "{type,durationMs,minDurationMs,maxDurationMs,types:[{id,name,fixed,available}]}",
+      "notes": "engine_controller.cpp:496,873"
+    },
+    "transition.set": {
+      "params": {
+        "type": "string?",
+        "durationMs": "int?"
+      },
+      "result": "{type,durationMs,minDurationMs,maxDurationMs,types:[...]}",
+      "notes": "engine_controller.cpp:877; both optional (absent keeps current); durationMs within SceneCatalog::kMinDurationMs..kMaxDurationMs"
+    },
+    "hotkey.get": {
+      "params": {},
+      "result": "{bindings:[{action,arg?,code,ctrl,alt,shift,global}],results:[{status}],registered}",
+      "notes": "desktop_app.cpp:555"
+    },
+    "hotkey.set": {
+      "params": {
+        "bindings": "array"
+      },
+      "result": "{bindings:[...],results:[{status}],registered}",
+      "notes": "desktop_app.cpp:559; bindings = [{action,arg?,code,ctrl,alt,shift,global}] (fields read leniently in hotkeys.cpp:95 parse, which validates content)"
+    },
+    "platform.list": {
+      "params": {},
+      "result": "{platforms:[{id,name,verified,source,checked,note}]}",
+      "notes": "config_service.cpp:1276, platform_adapters.cpp:89"
+    },
+    "preset.check": {
+      "params": {
+        "id": "string",
+        "data": "object?"
+      },
+      "result": "{findings:[{level,code,a?,b?}]}",
+      "notes": "config_service.cpp:1282; id must be non-empty even for a draft; data = draft streamPreset doc (if present it is checked instead of the stored preset)"
+    },
+    "studio.get": {
+      "params": {},
+      "result": "{enabled,previewSceneId,programSceneId,swap,live,sharedCount,shared:[{name}]}",
+      "notes": "engine_controller.cpp:426,461"
+    },
+    "studio.set": {
+      "params": {
+        "enabled": "bool?",
+        "swap": "bool?"
+      },
+      "result": "{enabled,previewSceneId,programSceneId,swap,live,sharedCount,shared:[{name}]}",
+      "notes": "engine_controller.cpp:465; at least one of enabled/swap required"
+    },
+    "studio.setPreview": {
+      "params": {
+        "sceneId": "string"
+      },
+      "result": "{enabled,previewSceneId,programSceneId,swap,live,sharedCount,shared:[{name}]}",
+      "notes": "engine_controller.cpp:481"
+    },
+    "studio.transition": {
+      "params": {},
+      "result": "{enabled,previewSceneId,programSceneId,swap,live,sharedCount,shared:[{name}]}",
+      "notes": "engine_controller.cpp:489"
+    },
+    "obs.scan": {
+      "params": {
+        "path": "string?"
+      },
+      "result": "{error,profiles:[{key,name}],collections:[{key,name}]}",
+      "notes": "config_service.cpp:1895-1913; path max 2048, ''/absent = default OBS location"
+    },
+    "obs.preview": {
+      "params": {
+        "path": "string?",
+        "profile": "string?",
+        "collection": "string?"
+      },
+      "result": "{summary:{profile,collection,scenes,sources,ok,partial,unsupported,manual,truncated},entries:[{area,status,item,note}],profileError,collectionError,profileName,collectionName}",
+      "notes": "config_service.cpp:1916-1946; profile/collection = file/folder key from obs.scan (max 512); at least one required else invalid_params 'obs_nothing_selected'"
+    },
+    "obs.import": {
+      "params": {
+        "path": "string?",
+        "profile": "string?",
+        "collection": "string?"
+      },
+      "result": "{summary:{profile,collection,scenes,sources,ok,partial,unsupported,manual,truncated},entries:[{area,status,item,note}],profileError,collectionError,profileName,collectionName,profileId,collectionId}",
+      "notes": "config_service.cpp:1950-2062; same params as obs.preview; creates new items only"
+    },
+    "update.getState": {
+      "params": {},
+      "result": "{state,currentVersion,latestVersion,notes:[{text}],size,downloaded,errorCode,errorDetail,blockedReason,serverConfigured}",
+      "notes": "desktop_app.cpp:992,960; rejected if updates dir not configured"
+    },
+    "update.check": {
+      "params": {
+        "url": "string?"
+      },
+      "result": "{state,currentVersion,latestVersion,notes:[{text}],size,downloaded,errorCode,errorDetail,blockedReason,serverConfigured}",
+      "notes": "desktop_app.cpp:994; url max 2048, absent -> product default"
+    },
+    "update.download": {
+      "params": {},
+      "result": "{state,currentVersion,latestVersion,notes:[{text}],size,downloaded,errorCode,errorDetail,blockedReason,serverConfigured}",
+      "notes": "desktop_app.cpp:1000"
+    },
+    "update.cancel": {
+      "params": {},
+      "result": "{state,currentVersion,latestVersion,notes:[{text}],size,downloaded,errorCode,errorDetail,blockedReason,serverConfigured}",
+      "notes": "desktop_app.cpp:1002"
+    },
+    "update.apply": {
+      "params": {},
+      "result": "{state,currentVersion,latestVersion,notes:[{text}],size,downloaded,errorCode,errorDetail,blockedReason,serverConfigured}",
+      "notes": "desktop_app.cpp:1004; on success closes the app (WM_CLOSE) ; refused while on air"
+    },
+    "diag.crashInfo": {
+      "params": {},
+      "result": "{unclean,dumps,folder}",
+      "notes": "desktop_app.cpp:487"
+    },
+    "diag.openCrashFolder": {
+      "params": {},
+      "result": "{}",
+      "notes": "desktop_app.cpp:494; fixed folder, no params"
+    },
+    "diag.ackCrash": {
+      "params": {},
+      "result": "{}",
+      "notes": "desktop_app.cpp:501"
+    }
+  }
 }

@@ -5,7 +5,8 @@
 ## 1. 프로젝트 요약
 
 - 범용 방송 송출 프로그램(OBS Studio, XSplit, PRISM Live Studio와 같은 범주)을 **독립 제품**으로 개발한다. 특정 회사나 방송 플랫폼에 종속되지 않는 개인 독립 소프트웨어다.
-- `broadcast-studio`는 **개발 저장소 이름이며 최종 제품명이 아니다.**
+- 제품명(2026-12-20, D-87): 공식 영문명 **Onframe**, 공식 한글명 **온프레임**. Git 저장소명과 현재 개발 프로젝트명은 `broadcast-studio`다. **브랜드 적용(Phase 9.1 이후) 전까지 기존 실행 파일명과 내부 식별자(제품 ID·설치 경로·자격 증명 이름 등)를 유지한다.** 상표·도메인 중복 확인은 출시 전 별도.
+- 제품 성격: 특정 방송 플랫폼에 종속되지 않는 독립적인 범용 방송 제작 소프트웨어. 핵심 경쟁력은 **멀티 플랫폼 송출, 사용자 편의성, 독자적인 디자인**이다. 기존 방송 프로그램(OBS 등)에서는 기능과 사용 경험을 참고하되 디자인을 복제하지 않는다.
 - 개발은 세 사이클이다(D-38, D-71): **Cycle 1(Phase 0~8)** = 기능적으로 완성된 내부 개발 버전(기능 완성도·안정성, Phase 8은 기능 마무리·필수 회귀·Cycle 2 진입 준비), **Cycle 2(Phase 8 이후)** = 제품명·브랜드·디자인 시스템, UI·UX 전면 재설계, 고유 기능, 성능·자원 최적화, 홈페이지, 사용자 지원(장시간 안정성 시험 없음, 영향 범위 회귀는 유지), **Cycle 3(Cycle 1·2 완료 후, 별도 PC)** = 신규 PC 설치 검증, 종합 회귀, 장시간 송출·녹화, 누수 검증, 하드웨어·다중 모니터·고DPI·실제 플랫폼·실제 장치 검증, 알파·베타, 정식 출시. 상세는 [docs/10-roadmap.md](docs/10-roadmap.md).
 - Windows 데스크톱 우선, 멀티 플랫폼 동시 송출이 기본 기능, 기본 기능에 로그인 불필요, 별도 중계 서버 없음.
 - 현재 단계와 결정 사항: [docs/10-roadmap.md](docs/10-roadmap.md), [docs/11-decision-log.md](docs/11-decision-log.md)
@@ -38,6 +39,7 @@
 - 브라우저 독·필터·전환·단축키(Phase 5.5, D-61~66, [docs/30](docs/30-browser-dock-extensions.md)): 독은 `DockHost`만 만들고 UI와 **다른 WebView2 사용자 데이터 폴더**를 쓴다. 독 WebView에 메시지 브리지·호스트 객체·스크립트 주입을 추가하지 않는다(외부 페이지 = 비신뢰). 독 로그에는 출처(scheme://host)만 쓴다. 필터는 `core/scene/source_filters` 허용 목록(오디오·영상, 대상 종류 검사)만. 전환 중 장면 선택은 마지막 1개 대기, 전환 끝내기는 `obs_transition_set`(force_stop은 신호만). 전역 단축키는 사용자가 켠 것만 등록하고 종료 시 해제. UI 파일 수정은 개발 서버 시나리오 실행 중에 하지 않는다(HMR이 시험을 다시 시작시킴).
 - 자동 시험 입력(Phase 5.6, D-67): `diag.previewInput` 자동 드래그 중 실제 마우스 메시지는 버린다. 편집기 시험이 비결정적으로 실패하면 대기·재시도로 덮지 말고 `FOREIGN pointer` 로그부터 본다. 시험은 Git Bash `tests/harness/desktop/run-ui-test.sh`(PowerShell 불필요).
 - 스튜디오 모드(Phase 6.1, D-72·73, [docs/33](docs/33-phase6_1-studio-mode.md)): Program = 채널 0 전환 소스(송출·녹화는 캔버스만 읽음, 출력 구조 변경 금지), Preview는 미리보기 창 왼쪽 절반에만 직접 렌더한다(두 번째 캔버스·인코더 추가 금지). 편집 대상 장면은 `SceneCatalog::edit_scene_id()` 한 곳에서만 정의하고 편집기·소스 목록·상호작용이 이를 따른다. 스튜디오 모드의 `scene.select`는 Preview 지정이고 Program은 `studio.transition`만 바꾼다. 소스를 공유하면 속성·필터·오디오 변경이 Program에 반영되므로 `live`·`shared` 표시를 유지한다.
+- UI 번들·계약(Phase 9.0, D-88, [docs/37 §8](docs/37-cycle2-roadmap-proposal.md)): 시험 컴포넌트는 `ui/src/testing/TestLayer`에만 연결하고 제품 빌드(`npm run build`)에 넣지 않는다(시험 번들 `npm run build:test` → `dist-test/`). 새 명령은 `protocol.json` `contracts`(params·result)도 채운다(vitest가 UI 호출부와 대조). 컴포넌트는 가능하면 `app/actions.ts`의 액션을 쓴다. WebView2 `ProcessFailed` 복구는 렌더러 Reload·브라우저 재생성이며 WebView2/Edge 프로세스를 호스트가 종료하지 않는다.
 - OBS 설정 가져오기(Phase 6.2, D-74·75, [docs/34](docs/34-phase6_2-obs-import.md)): OBS 폴더는 읽기 전용, 변환기(`obs_import`)는 디스크에 쓰지 않고 저장은 `ConfigService::handle_obs`가 기존 검증·원자적 저장·롤백으로 **새 항목만** 만든다. 스트림 키·비밀 값·스크립트·플러그인은 가져오지 않고, 허용 목록 밖 소스·필터는 보고만 하며, 가져오는 동안 주소·경로를 열지 않는다. UI는 파일/폴더 이름만 보내고 호스트가 다시 훑어 연다. 자동 시험은 합성 OBS 폴더와 `--obs-config-dir`만 쓰고 **실제 OBS 설정은 승인 없이 열지 않는다**. 로그에는 개수만 쓴다.
 - 플랫폼 어댑터·송출 대상(Phase 6, D-69, [docs/32](docs/32-phase6-platform-adapters.md)): 플랫폼별 지식은 `native/src/platform_adapters.cpp`(카탈로그 + `preset.check` 검사)에만 둔다. 송출은 항상 서버 주소 + 스트림 키(`rtmp_custom`)이고 플랫폼 계정·OAuth를 요구하지 않는다. 공식 문서로 확인하지 못한 서버 주소·비트레이트·요구사항은 임의로 넣지 않고 "미검증"으로 표시한다(현재 서버 주소는 어느 플랫폼도 기본값 없음). 서버 주소에 `user:pass@`·`?`·`#`·공백 금지(키가 설정·내보내기·로그로 새는 것 방지). RTMPS 인증서 검증은 항상 켜져 있고 끄는 옵션을 만들지 않는다. 실제 외부 플랫폼 송출은 사용자 승인 없이 하지 않는다.
 - WebView2 시작(Phase 6.0, D-70, [docs/32 §1](docs/32-phase6-platform-adapters.md)): 초기화 실패는 단계(`runtime-check`·`environment`·`controller`)와 HRESULT를 기록하고, 런타임 미설치와 초기화 실패를 구분한다. 재시도는 허용 목록의 일시적 HRESULT만 최대 2회(로그에 원인 유지)이며 무조건 재시도로 원인을 숨기지 않는다. 이전 실행 로그는 `desktop.log.prev`로 보존한다. 사용자 데이터·쿠키·자격 증명·WebView2/Edge 프로세스를 임의로 지우거나 종료하지 않는다. 시작 안정성 시험: `tests/harness/desktop/webview-launch-stress.py`.
@@ -92,6 +94,13 @@ Git 스테이징·커밋·푸시는 **프로젝트 소유자가 직접 관리한
 - VS Code, Claude Code, SourceTree는 모두 `I:\projects\broadcast-studio`를 사용한다.
 - 릴리스 생성, 외부 배포, 외부 서버 생성, 유료 서비스 신청, 외부 이슈 등록(OBS 업스트림 포함)을 하지 않는다.
 
+## 9.1 응답 언어 (2026-12-20)
+
+- 사용자와의 모든 대화, 진행 상황, 질문, 완료 보고는 **한국어**로 작성한다.
+- 서브에이전트가 영어로 보고하더라도 최종 사용자 보고는 한국어로 정리한다.
+- 컨텍스트 압축 및 세션 초기화(`/clear`) 이후에도 이 규칙을 유지한다.
+- 예외: 코드, 기술 용어, 파일명, 명령어, 원문 오류 메시지.
+
 ## 10. 문서 언어
 
 - 내부 문서와 README는 한국어로 작성하고, 기술 용어와 소스코드 식별자는 영어 원문을 병기한다.
@@ -103,7 +112,7 @@ Cycle 2에서 UI·UX를 전면 재설계한다. Cycle 1 코드는 **UI 계층만
 - UI와 엔진 로직을 분리한다. 미디어 엔진, 애플리케이션 상태, UI 컴포넌트, 테마, 플랫폼 연동을 별도 계층으로 둔다. UI는 명령/이벤트로만 엔진과 통신한다.
 - UI 컴포넌트는 재사용 가능하게 만든다. 레이아웃 변경이 방송 엔진·상태 로직에 영향을 주지 않게 한다.
 - 색상·글꼴·크기·간격은 **디자인 토큰**으로 관리하고 컴포넌트에 값을 직접 쓰지 않는다. 라이트·다크 테마 확장을 고려한다.
-- 제품명·브랜드 문자열·로고는 한 곳에서 정의하고 하드코딩을 최소화한다(현재 이름 `broadcast-studio`는 임시).
+- 제품명·브랜드 문자열·로고는 한 곳에서 정의하고 하드코딩을 최소화한다(공식 제품명 Onframe/온프레임은 확정이나 브랜드 적용 전까지 현재 개발 이름 `broadcast-studio`와 내부 식별자를 유지한다, D-87).
 - 특정 플랫폼 전용 UI·로직이 공통 기능에 침투하지 않게 한다. FLEXTV는 여러 지원 플랫폼 중 하나로만 취급한다. 특정 플랫폼 계정을 강제로 요구하지 않는다.
 - 외부 방송 도우미는 표준 Browser Source·Browser Dock으로 연동한다.
 - OBS는 미디어 엔진·기능 구현의 **참고 대상**이다. 디자인이나 사용자 경험을 그대로 복제하지 않는다.

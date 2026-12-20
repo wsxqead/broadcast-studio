@@ -2,6 +2,7 @@ import { createContext, useContext, type Dispatch } from 'react';
 import type { Bridge } from '../protocol/bridge';
 import type { Command, ConfigKind } from '../protocol/types';
 import type { Action, AppState } from '../state/store';
+import type { Actions } from './actions';
 
 export interface AppContextValue {
   bridge: Bridge;
@@ -9,6 +10,8 @@ export interface AppContextValue {
   dispatch: Dispatch<Action>;
   /** Sends a command; on failure adds a notice and resolves false. Never shows success by itself. */
   run: (cmd: Command, params?: Record<string, unknown>) => Promise<boolean>;
+  /** Typed user intents (scene select, output start, audio ...) over `run`; see app/actions.ts. */
+  actions: Actions;
   /** A modal dialog covers the window: the native preview is hidden (airspace). */
   overlayOpen: boolean;
   /** User switch "preview on/off" (rendering of the preview only; program output is unaffected). */

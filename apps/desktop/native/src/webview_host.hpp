@@ -13,6 +13,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include <windows.h>
 #include <wrl.h>
@@ -25,6 +26,7 @@ public:
 		std::wstring user_data_dir; // WebView2 profile folder
 		std::wstring ui_dir;        // static mode: folder with index.html
 		std::wstring dev_url;       // dev mode when not empty
+		std::string simulate_ui_crash; // test only (dev build): "render" | "browser", once after the first page load
 		int simulate_failure = 0;   // test only: N>0 = first N attempts fail transiently, -1 = runtime missing (mock)
 	};
 	using MessageFn = std::function<void(const std::string &utf8_json)>;
@@ -39,6 +41,8 @@ public:
 	};
 	// Timer id of the bounded retry (the owner forwards WM_TIMER with this id to retry_now()).
 	static constexpr UINT_PTR kRetryTimerId = 0x57560001;
+	// Timer id of the deferred recovery after the browser process died (Phase 9.0).
+	static constexpr UINT_PTR kRecoverTimerId = 0x57560002;
 
 	bool create(HWND parent, const Config &config, MessageFn on_message, ReadyFn on_ready);
 	void set_bounds(const RECT &rc);
@@ -46,6 +50,9 @@ public:
 	void close();
 	void stop_retries() { closing_ = true; } // the program is closing: no retry, no failure box
 	void retry_now(); // owner: WM_TIMER with kRetryTimerId
+	void recover_now(); // owner: WM_TIMER with kRecoverTimerId
+	// True while the UI browser is being created again after it died (not the first start).
+	bool recovering() const { return recovering_; }
 	const Failure &failure() const { return failure_; }
 	bool ready() const { return webview_ != nullptr; }
 	bool dev_mode() const { return !config_.dev_url.empty(); }
@@ -58,6 +65,8 @@ private:
 	void configure();
 	void start_environment();
 	void fail(const char *stage, HRESULT hr, bool runtime_missing);
+	void on_process_failed(int kind, int exit_code, const std::string &description);
+	bool recovery_allowed();
 
 	Config config_;
 	std::wstring origin_;
@@ -71,5 +80,8 @@ private:
 	Failure failure_;
 	int attempt_ = 0;
 	bool closing_ = false;
+	bool recovering_ = false;
+	bool crash_simulated_ = false;
+	std::vector<ULONGLONG> recoveries_; // tick counts of recent automatic recoveries (bounded budget)
 	ULONGLONG t_create_ = 0;
 };

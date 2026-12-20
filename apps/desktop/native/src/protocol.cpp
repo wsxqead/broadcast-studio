@@ -310,6 +310,16 @@ int self_test(const std::string &protocol_json_path)
 		      "native command list == protocol.json commands");
 		check(list_from("events") == std::set<std::string>(evts.begin(), evts.end()),
 		      "native event list == protocol.json events");
+		// Phase 9.0: every command has a parameter contract (params object + result text).
+		OBSDataAutoRelease contracts = obs_data_get_obj(spec, "contracts");
+		size_t missing = 0;
+		for (const auto &c : cmds) {
+			OBSDataAutoRelease entry = contracts ? obs_data_get_obj(contracts, c.c_str()) : nullptr;
+			OBSDataAutoRelease params = entry ? obs_data_get_obj(entry, "params") : nullptr;
+			if (!entry || !params || !obs_data_has_user_value(entry, "result"))
+				++missing;
+		}
+		check(contracts != nullptr && missing == 0, "protocol.json has a params/result contract for every command");
 	}
 
 	// 2. Envelope validation

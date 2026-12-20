@@ -3,7 +3,7 @@ import { useApp } from '../app/context';
 import { useT } from '../i18n';
 import type { SceneItem } from '../protocol/types';
 import { AddSourceDialog } from './AddSourceDialog';
-import { DEV_SHOT_EVENT } from './DevShot';
+import { DEV_SHOT_EVENT } from '../app/devEvents';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { ContextMenu, type MenuItem } from './ui/Menu';
@@ -37,6 +37,7 @@ export function SourcePanel() {
 
   // Diagnostics (?shot=addSource|menu): open the state a capture script asks for.
   useEffect(() => {
+    if (!(import.meta.env.DEV || import.meta.env.MODE === 'test-bundle')) return undefined; // diagnostics only
     const on = (e: Event) => {
       const shot = (e as CustomEvent<string>).detail;
       if (shot === 'addSource') setDialog({ kind: 'add' });
