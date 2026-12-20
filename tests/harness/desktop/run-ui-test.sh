@@ -9,11 +9,19 @@
 # stops only the processes it started, prints the summary lines.
 set -u
 test_name=$1; mode=$2; work=$3; fresh=${4:-}
+# PURGE_AFTER=1 (last mode of a sequence): on exit and on errors delete the test keys of this
+# run's settings scope only (the app does it from app.json credentialScope).
+cleanup_keys() {
+  if [ "${PURGE_AFTER:-}" = "1" ] && [ -d "$work/settings" ]; then
+    "$exe" --purge-credentials --settings-dir "$(cygpath -w "$work/settings")" --log "$(cygpath -w "$work/purge-after.log")" </dev/null >/dev/null 2>&1
+  fi
+}
+trap cleanup_keys EXIT
 exe="$BS_PREVIEW/runtime/bin/64bit/broadcast-studio-desktop.exe"
 timeout_s=${TIMEOUT_S:-300}
 mkdir -p "$work/recordings"
 if [ "$fresh" = "--fresh" ] && [ -d "$work/settings" ]; then
-  "$exe" --purge-credentials --settings-dir "$(cygpath -w "$work/settings")" --log "$(cygpath -w "$work/purge.log")" >/dev/null 2>&1
+  "$exe" --purge-credentials --settings-dir "$(cygpath -w "$work/settings")" --log "$(cygpath -w "$work/purge.log")" </dev/null >/dev/null 2>&1
   rm -rf "$work/settings"
 fi
 log="$work/$test_name-$mode.log"; rm -f "$log"

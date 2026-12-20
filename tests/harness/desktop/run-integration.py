@@ -543,7 +543,17 @@ def analysis():
     print("\n".join(lines[: 12 + len([1 for r in results if not r[0]])]))
 
 
+def purge_own_keys():
+    # Only the scope of THIS run's settings folder (app.json credentialScope); runs on exit and on errors.
+    settings = os.path.join(WORK, "settings")
+    if os.path.isdir(settings) and os.path.exists(EXE):
+        subprocess.run([EXE, "--purge-credentials", "--settings-dir", settings, "--log", os.path.join(WORK, "purge-after.log")],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=os.path.dirname(EXE))
+
+
 try:
     main()
 finally:
     stop_all()
+    if not args.analyze_only:
+        purge_own_keys()

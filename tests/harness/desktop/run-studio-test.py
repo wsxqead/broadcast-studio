@@ -21,6 +21,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--mode", type=int, default=1)
 ap.add_argument("--work", required=True)
 ap.add_argument("--fresh", action="store_true")
+ap.add_argument("--purge-after", action="store_true")  # use on the last mode of a sequence; runs on exit and on errors
 ap.add_argument("--timeout", type=int, default=240)
 args = ap.parse_args()
 PREVIEW, MTX, FFBIN, UI = (os.environ[k] for k in ("BS_PREVIEW", "BS_MEDIAMTX_EXE", "BS_FFMPEG_BIN", "BS_UI_DIR"))
@@ -117,6 +118,10 @@ try:
 finally:
     for n in list(procs):
         stop(n)
+    if args.purge_after and os.path.isdir(SET):
+        # Only the scope of this run's settings folder (app.json credentialScope).
+        subprocess.run([EXE, "--purge-credentials", "--settings-dir", SET, "--log", os.path.join(WORK, "purge-after.log")],
+                       stdin=subprocess.DEVNULL, capture_output=True)
 
 
 def log_lines(pat):

@@ -54,6 +54,8 @@ try {
 	$left = @(Get-Process obs-browser-page -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($runtime, 'OrdinalIgnoreCase') })
 } finally {
 	& (Join-Path $Preview 'tools\servers.ps1') stop | Out-Null
+	# On exit and on errors: this settings folder's scope only (Phase 5.4, done by the app).
+	if ($CleanupCredentials -and (Test-Path $settings)) { Remove-TestKeys | Out-Null }
 }
 
 $lines = Get-Content $log -Encoding utf8
@@ -76,7 +78,3 @@ $out = @(
 $out | Set-Content -Encoding utf8 $summary
 $out | Select-Object -First 6
 
-if ($CleanupCredentials) {
-	# Fake test keys of this settings folder only (Phase 5.4: done by the app, scope-limited).
-	Remove-TestKeys
-}

@@ -206,6 +206,10 @@ try:
 finally:
     for n in list(procs):
         stop(n)
+    if args.purge_after and os.path.isdir(SET):
+        # Runs on exit and on errors; only the scope of this run's settings folder.
+        subprocess.run([EXE, "--purge-credentials", "--settings-dir", SET, "--log", os.path.join(WORK, "purge-after.log")],
+                       stdin=subprocess.DEVNULL, capture_output=True)
 
 
 def lines(pat):
@@ -289,6 +293,4 @@ if args.mode == 1:
     if not (r1 and r2):
         bad.append("frames")
 
-if args.purge_after:
-    run([EXE, "--purge-credentials", "--settings-dir", SET, "--log", os.path.join(WORK, "purge-after.log")])
 print("OVERALL:", "PASS" if not bad else f"FAIL {bad}")

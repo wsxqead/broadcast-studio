@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Onframe 브랜드 시안 C — 커스텀 워드마크</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<style>
+:root{--font-head:'Archivo',"Pretendard Variable",Pretendard,"Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;--font-body:"Pretendard Variable",Pretendard,"Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;--font-mono:'IBM Plex Mono',ui-monospace,monospace;--r1:4px;--r2:8px;--hw:800;--hls:-.02em}
+[data-theme=light]{--bg0:#E9E7E2;--bg1:#F7F6F3;--bg2:#FFFFFF;--line:#CFCBC3;--tx:#15171A;--tx2:#5E625F;--brand:#15171A;--brandTx:#F7F6F3;--acc:#E85A00;--live:#D92B38;--warn:#A86A10;--recon:#B8520A;--err:#C42235;--ok:#12805A}
+[data-theme=dark]{--bg0:#121314;--bg1:#1A1C1E;--bg2:#232629;--line:#33373B;--tx:#ECEAE6;--tx2:#9A9D9A;--brand:#ECEAE6;--brandTx:#121314;--acc:#FF6A13;--live:#FF4B55;--warn:#F5B83D;--recon:#FF9142;--err:#FF6B7A;--ok:#3DDC97}
+
+
+*{box-sizing:border-box;margin:0}
+html{scroll-behavior:smooth}
+body{background:var(--bg0);color:var(--tx);font-family:var(--font-body);line-height:1.6;font-size:16px}
+a{color:inherit}
+.wrap{max-width:1180px;margin:0 auto;padding:0 28px}
+nav.top{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg0) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+nav.top .wrap{display:flex;align-items:center;gap:22px;height:54px;font-size:14px}
+nav.top a{text-decoration:none;color:var(--tx2)} nav.top a:hover{color:var(--tx)}
+nav.top .sp{flex:1}
+.pill{border:1px solid var(--line);background:var(--bg1);color:var(--tx);border-radius:99px;padding:6px 14px;font:inherit;font-size:13px;cursor:pointer}
+.pill:hover{border-color:var(--brand)}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+section{padding:72px 0;border-bottom:1px solid var(--line)}
+h2{font-family:var(--font-head);font-size:28px;letter-spacing:-.01em;margin-bottom:8px}
+.lead{color:var(--tx2);max-width:62ch;margin-bottom:36px}
+.grid{display:grid;gap:18px}
+.card{background:var(--bg1);border:1px solid var(--line);border-radius:var(--r2);padding:26px}
+.muted{color:var(--tx2)} .small{font-size:13px}
+.hero{padding:88px 0 72px}
+.hero h1{font-family:var(--font-head);font-weight:var(--hw);font-size:clamp(40px,6vw,76px);line-height:1.04;letter-spacing:var(--hls);margin:30px 0 18px;max-width:16ch}
+.hero p{color:var(--tx2);max-width:60ch;font-size:18px}
+.lockup{display:flex;align-items:center;gap:16px}
+.lockup .wm{font-size:44px}
+.concept{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:44px}
+.concept div{border-top:2px solid var(--brand);padding-top:12px;font-size:14px;color:var(--tx2)}
+.concept b{display:block;color:var(--tx);font-size:15px;margin-bottom:2px}
+.logo-board{display:grid;grid-template-columns:1.3fr 1fr;gap:18px}
+.tile{border-radius:var(--r2);display:flex;align-items:center;justify-content:center;padding:34px;min-height:200px;border:1px solid var(--line)}
+.tile.d{background:#0c0f14;color:#eef1f6;--tx:#eef1f6} .tile.l{background:#f6f7f9;color:#11151c;--tx:#11151c} .tile.b{background:var(--brand);color:var(--brandTx)}
+.tile .wm{font-size:38px}
+.icons{display:flex;align-items:flex-end;gap:22px;flex-wrap:wrap}
+.icons figure{text-align:center;font-size:12px;color:var(--tx2)}
+.icons figure svg{display:block;margin:0 auto 6px}
+.sw{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px}
+.sw .c{border-radius:var(--r2);overflow:hidden;border:1px solid var(--line);background:var(--bg1)}
+.sw .c i{display:block;height:84px}
+.sw .c div{padding:10px 12px;font-size:13px} .sw b{display:block;font-size:14px}
+.sw code{font-family:var(--font-mono);font-size:12px;color:var(--tx2)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.pair>div{background:var(--bg0);color:var(--tx);border:1px solid var(--line);border-radius:var(--r2);padding:24px;display:grid;gap:18px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.type1{font-family:var(--font-head);font-size:54px;line-height:1.1;letter-spacing:var(--hls);font-weight:var(--hw)}
+.scale div{display:flex;align-items:baseline;gap:18px;padding:8px 0;border-bottom:1px dashed var(--line)}
+.scale span{width:120px;font-size:12px;color:var(--tx2);font-family:var(--font-mono);flex:none}
+.slogans{display:grid;gap:14px}
+.slogans div{font-family:var(--font-head);font-size:26px;padding:16px 0;border-bottom:1px solid var(--line);letter-spacing:var(--hls)}
+.slogans small{display:block;font-family:var(--font-body);font-size:13px;color:var(--tx2);letter-spacing:0}
+.stagewrap{overflow:auto;border-radius:var(--r2);border:1px solid var(--line)}
+.app{min-width:1040px;height:640px}
+footer{padding:40px 0;color:var(--tx2);font-size:13px}
+@media(max-width:820px){.logo-board,.pair,.concept{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+.btn{font:inherit;font-size:13px;font-weight:600;border-radius:var(--r1);padding:8px 14px;border:1px solid transparent;cursor:pointer;display:inline-flex;align-items:center;gap:7px;color:var(--tx);background:transparent;white-space:nowrap}
+.btn.pri{background:var(--brand);color:var(--brandTx)} .btn.pri:hover{filter:brightness(1.08)}
+.btn.sec{background:var(--bg2);border-color:var(--line)} .btn.sec:hover{border-color:var(--brand)}
+.btn.gho:hover{background:var(--bg2)}
+.btn.dan{background:color-mix(in srgb,var(--live) 16%,transparent);color:var(--live);border-color:color-mix(in srgb,var(--live) 45%,transparent)}
+.btn.sm{padding:4px 9px;font-size:12px} .btn.ic{padding:5px 7px}
+.btn:disabled{opacity:.45;cursor:default}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:3px 9px;border-radius:99px;background:color-mix(in srgb,var(--c) 15%,transparent);color:var(--c);white-space:nowrap}
+.badge::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--c)}
+.s-idle{--c:var(--tx2)} .s-connecting{--c:var(--warn)} .s-live{--c:var(--live)} .s-reconnecting{--c:var(--recon)} .s-error{--c:var(--err)}
+.s-error.badge::before{border-radius:2px}
+.mon.ring.s-error{border-style:dashed}
+.s-live.badge::before{animation:pulse 1.6s infinite} .s-connecting.badge::before,.s-reconnecting.badge::before{animation:blink 1s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--c) 30%,transparent)}}
+@keyframes blink{50%{opacity:.25}}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--c);flex:none}
+.sw-toggle{width:34px;height:20px;border-radius:99px;background:var(--bg2);border:1px solid var(--line);position:relative;cursor:pointer;padding:0}
+.sw-toggle::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--tx2);transition:left .15s}
+.sw-toggle.on{background:var(--brand);border-color:var(--brand)} .sw-toggle.on::after{left:16px;background:var(--brandTx)}
+
+.app{background:var(--bg0);color:var(--tx);font-family:var(--font-body);font-size:13px;display:grid;grid-template-rows:46px 1fr 28px;position:relative}
+.app .bar{display:flex;align-items:center;gap:10px;padding:0 12px;background:var(--bg1);border-bottom:1px solid var(--line)}
+.app .bar .sp{flex:1}
+.app .bar .mini{display:flex;align-items:center;gap:8px;font-weight:700}
+.app .bar .chip{font-size:12px;color:var(--tx2);border:1px solid var(--line);border-radius:var(--r1);padding:4px 10px;background:var(--bg2)}
+.app .stat{display:flex;align-items:center;gap:18px;padding:0 12px;background:var(--bg1);border-top:1px solid var(--line);font-size:12px;color:var(--tx2)}
+.app .stat b{color:var(--tx);font-weight:600}
+.app .body{display:flex;min-height:0}
+.app .col{display:flex;flex-direction:column;min-height:0;min-width:0}
+.pnl{background:var(--bg1);border:1px solid var(--line);border-radius:var(--r2);display:flex;flex-direction:column;min-height:0;min-width:0}
+.pnl>h3{font-size:12px;font-weight:700;padding:9px 12px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;color:var(--tx2)}
+.pnl>h3 .sp{flex:1}
+.lst{overflow:auto;padding:6px;display:grid;gap:2px;align-content:start}
+.lst .it{padding:6px 9px;border-radius:var(--r1);display:flex;align-items:center;gap:8px}
+.lst .it.sel{background:color-mix(in srgb,var(--brand) 18%,transparent);color:var(--tx)}
+.lst .it span.k{width:14px;height:14px;border-radius:4px;background:var(--bg2);border:1px solid var(--line);flex:none}
+.prevbox{flex:1;min-height:0;padding:10px;display:flex}
+.prev{flex:1;position:relative;border-radius:var(--r1);overflow:hidden;background:#05070a;display:flex;align-items:center;justify-content:center;border:1px solid var(--line)}
+.prev .fr{aspect-ratio:16/9;max-width:100%;max-height:100%;width:100%;position:relative;background:radial-gradient(120% 90% at 20% 10%,#2a3350 0,#10131c 60%),#10131c;overflow:hidden;container-type:size}
+.prev .cam{position:absolute;left:8%;bottom:0;width:34%;height:78%;border-radius:50% 50% 0 0/38% 38% 0 0;background:linear-gradient(#8a7360,#4b3a31);opacity:.9}
+.prev .cam::before{content:"";position:absolute;left:30%;top:-26%;width:40%;aspect-ratio:1;border-radius:50%;background:#a68a74}
+.prev .game{position:absolute;right:5%;top:8%;width:46%;height:56%;border-radius:8px;background:linear-gradient(135deg,var(--brand),transparent 70%),#1b2236;border:1px solid rgba(255,255,255,.14)}
+.prev .ov{position:absolute;right:5%;bottom:8%;font-size:max(10px,2.2cqw);color:#fff;background:rgba(0,0,0,.5);padding:.5em .9em;border-radius:6px}
+.prev .tag{position:absolute;left:10px;top:10px;display:flex;gap:6px}
+.mix{display:flex;gap:16px;padding:8px 14px;align-items:center;flex:none}
+.mix .ch{flex:1;display:grid;gap:4px;font-size:11px;color:var(--tx2)}
+.mix .m{height:6px;border-radius:3px;background:var(--bg2);overflow:hidden;position:relative}
+.mix .m i{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,var(--ok),var(--warn) 80%,var(--live));border-radius:3px}
+.mon{width:30px;height:30px;border-radius:8px;border:1px solid var(--line);background:var(--bg2);display:grid;place-items:center;font-weight:700;font-size:11px;color:var(--tx);flex:none;position:relative}
+.mon.ring{border:2px solid var(--c);background:var(--bg2)}
+.mon.s-live.ring{box-shadow:0 0 0 3px color-mix(in srgb,var(--c) 22%,transparent)}
+.mon.s-connecting.ring,.mon.s-reconnecting.ring{animation:blink 1s infinite}
+.grab{position:absolute;z-index:3}
+.grab:hover,.grab.on{background:var(--brand);opacity:.7}
+.det{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;font-size:11.5px;color:var(--tx2);padding:6px 4px 2px}
+.det b{color:var(--tx);font-weight:600;float:right}
+.det .full{grid-column:1/-1}
+.toast{position:absolute;left:50%;bottom:40px;transform:translateX(-50%);background:var(--tx);color:var(--bg0);padding:8px 14px;border-radius:99px;font-size:12px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:9}
+.toast.show{opacity:1}
+
+
+.rrow{display:grid;grid-template-columns:30px 1fr auto;gap:9px;align-items:center;padding:5px 6px;border-radius:var(--r1);cursor:pointer}
+.rrow:hover{background:var(--bg2)} .rrow.open{background:var(--bg2)}
+.rrow .nm{display:grid;line-height:1.2;min-width:0} .rrow .nm b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.rrow .nm span{font-size:11px;color:var(--c)}
+.rrow .det{grid-column:1/-1}
+.rrow .sw-toggle.on{background:var(--live);border-color:var(--live)}
+.rrow .sw-toggle.on::after{background:#fff}
+.rrow .sw-toggle.mid{background:color-mix(in srgb,var(--c) 40%,var(--bg2));border-color:var(--c)}
+.coll .ttl,.coll>h3 .sp{display:none} .coll>h3{flex-direction:column;padding:8px 4px}
+.coll .rrow{grid-template-columns:30px;justify-content:center} .coll .rrow>*:not(.mon){display:none}
+.app .bar .mini span{font-size:13px}
+
+.wmk{display:block;color:var(--tx)}.tile.b .wmk{color:var(--brandTx)}.mono1{--brand:currentColor;--acc:currentColor}.tilerow{display:flex;gap:22px;align-items:center;flex-wrap:wrap}.dont{display:grid;gap:8px;margin-top:20px;font-size:14px}.dont li{color:var(--tx2)}.dont b{color:var(--tx)}
+</style></head>
+<body data-theme="light">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><symbol id="wm" viewBox="-2 2 316 62"><g fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="miter"><circle cx="20" cy="40" r="15.5"/><path d="M52 60V20M52 40a16 16 0 0 1 32 0V60"/><path d="M106 60V24a14 14 0 0 1 14-14h2"/><path d="M96 24H122" stroke="var(--acc)"/><path d="M130 60V20M130 38A14 14 0 0 1 144 24"/><circle cx="172" cy="40" r="15.5"/><path d="M187.5 20V60"/><path d="M204 60V20M204 38a14 14 0 0 1 28 0V60M232 38a14 14 0 0 1 28 0V60"/><path d="M276 40H307.5A15.5 15.5 0 1 0 303.5 50.3"/></g></symbol>
+<symbol id="mk" viewBox="0 0 64 64"><circle cx="17" cy="45" r="12.5" fill="none" stroke="currentColor" stroke-width="9"/><path d="M47 62V28a15 15 0 0 1 15-15" fill="none" stroke="currentColor" stroke-width="9" transform="translate(-2 0)"/><path d="M30 30H60" fill="none" stroke="var(--acc)" stroke-width="8"/></symbol>
+<symbol id="ic" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#15171A"/><g transform="translate(7 7) scale(.78)" color="#ECEAE6"><use href="#mk"/></g></symbol></defs></svg>
+<nav class="top"><div class="wrap"><span class="lockup" style="gap:10px"><svg class="wmk" width="76" height="15" viewBox="-2 2 316 62" role="img" aria-label="Onframe 워드마크"><use href="#wm"/></svg></span><a href="#logo">로고</a><a href="#color">컬러</a><a href="#type">타이포</a><a href="#ui">UI 요소</a><a href="#app">화면 적용</a><a href="#slogan">슬로건</a><span class="sp"></span><a href="index.html">← 시안 비교</a><button class="pill" onclick="document.body.dataset.theme=document.body.dataset.theme==='dark'?'light':'dark'">페이지 다크/라이트</button></div></nav>
+<header class="hero"><div class="wrap"><div class="lockup"><svg class="wmk" width="265" height="52" viewBox="-2 2 316 62" role="img" aria-label="Onframe 워드마크"><use href="#wm"/></svg></div><h1>글자가 곧 로고입니다</h1><p>“onframe” 소문자 일곱 글자를 같은 굵기의 선으로 직접 그렸습니다. 글자마다 서체 기본값이 아니라 원·직선·반원만으로 구성했고, f의 가로획 한 줄만 주황으로 뽑았습니다. 그 한 줄이 로고, 앱 아이콘, 강조의 모든 자리에서 같은 역할을 합니다.</p><div class="concept"><div><b>같은 굵기, 같은 원</b>o·a·e는 같은 원에서, n·m·r은 같은 아치에서 나왔습니다. 글자 사이에 규칙이 보이는 것이 곧 정밀함입니다.</div><div><b>주황 한 줄</b>f의 가로획만 주황입니다. 심볼이 필요한 자리는 o와 f를 이 한 획으로 묶은 합자로 대신합니다.</div><div><b>모노크롬 우선</b>본색 바탕과 먹색 글자가 기본입니다. 색은 주황 하나뿐이라 상태 색과 구분이 쉽습니다.</div></div></div></header>
+<section id="logo"><div class="wrap"><h2>로고</h2><p class="lead">주 로고는 워드마크 자체입니다. 좁은 자리(앱 아이콘·아바타·파비콘)는 o와 f를 주황 획으로 이은 합자를 씁니다. 제품 표기는 “Onframe”(대문자 O)이고, 로고 안에서는 소문자 형태만 씁니다.</p><div class="logo-board"><div class="tile d" data-theme="dark" style="min-height:260px;font-size:0"><svg class="wmk" width="357" height="70" viewBox="-2 2 316 62" role="img" aria-label="Onframe 워드마크"><use href="#wm"/></svg></div><div class="grid"><div class="tile l" data-theme="light"><svg class="wmk" width="234" height="46" viewBox="-2 2 316 62" role="img" aria-label="Onframe 워드마크"><use href="#wm"/></svg></div><div class="tile d" data-theme="dark"><svg class="wmk" width="234" height="46" viewBox="-2 2 316 62" role="img" aria-label="Onframe 워드마크"><use href="#wm"/></svg></div></div></div><div class="grid" style="grid-template-columns:1fr 1fr;margin-top:18px"><div class="tile b" style="--tx:var(--brandTx);color:var(--brandTx)"><span class="mono1" style="display:inline-flex;color:var(--brandTx)"><svg class="wmk" width="234" height="46" viewBox="-2 2 316 62" role="img" aria-label="Onframe 워드마크"><use href="#wm"/></svg></span></div><div class="card"><div class="icons"><svg width="128" height="128" viewBox="0 0 64 64" role="img" aria-label="앱 아이콘" style="--acc:#FF6A13"><use href="#ic"/></svg><div style="display:flex;gap:18px;align-items:flex-end"><figure><svg width="96" height="96" viewBox="0 0 64 64" role="img" aria-label="앱 아이콘" style="--acc:#FF6A13"><use href="#ic"/></svg>96px</figure><figure><svg width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="앱 아이콘" style="--acc:#FF6A13"><use href="#ic"/></svg>64px</figure><figure><svg width="40" height="40" viewBox="0 0 64 64" role="img" aria-label="앱 아이콘" style="--acc:#FF6A13"><use href="#ic"/></svg>40px</figure><figure><svg width="24" height="24" viewBox="0 0 64 64" role="img" aria-label="앱 아이콘" style="--acc:#FF6A13"><use href="#ic"/></svg>24px</figure><figure><svg width="16" height="16" viewBox="0 0 64 64" role="img" aria-label="앱 아이콘" style="--acc:#FF6A13"><use href="#ic"/></svg>16px</figure></div></div><p class="small muted" style="margin-top:14px">응용프로그램 아이콘: 128px 기준과 96·64·40·24·16px 축소. 둥근 사각형 판은 Windows 아이콘 관례를 따르며 심볼 단독 윤곽은 판 없이도 유지됩니다.</p></div></div><div class="grid" style="grid-template-columns:1fr 1fr;margin-top:18px"><div class="tile d" data-theme="dark" style="min-height:120px"><span class="mono1" style="display:inline-flex;gap:16px;align-items:center;color:#fff"><svg width="40" height="40" viewBox="0 0 64 64" role="img" aria-label="Onframe 심볼" ><use href="#mk"/></svg><svg width="28" height="28" viewBox="0 0 64 64" role="img" aria-label="Onframe 심볼" ><use href="#mk"/></svg><svg width="20" height="20" viewBox="0 0 64 64" role="img" aria-label="Onframe 심볼" ><use href="#mk"/></svg><svg width="16" height="16" viewBox="0 0 64 64" role="img" aria-label="Onframe 심볼" ><use href="#mk"/></svg></span></div><div class="tile l" data-theme="light" style="min-height:120px"><span class="mono1" style="display:inline-flex;gap:16px;align-items:center;color:#111"><svg width="40" height="40" viewBox="0 0 64 64" role="img" aria-label="Onframe 심볼" ><use href="#mk"/></svg><svg width="28" height="28" viewBox="0 0 64 64" role="img" aria-label="Onframe 심볼" ><use href="#mk"/></svg><svg width="20" height="20" viewBox="0 0 64 64" role="img" aria-label="Onframe 심볼" ><use href="#mk"/></svg><svg width="16" height="16" viewBox="0 0 64 64" role="img" aria-label="Onframe 심볼" ><use href="#mk"/></svg></span></div></div><p class="small muted" style="margin-top:10px">아래 두 칸: 한 색으로만 찍는 경우(영수증·각인·워터마크)와 심볼 40·28·20·16px 축소.</p></div></section>
+<section id="color"><div class="wrap"><h2>컬러</h2><p class="lead">본·먹 두 색이 기본이고 색은 주황 하나입니다. 주황은 f의 가로획과 아주 드문 강조에만 씁니다. 방송 중 빨강과 헷갈리지 않도록 상태 색은 별도 체계를 유지합니다.</p><div class="sw"><div class="c"><i style="background:#121314"></i><div><b>Graphite</b><code>#121314</code><br><span class="muted">다크 바탕</span></div></div><div class="c"><i style="background:#E9E7E2"></i><div><b>Bone</b><code>#E9E7E2</code><br><span class="muted">라이트 바탕</span></div></div><div class="c"><i style="background:#F7F6F3"></i><div><b>Paper</b><code>#F7F6F3</code><br><span class="muted">라이트 패널</span></div></div><div class="c"><i style="background:#15171A"></i><div><b>Ink</b><code>#15171A</code><br><span class="muted">글자·브랜드(라이트)</span></div></div><div class="c"><i style="background:#FF6A13"></i><div><b>Signal Orange</b><code>#FF6A13</code><br><span class="muted">강조 획(다크)</span></div></div><div class="c"><i style="background:#E85A00"></i><div><b>Orange Deep</b><code>#E85A00</code><br><span class="muted">강조 획(라이트)</span></div></div><div class="c"><i style="background:#9A9D9A"></i><div><b>Steel</b><code>#9A9D9A</code><br><span class="muted">보조 글자</span></div></div><div class="c"><i style="background:#FF4B55"></i><div><b>Live</b><code>#FF4B55</code><br><span class="muted">방송 중 상태</span></div></div></div><p class="small muted" style="margin-top:14px">글자 대비(WCAG 상대 휘도 계산값, 앱 실측 아님): 다크 글자 / 바탕 <b>15.5:1</b> · 라이트 글자 / 바탕 <b>14.5:1</b> · 주황 획 / 라이트 바탕 <b>2.9:1</b></p></div></section>
+<section id="type"><div class="wrap"><h2>타이포그래피</h2><p class="lead">로고는 직접 그린 선 글자입니다. 제목은 Archivo ExtraBold, 한글은 Pretendard, 수치·시간은 IBM Plex Mono(모두 오픈 폰트 후보). 제목은 굵게, 본문은 보통 굵기로 둡니다.</p><div class="card"><div class="type1">한 번 만든 화면, 모든 채널로</div><p class="muted" style="margin-top:12px;font-family:var(--font-body)">가나다라마바사 아자차카타파하 · The quick brown fox jumps over the lazy dog · 0123456789</p><div class="scale" style="margin-top:20px"><div><span>Title 24/700</span><p style="font:700 24px/1.3 var(--font-head)">멀티 플랫폼 동시 송출</p></div><div><span>Body 15/400</span><p style="font:400 15px/1.6 var(--font-body)">한 번 구성한 장면을 여러 채널에 같은 품질로 내보냅니다.</p></div><div><span>Caption 12/400</span><p style="font:400 12px/1.5 var(--font-body)">재연결 중 · 2/5 · 8초 후 다시 시도</p></div><div><span>Data 12/mono</span><p style="font:600 12px/1.5 var(--font-mono)">00:42:17 · 6.0 Mbps · 드롭 0.0%</p></div></div></div></div></section>
+<section id="ui"><div class="wrap"><h2>버튼과 방송 상태 표시</h2><p class="lead">같은 구성 요소를 다크와 라이트에서 나란히 봅니다. 상태 색은 브랜드 색과 분리해 의미가 섞이지 않게 했습니다.</p>
+<div class="pair"><div data-theme="dark"><div class="row"><button class="btn pri">전체 송출 시작</button><button class="btn dan">전체 정지</button><button class="btn sec">녹화</button><button class="btn gho">설정</button><button class="btn pri" disabled>송출 중…</button></div>
+<div class="row"><span class="badge s-idle">대기</span><span class="badge s-connecting">연결 중</span><span class="badge s-live">방송 중</span><span class="badge s-reconnecting">재연결 중 2/5</span><span class="badge s-error">오류</span></div>
+<div class="row"><button class="sw-toggle on" aria-label="켜짐"></button><button class="sw-toggle" aria-label="꺼짐"></button><span class="muted small">대상별 송출 스위치</span></div></div><div data-theme="light"><div class="row"><button class="btn pri">전체 송출 시작</button><button class="btn dan">전체 정지</button><button class="btn sec">녹화</button><button class="btn gho">설정</button><button class="btn pri" disabled>송출 중…</button></div>
+<div class="row"><span class="badge s-idle">대기</span><span class="badge s-connecting">연결 중</span><span class="badge s-live">방송 중</span><span class="badge s-reconnecting">재연결 중 2/5</span><span class="badge s-error">오류</span></div>
+<div class="row"><button class="sw-toggle on" aria-label="켜짐"></button><button class="sw-toggle" aria-label="꺼짐"></button><span class="muted small">대상별 송출 스위치</span></div></div></div></div></section>
+
+<section id="app"><div class="wrap"><h2>제작 화면 적용 예시</h2><p class="lead">좌측 레일은 접으면 상태 링만 남는 64px 아이콘 열이 되고, 펼치면 이름·상태·스위치가 보입니다. 송출 대상은 컴팩트한 목록으로 줄여 미리보기에 공간을 돌려줍니다. 행 펼치기, 전체/개별 시작·정지, 채널 추가(스크롤 확인), 접기·크기 조절을 직접 눌러 볼 수 있습니다. 모든 데이터는 가짜이며 실제 플랫폼 로고는 쓰지 않았습니다.</p>
+<div class="stagewrap"><div class="app" data-theme="light">
+<div class="bar"><span class="mini"><svg class="wmk" width="66" height="13" viewBox="-2 2 316 62" role="img" aria-label="Onframe 워드마크"><use href="#wm"/></svg></span><span class="chip">장면 컬렉션: 오늘의 방송 ▾</span><span class="chip">스튜디오 모드</span><span class="sp"></span>
+<button class="btn sec sm">● 녹화</button><button class="btn pri" onclick="all(true)">전체 송출 시작</button><button class="btn dan" onclick="all(false)">전체 정지</button>
+<button class="btn gho ic" data-theme-toggle title="앱 테마 전환" aria-label="앱 테마 전환">◐</button></div>
+<div class="body">
+<div class="col" id="rail" style="width:252px;padding:8px 0 8px 8px;position:relative"><div class="pnl" id="rp" style="flex:1;position:relative">
+<h3><span class="ttl">송출 대상 <b id="cnt" style="color:var(--tx)"></b></span><span class="sp"></span><span id="prob"></span><button class="btn pri sm ic" onclick="addCh()" title="채널 추가" aria-label="채널 추가">＋</button><button class="btn gho sm ic" id="colC" title="레일 접기·펼치기" aria-label="레일 접기·펼치기">⟨</button></h3>
+<div class="lst chl" id="chl"></div></div>
+<div class="grab" id="gC" style="right:-3px;top:8px;bottom:8px;width:6px;cursor:col-resize" title="드래그해서 폭 조절"></div></div>
+<div class="col" style="width:176px;padding:8px 0 8px 8px;gap:8px">
+<div class="pnl" style="flex:1"><h3>장면 <span class="sp"></span><button class="btn gho sm ic">＋</button></h3><div class="lst"><div class="it sel">오프닝</div><div class="it">게임 + 카메라</div><div class="it">토크</div><div class="it">잠시 휴식</div></div></div>
+<div class="pnl" style="flex:1.2"><h3>소스 <span class="sp"></span><button class="btn gho sm ic">＋</button></h3><div class="lst"><div class="it"><span class="k"></span>카메라</div><div class="it"><span class="k"></span>게임 화면</div><div class="it"><span class="k"></span>알림 위젯</div><div class="it"><span class="k"></span>배경 이미지</div></div></div></div>
+<div class="col" style="flex:1;padding:8px;gap:8px"><div class="pnl" style="flex:1;min-height:0"><div class="prevbox"><div class="prev"><div class="fr"><div class="game"></div><div class="cam"></div><div class="ov">후원 알림 · 구독 감사합니다</div></div><div class="tag"><span class="badge s-live" id="livebadge">방송 중</span></div></div></div>
+<div class="mix"><div class="ch">마이크<div class="m"><i style="width:62%"></i></div></div><div class="ch">데스크톱 오디오<div class="m"><i style="width:44%"></i></div></div><div class="ch">음악<div class="m"><i style="width:18%"></i></div></div></div></div></div></div>
+<div class="stat"><span>CPU <b>14%</b></span><span>GPU <b>31%</b></span><span>FPS <b>60</b></span><span>드롭 프레임 <b>0</b></span><span id="stline">송출 <b>—</b></span><span class="sp" style="flex:1"></span><span>00:42:17</span></div>
+<div class="toast" id="toast"></div></div></div></div></section>
+
+<section id="slogan"><div class="wrap"><h2>슬로건 후보</h2><p class="lead">영문과 한글을 한 쌍으로 제안합니다.</p><div class="slogans"><div>한 번 만든 화면, 모든 채널로<small>Onframe — Make it once. Send it everywhere.</small></div><div>차분하게 켜고, 정확하게 보낸다<small>Onframe — Calm to start. Exact to send.</small></div><div>내 방송의 모든 프레임<small>Onframe — Every frame of your show.</small></div></div></div></section>
+<footer><div class="wrap">시안 C · 서체는 모두 오픈 폰트 후보이며 라이선스는 최종 선택 후 확인합니다(미확정). 상표·유사 로고 조사는 하지 않았습니다(미확인). 제품 UI·코드에는 적용하지 않았습니다.</div></footer>
+<script>
+const CH=[
+ {id:1,n:'메인 채널',p:'YouTube',m:'YT',s:'live',br:'6.0 Mbps',dr:'0.0%',lat:'42 ms',srv:'rtmps 지정 서버'},
+ {id:2,n:'게임 방송',p:'Twitch',m:'TW',s:'live',br:'6.0 Mbps',dr:'0.1%',lat:'58 ms',srv:'rtmps 지정 서버'},
+ {id:3,n:'치지직 본방',p:'치지직',m:'CH',s:'reconnecting',br:'—',dr:'—',lat:'—',srv:'재시도 2/5 · 8초 후',note:'서버 응답 없음'},
+ {id:4,n:'SOOP 동시',p:'SOOP',m:'SO',s:'connecting',br:'—',dr:'—',lat:'—',srv:'연결 중'},
+ {id:5,n:'FLEXTV',p:'FLEXTV',m:'FX',s:'idle',br:'—',dr:'—',lat:'—',srv:'준비됨'},
+ {id:6,n:'행사 릴레이',p:'사용자 RTMP',m:'RT',s:'error',br:'—',dr:'—',lat:'—',srv:'인증 실패',note:'스트림 키를 확인하세요'},
+ {id:7,n:'백업 송출',p:'사용자 RTMP',m:'R2',s:'idle',br:'—',dr:'—',lat:'—',srv:'준비됨'}
+];
+const LBL={idle:'대기',connecting:'연결 중',live:'방송 중',reconnecting:'재연결 중',error:'오류'};
+const $=(q,r=document)=>r.querySelector(q), $$=(q,r=document)=>[...r.querySelectorAll(q)];
+const isOn=c=>c.s==='live'||c.s==='connecting'||c.s==='reconnecting';
+let seq=CH.length;
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('show'),1800)}
+function setS(c,s){c.s=s;if(s==='live'){c.br='6.0 Mbps';c.dr='0.0%';c.lat='45 ms';c.srv='rtmps 지정 서버'}else if(s==='idle'||s==='error'){c.br=c.dr=c.lat='—';c.srv='준비됨'}render()}
+function flip(c){if(isOn(c)){setS(c,'idle')}else{setS(c,'connecting');setTimeout(()=>{if(c.s==='connecting')setS(c,'live')},1300)}}
+function all(on){CH.forEach(c=>{if(on&&!isOn(c))flip(c);if(!on&&isOn(c))setS(c,'idle')});toast(on?'모든 대상 송출을 시작합니다':'모든 대상 송출을 정지했습니다')}
+function addCh(){seq++;CH.push({id:seq,n:'새 채널 '+(seq-7),p:'사용자 RTMP',m:'N'+(seq-7),s:'idle',br:'—',dr:'—',lat:'—',srv:'준비됨'});render();toast('채널 추가 (시안: 실제 대화상자는 Phase 13)');const l=$('.lst.chl');if(l)l.scrollTop=l.scrollHeight}
+function counts(){return CH.filter(c=>c.s==='live').length+'/'+CH.length}
+function problems(){return CH.filter(c=>c.s==='error'||c.s==='reconnecting').length}
+function det(c){return `<div class="det"><span>비트레이트<b>${c.br}</b></span><span>드롭<b>${c.dr}</b></span><span>지연<b>${c.lat}</b></span><span>상태<b>${LBL[c.s]}</b></span><span class="full">${c.p} · ${c.srv}${c.note?' — <b style="float:none;color:var(--c)">'+c.note+'</b>':''}</span></div>`}
+function drag(el,onmove){el.addEventListener('pointerdown',e=>{el.setPointerCapture(e.pointerId);el.classList.add('on');const mv=ev=>onmove(ev);const up=()=>{el.classList.remove('on');el.removeEventListener('pointermove',mv);el.removeEventListener('pointerup',up)};el.addEventListener('pointermove',mv);el.addEventListener('pointerup',up)})}
+document.addEventListener('click',e=>{const t=e.target.closest('[data-theme-toggle]');if(t){const a=$('.app');a.dataset.theme=a.dataset.theme==='dark'?'light':'dark'}});
+
+
+const OPEN=new Set([6]);let COLL=false,W=252;
+function render(){
+ const l=$('#chl'),k=l.scrollTop;
+ l.innerHTML=CH.map(c=>{const o=OPEN.has(c.id),on=isOn(c);return `<div class="rrow s-${c.s} ${o?'open':''}" data-id="${c.id}"><span class="mon ring s-${c.s}" title="${c.n} · ${LBL[c.s]}">${c.m}</span><div class="nm"><b>${c.n}</b><span>${LBL[c.s]}${c.s==='reconnecting'?' 2/5':''}</span></div><button class="sw-toggle ${c.s==='live'?'on':on?'mid':''}" data-act role="switch" aria-checked="${on}" aria-label="${c.n} 송출"></button>${o?det(c):''}</div>`}).join('');
+ l.scrollTop=k;
+ $('#cnt').textContent=counts();const p=problems();$('#prob').innerHTML=p&&!COLL?`<span class="badge s-error">주의 ${p}</span>`:'';
+ $('#stline').innerHTML='송출 <b>'+counts()+'</b>';$('#livebadge').textContent='방송 중 '+counts();
+}
+$('#chl').addEventListener('click',e=>{const r=e.target.closest('.rrow');if(!r)return;const c=CH.find(x=>x.id==r.dataset.id);
+ if(COLL){setColl(false);return}
+ if(e.target.closest('[data-act]')){flip(c);return}
+ OPEN.has(c.id)?OPEN.delete(c.id):OPEN.add(c.id);render()});
+function setColl(v){COLL=v;$('#rp').classList.toggle('coll',v);$('#rail').style.width=v?'64px':W+'px';$('#colC').textContent=v?'⟩':'⟨';render()}
+$('#colC').onclick=()=>setColl(!COLL);
+drag($('#gC'),ev=>{if(COLL)return;const r=$('.app').getBoundingClientRect();W=Math.max(210,Math.min(360,ev.clientX-r.left));$('#rail').style.width=W+'px'});
+
+render();
+</script></body></html>
