@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../app/context';
+import { usePanelDragging } from '../app/dockState';
 import { clipRects, PREVIEW_POINTER_DOWN, useOcclusions } from '../app/occlusion';
 import { useT } from '../i18n';
 import { TRANSFORM_ACTIONS, type TransformAction } from '../protocol/types';
@@ -26,7 +27,8 @@ export function PreviewArea() {
   const ref = useRef<HTMLDivElement>(null);
   const occlusions = useOcclusions();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const visible = state.engineReady && !overlayOpen && !state.shutdown && previewEnabled;
+  const panelDragging = usePanelDragging(); // Phase 15: the preview hides while a panel is dragged (drop markers are HTML)
+  const visible = state.engineReady && !overlayOpen && !state.shutdown && previewEnabled && !panelDragging;
 
   useEffect(() => {
     const el = ref.current;
@@ -60,6 +62,14 @@ export function PreviewArea() {
       if (frame) cancelAnimationFrame(frame);
     };
   }, [bridge, visible, occlusions]);
+
+  // The panel can be moved, tabbed behind another one or hidden: its native window must not stay behind.
+  useEffect(
+    () => () => {
+      void bridge.request('preview.setBounds', { x: 0, y: 0, width: 1, height: 1, visible: false, occlusions: [] }).catch(() => undefined);
+    },
+    [bridge],
+  );
 
   // Presses on the native preview: close open menus; right button opens the
   // preview menu where it was clicked.
@@ -169,9 +179,9 @@ export function PreviewArea() {
   );
   return (
     <Panel
-      title={
+      title={t('preview.title')}
+      headerExtra={
         <span className="preview-head">
-          {t('preview.title')}
           <StudioControls />
         </span>
       }
@@ -204,6 +214,8 @@ export function PreviewArea() {
           <div className="preview__placeholder small muted">
             {!state.engineReady ? (
               t('engine.starting')
+            ) : panelDragging ? (
+              t('dock.previewDragging')
             ) : overlayOpen ? (
               t('preview.hiddenForOverlay')
             ) : !previewEnabled ? (

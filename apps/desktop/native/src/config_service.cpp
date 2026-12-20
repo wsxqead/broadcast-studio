@@ -1209,6 +1209,18 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 				}
 			obs_data_set_obj(out, "layout", l);
 		}
+		if (has(in, "dockLayout")) {
+			// Phase 15: the docking layout (panel tree, tabs, hidden panels, detached windows) is one JSON
+			// text owned by the UI, which validates its structure on load and falls back to the default
+			// layout when it is damaged. The host only keeps it bounded and well-formed JSON (an object).
+			const std::string text = str(in, "dockLayout");
+			OBSDataAutoRelease parsed = text.empty() ? nullptr : obs_data_create_from_json(text.c_str());
+			if (text.size() > 16384 || !parsed) {
+				fail(e, "invalid_params", "invalid", "dockLayout");
+				return false;
+			}
+			obs_data_set_string(out, "dockLayout", text.c_str());
+		}
 		bool_field(in, out, "previewEnabled");
 		bool_field(in, out, "previewSnap"); // Phase 5.3 editor options
 		return str_one_of(in, out, "previewEditMode", {"edit", "interact"}, e);
@@ -1590,7 +1602,7 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 	if (c == "workspace.get") {
 		obs_data_t *ws = store_.get("workspace", str(store_.app(), "lastWorkspaceId"));
 		result = ws ? deep_copy(ws) : obs_data_create();
-		obs_data_set_bool(result, "fresh", !has(ws, "layout")); // never saved by the UI yet
+		obs_data_set_bool(result, "fresh", !has(ws, "layout") && !has(ws, "dockLayout")); // never saved by the UI yet
 		return true;
 	}
 	if (c == "workspace.switch") {
@@ -1610,7 +1622,7 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 			return false;
 		}
 		result = deep_copy(store_.get("workspace", id));
-		obs_data_set_bool(result, "fresh", !has(result, "layout"));
+		obs_data_set_bool(result, "fresh", !has(result, "layout") && !has(result, "dockLayout"));
 		changed();
 		return true;
 	}

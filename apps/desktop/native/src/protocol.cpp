@@ -43,7 +43,9 @@ const std::vector<std::string> &commands()
 		// Phase 6.2: OBS settings import
 		"obs.scan",         "obs.preview",      "obs.import",
 		// Phase 7: updates and crash diagnostics
-		"update.getState", "update.check", "update.download", "update.cancel", "update.apply", "diag.crashInfo", "diag.openCrashFolder", "diag.ackCrash"};
+		"update.getState", "update.check", "update.download", "update.cancel", "update.apply", "diag.crashInfo", "diag.openCrashFolder", "diag.ackCrash",
+		// Phase 15: detached panel windows
+		"panel.open", "panel.close", "panel.dock", "panel.list"};
 	return list;
 }
 
@@ -55,7 +57,7 @@ const std::vector<std::string> &events()
 		"output.stats",   "output.error",           "preview.pointer",     "app.closeRequested",
 		"app.shutdown", "config.changed",         "editor.state",        "source.transformChanged",
 		"audio.devicesChanged", "filter.changed", "dock.changed",  "transition.changed", "hotkey.triggered",
-		"update.state"};
+		"update.state", "panel.window"};
 	return list;
 }
 

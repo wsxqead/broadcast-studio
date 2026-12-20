@@ -1,5 +1,6 @@
 import { koP13 } from './p13';
 import { koP14 } from './p14';
+import { koP15 } from './p15';
 // Korean (primary). Keys are shared with en.ts; the type check in index.ts
 // makes sure both languages have the same keys.
 export const ko = {
@@ -15,7 +16,7 @@ export const ko = {
   'menu.lang.en': 'English',
   'menu.about': '정보',
   'menu.preview': '미리보기 표시',
-  'menu.resetLayout': '패널 크기 초기화',
+  'menu.resetLayout': '기본 배치로 초기화',
   'layout.resizeLeft': '왼쪽 패널 너비 조절',
   'layout.resizeRight': '오른쪽 패널 너비 조절',
   'layout.resizeBottom': '아래쪽 패널 높이 조절',
@@ -845,4 +846,5 @@ export const ko = {
   'rail.retry': '다시 시도',
   ...koP13,
   ...koP14,
+  ...koP15,
 } as const;

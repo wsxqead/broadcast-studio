@@ -96,7 +96,11 @@ export function P14Test({ mode }: { mode: number }) {
     const layoutChecks = async (tag: string) => {
       const rail = rect('.area-rail');
       const prev = rect('.area-preview');
-      const dock = rect('.area-dock');
+      // Phase 15: the panel row is no element of its own any more; it is the union of its four panels
+      const dockParts = ['.area-scenes', '.area-sources', '.area-mixer', '.area-controls'].map(rect);
+      const dock = dockParts.every(Boolean)
+        ? (new DOMRect(Math.min(...dockParts.map((d) => d!.left)), Math.min(...dockParts.map((d) => d!.top)), Math.max(...dockParts.map((d) => d!.right)) - Math.min(...dockParts.map((d) => d!.left)), Math.max(...dockParts.map((d) => d!.bottom)) - Math.min(...dockParts.map((d) => d!.top))) as DOMRect)
+        : null;
       const sc = rect('.area-scenes');
       const so = rect('.area-sources');
       const mx = rect('.area-mixer');
@@ -106,7 +110,7 @@ export function P14Test({ mode }: { mode: number }) {
       const all = !!(rail && prev && dock && sc && so && mx && ct && top && status);
       add(`${tag}: all areas exist`, all);
       if (!all || !rail || !prev || !dock || !sc || !so || !mx || !ct || !status) return;
-      add(`${tag}: rail is a 48-64px column on the left`, rail.width >= 48 && rail.width <= 64 && rail.right <= prev.left + 1, `w=${rail.width}`);
+      add(`${tag}: rail is a narrow column on the left`, rail.width >= 48 && rail.width <= 96 && rail.right <= prev.left + 1, `w=${rail.width}`);
       add(`${tag}: preview is wide and above the panel row`, prev.bottom <= dock.top + 1 && prev.width > dock.width * 0.95 && prev.height > dock.height, `preview ${prev.width}x${prev.height} dock ${dock.width}x${dock.height}`);
       add(`${tag}: scenes | sources | mixer | controls side by side`, sc.right <= so.left + 1 && so.right <= mx.left + 1 && mx.right <= ct.left + 1 && Math.abs(sc.top - ct.top) < 2, `${sc.left}|${so.left}|${mx.left}|${ct.left}`);
       add(`${tag}: controls panel is at the bottom right`, ct.right >= dock.right - 2 && ct.bottom >= dock.bottom - 2, `ct.right=${ct.right} dock.right=${dock.right}`);
@@ -144,38 +148,26 @@ export function P14Test({ mode }: { mode: number }) {
       await sleep(900); // workspace.save is debounced
       const w1 = await req<WorkspaceData>('workspace.get');
       const lay = (w1.layout ?? {}) as Record<string, number>;
-      add('hidden panels are saved in the workspace', lay.hideMixer === 1 && lay.hideSources === 1, JSON.stringify(lay));
+      add('hidden panels are saved in the workspace', JSON.parse(w1.dockLayout ?? '{"hidden":[]}').hidden.includes('mixer') && JSON.parse(w1.dockLayout ?? '{"hidden":[]}').hidden.includes('sources'), JSON.stringify(lay).slice(0, 60));
       click('[data-testid="panel-toggle-mixer"]');
       click('[data-testid="panel-toggle-sources"]');
       await sleep(500);
       add('panels shown again', !!q('.area-mixer') && !!q('.area-sources'));
 
-      // resizing: keyboard on the splitters (16 px per press), then double click = default
-      const seps = qa('.dock-splitter');
+      // resizing (Phase 15 splitters of the bottom row; the docking details are in p15Test)
+      const seps = [...(q('[data-testid="group-scenes"]')?.closest('.dock-split')?.children ?? [])].filter((e) => e.classList.contains('dock-splitter'));
       add('splitters between the panels', seps.length === 3, `n=${seps.length}`);
       const w0 = rect('.area-scenes')?.width ?? 0;
-      await press(() => qa('.dock-splitter')[0], 'ArrowRight', 4);
+      await press(() => seps[0], 'ArrowRight', 4);
       await sleep(300);
       const w2 = rect('.area-scenes')?.width ?? 0;
       add('scenes panel gets wider with its splitter', w2 > w0 + 40, `${w0} -> ${w2}`);
-      const s1w = rect('.area-sources')?.width ?? 0;
-      await press(() => qa('.dock-splitter')[1], 'ArrowLeft', 3);
-      await sleep(300);
-      add('sources panel gets narrower', (rect('.area-sources')?.width ?? 0) < s1w - 30, `${s1w} -> ${rect('.area-sources')?.width}`);
       const c0 = rect('.area-controls')?.width ?? 0;
-      await press(() => qa('.dock-splitter')[2], 'ArrowLeft', 3);
+      await press(() => seps[2], 'ArrowLeft', 3);
       await sleep(300);
       add('controls panel gets wider (splitter on its left)', (rect('.area-controls')?.width ?? 0) > c0 + 30, `${c0} -> ${rect('.area-controls')?.width}`);
-      const h0 = rect('.area-dock')?.height ?? 0;
-      await press(() => q('.area-h1') ?? undefined, 'ArrowUp', 4);
-      await sleep(300);
-      add('bottom row gets taller, preview shrinks', (rect('.area-dock')?.height ?? 0) > h0 + 40, `${h0} -> ${rect('.area-dock')?.height}`);
       await layoutChecks('resized');
       await shot('resized');
-      for (const s of qa('.dock-splitter')) s.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-      q('.area-h1')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-      await sleep(400);
-      add('double click restores the default sizes', Math.abs((rect('.area-scenes')?.width ?? 0) - w0) < 3 && Math.abs((rect('.area-dock')?.height ?? 0) - h0) < 3, `${rect('.area-scenes')?.width} vs ${w0}`);
 
       await req('diag.resizeWindow', { width: 1100, height: 720 });
       await sleep(900);

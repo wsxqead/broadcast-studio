@@ -137,6 +137,10 @@ bool DesktopApp::create()
 	cfg.simulate_ui_crash = options_.simulate_ui_crash;
 	cfg.ui_dir = options_.ui_dir;
 	cfg.dev_url = options_.dev_url;
+	// Phase 15: detached panel windows use the same UI bundle and user data folder (one origin, shared settings).
+	panels_.init(
+		hwnd_, cfg, [this](const std::string &panel, const std::string &json) { on_web_message(json, panel); },
+		[this](const char *event, obs_data_t *data) { emit(event, data); });
 	if (!web_.create(
 		    hwnd_, cfg, [this](const std::string &json) { on_web_message(json); },
 		    [this](bool ok, HRESULT hr) {
@@ -316,19 +320,31 @@ LPCWSTR DesktopApp::on_preview_pointer(const PreviewHost::Pointer &p)
 
 void DesktopApp::emit(const char *event, obs_data_t *data)
 {
-	if (!web_ready_)
-		return; // the UI asks for engine.getState when it loads (initial sync)
-	web_.post_json(protocol::make_event(event, ++seq_, data));
+	// A window that is not ready asks for engine.getState when its UI loads (initial sync).
+	if (!web_ready_ && panels_.count() == 0)
+		return;
+	const std::string json = protocol::make_event(event, ++seq_, data);
+	if (web_ready_)
+		web_.post_json(json);
+	panels_.broadcast(json);
 }
 
-void DesktopApp::on_web_message(const std::string &json)
+void DesktopApp::send_to(const std::string &panel, const std::string &json)
+{
+	if (panel.empty())
+		web_.post_json(json);
+	else
+		panels_.post(panel, json); // a closed panel window has nobody to answer
+}
+
+void DesktopApp::on_web_message(const std::string &json, const std::string &panel)
 {
 	protocol::Request req;
 	protocol::Error err;
 	if (!protocol::parse_request(json.c_str(), req, err)) {
 		host_log::error("bridge: rejected message (%s: %s)", err.code.c_str(), err.message.c_str());
 		if (req.id >= 0)
-			web_.post_json(protocol::make_error(req.id, err));
+			send_to(panel, protocol::make_error(req.id, err));
 		return;
 	}
 	OBSDataAutoRelease result;
@@ -466,7 +482,7 @@ void DesktopApp::on_web_message(const std::string &json)
 		    (pf.mode != "open" && pf.mode != "save" && pf.mode != "dir")) {
 			if (err.code.empty())
 				err = {"invalid_params", "mode must be open, save or dir"};
-			web_.post_json(protocol::make_error(req.id, err));
+			send_to(panel, protocol::make_error(req.id, err));
 			return;
 		}
 		// Optional strings: missing or empty = not given (a new source has no path yet).
@@ -475,9 +491,10 @@ void DesktopApp::on_web_message(const std::string &json)
 		};
 		if ((optional("filter") && !protocol::get_string(req.params, "filter", pf.filter, err, 1024)) ||
 		    (optional("defaultPath") && !protocol::get_string(req.params, "defaultPath", pf.default_path, err, 4096))) {
-			web_.post_json(protocol::make_error(req.id, err));
+			send_to(panel, protocol::make_error(req.id, err));
 			return;
 		}
+		pf.panel = panel;
 		pending_files_.push_back(pf);
 		PostMessageW(hwnd_, WM_APP + 12, 0, 0);
 		return; // answered by run_file_command()
@@ -485,9 +502,10 @@ void DesktopApp::on_web_message(const std::string &json)
 		// A file dialog runs a modal loop: not inside this WebView2 callback.
 		PendingFileCommand pf{req.id, req.cmd, {}};
 		if (req.cmd == "config.export" && !protocol::get_string(req.params, "profileId", pf.profile_id, err)) {
-			web_.post_json(protocol::make_error(req.id, err));
+			send_to(panel, protocol::make_error(req.id, err));
 			return;
 		}
+		pf.panel = panel;
 		pending_files_.push_back(pf);
 		PostMessageW(hwnd_, WM_APP + 12, 0, 0);
 		return; // answered by run_file_command()
@@ -511,6 +529,8 @@ void DesktopApp::on_web_message(const std::string &json)
 		crash_report::acknowledge();
 		result = obs_data_create();
 		ok = true;
+	} else if (req.cmd.rfind("panel.", 0) == 0) {
+		ok = handle_panel_command(req, result, err, panel);
 	} else if (DockHost::owns(req.cmd)) {
 		ok = docks_.handle(req, result, err, web_.rasterization_scale());
 	} else if (req.cmd == "hotkey.get" || req.cmd == "hotkey.set") {
@@ -537,11 +557,11 @@ void DesktopApp::on_web_message(const std::string &json)
 		}
 	}
 	if (ok) {
-		web_.post_json(protocol::make_response(req.id, result));
+		send_to(panel, protocol::make_response(req.id, result));
 	} else {
 		if (req.cmd != "engine.getState")
 			host_log::info("bridge: %s -> %s (%s)", req.cmd.c_str(), err.code.c_str(), err.message.c_str());
-		web_.post_json(protocol::make_error(req.id, err));
+		send_to(panel, protocol::make_error(req.id, err));
 	}
 }
 
@@ -629,7 +649,7 @@ void DesktopApp::run_file_command()
 			ofn.Flags = OFN_NOCHANGEDIR | (is_export ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
 			const BOOL chosen = is_export ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
 			if (!chosen) {
-				web_.post_json(protocol::make_error(pf.id, {"rejected", "cancelled|"}));
+				send_to(pf.panel, protocol::make_error(pf.id, {"rejected", "cancelled|"}));
 				continue;
 			}
 			path = buf;
@@ -638,14 +658,14 @@ void DesktopApp::run_file_command()
 		const bool ok = is_export ? config_->export_profile(pf.profile_id, path, error)
 					  : config_->import_file(path, new_id, error);
 		if (!ok) {
-			web_.post_json(protocol::make_error(pf.id, {"rejected", error}));
+			send_to(pf.panel, protocol::make_error(pf.id, {"rejected", error}));
 			continue;
 		}
 		OBSDataAutoRelease r = obs_data_create();
 		obs_data_set_string(r, "file", narrow(std::filesystem::path(path).filename().wstring()).c_str());
 		if (!is_export)
 			obs_data_set_string(r, "profileId", new_id.c_str());
-		web_.post_json(protocol::make_response(pf.id, r));
+		send_to(pf.panel, protocol::make_response(pf.id, r));
 	}
 }
 
@@ -703,7 +723,7 @@ void DesktopApp::run_open_dialog(const PendingFileCommand &pf)
 		HRESULT hr = CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
 					      save ? IID_IFileSaveDialog : IID_IFileOpenDialog, reinterpret_cast<void **>(&dlg));
 		if (FAILED(hr) || !dlg) {
-			web_.post_json(protocol::make_error(pf.id, {"internal", "dialog_failed|"}));
+			send_to(pf.panel, protocol::make_error(pf.id, {"internal", "dialog_failed|"}));
 			return;
 		}
 		DWORD opts = 0;
@@ -750,7 +770,7 @@ void DesktopApp::run_open_dialog(const PendingFileCommand &pf)
 		}
 		dlg->Release();
 		if (chosen.empty()) {
-			web_.post_json(protocol::make_error(pf.id, {"rejected", "cancelled|"}));
+			send_to(pf.panel, protocol::make_error(pf.id, {"rejected", "cancelled|"}));
 			return;
 		}
 	}
@@ -760,7 +780,82 @@ void DesktopApp::run_open_dialog(const PendingFileCommand &pf)
 			ch = L'/'; // libobs plugins use forward slashes
 	OBSDataAutoRelease r = obs_data_create();
 	obs_data_set_string(r, "path", narrow(normalized).c_str());
-	web_.post_json(protocol::make_response(pf.id, r));
+	send_to(pf.panel, protocol::make_response(pf.id, r));
+}
+
+bool DesktopApp::handle_panel_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err, const std::string &from)
+{
+	(void)from;
+	result = obs_data_create();
+	if (req.cmd == "panel.list") {
+		OBSDataArrayAutoRelease arr = obs_data_array_create();
+		for (const auto &[id, hwnd] : panels_.list()) {
+			OBSDataAutoRelease it = obs_data_create();
+			obs_data_set_string(it, "panel", id.c_str());
+			RECT rc{};
+			GetWindowRect(hwnd, &rc);
+			obs_data_set_int(it, "x", rc.left);
+			obs_data_set_int(it, "y", rc.top);
+			obs_data_set_int(it, "width", rc.right - rc.left);
+			obs_data_set_int(it, "height", rc.bottom - rc.top);
+			obs_data_array_push_back(arr, it);
+		}
+		obs_data_set_array(result, "panels", arr);
+		return true;
+	}
+	std::string id;
+	if (!protocol::get_string(req.params, "panel", id, err, 16))
+		return false;
+	if (!PanelWindows::allowed(id)) {
+		err = {"invalid_params", "this panel cannot be shown in its own window"};
+		return false;
+	}
+	if (req.cmd == "panel.close") {
+		panels_.close(id); // already closed is fine
+		return true;
+	}
+	if (req.cmd == "panel.dock") {
+		// The panel's own window asks to be docked back: same path as its close button.
+		if (panels_.is_open(id))
+			for (const auto &[pid, hwnd] : panels_.list())
+				if (pid == id)
+					PostMessageW(hwnd, WM_CLOSE, 0, 0);
+		return true;
+	}
+	// panel.open
+	std::string title8;
+	if (obs_data_has_user_value(req.params, "title") && !protocol::get_string(req.params, "title", title8, err, 96))
+		return false;
+	std::wstring title;
+	if (!title8.empty()) {
+		const int n = MultiByteToWideChar(CP_UTF8, 0, title8.c_str(), -1, nullptr, 0);
+		if (n > 1) {
+			title.resize(static_cast<size_t>(n - 1));
+			MultiByteToWideChar(CP_UTF8, 0, title8.c_str(), -1, title.data(), n);
+		}
+	}
+	PanelWindows::Rect want, actual;
+	bool has_rect = false;
+	if (obs_data_has_user_value(req.params, "width")) {
+		int64_t x = 0, y = 0, w = 0, h = 0;
+		if (!protocol::get_int(req.params, "x", x, err) || !protocol::get_int(req.params, "y", y, err) ||
+		    !protocol::get_int(req.params, "width", w, err) || !protocol::get_int(req.params, "height", h, err))
+			return false;
+		want = {static_cast<int>(std::clamp<int64_t>(x, -32000, 32000)), static_cast<int>(std::clamp<int64_t>(y, -32000, 32000)),
+			static_cast<int>(std::clamp<int64_t>(w, 1, 8000)), static_cast<int>(std::clamp<int64_t>(h, 1, 8000))};
+		has_rect = true;
+	}
+	std::string error;
+	if (!panels_.open(id, title, has_rect ? &want : nullptr, actual, error)) {
+		err = {"rejected", error};
+		return false;
+	}
+	obs_data_set_string(result, "panel", id.c_str());
+	obs_data_set_int(result, "x", actual.x);
+	obs_data_set_int(result, "y", actual.y);
+	obs_data_set_int(result, "width", actual.width);
+	obs_data_set_int(result, "height", actual.height);
+	return true;
 }
 
 void DesktopApp::drain_events()
@@ -809,6 +904,7 @@ void DesktopApp::begin_shutdown()
 {
 	shutting_down_ = true;
 	web_.stop_retries();
+	panels_.begin_shutdown(); // closing a panel window from here on does not dock its panel back
 	shutdown_started_ms_ = GetTickCount64();
 	host_log::info("shutdown: stopping every output and the recording");
 	if (engine_ && engine_->ready())
@@ -852,6 +948,7 @@ void DesktopApp::finish_shutdown()
 		leaks = engine_->shutdown_runtime();
 		engine_.reset();
 	}
+	panels_.close_all(); // panel windows first: they only display, the engine is already released
 	web_.close();
 	preview_.destroy_window();
 	host_log::info("shutdown: done in %llu ms after the close request (release %llu ms)",

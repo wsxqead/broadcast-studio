@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { bridge } from './app/bridgeInstance';
 import { testQuery } from './app/testBuild';
 import { createActions } from './app/actions';
@@ -15,18 +15,33 @@ import { PropertiesPanel } from './components/PropertiesPanel';
 import { FilterPanel } from './components/FilterPanel';
 import { AudioAdvancedDialog } from './components/AudioAdvancedDialog';
 import { TransformPanel } from './components/TransformPanel';
-import { DockBoundsSync, DockColumn, columnDocks } from './components/DockColumn';
+import { DockBoundsSync } from './components/DockColumn';
+import { DockWorkspace, WindowPanel } from './components/DockWorkspace';
 import { DockManager } from './components/DockManager';
 import { HotkeyDialog } from './components/HotkeyDialog';
 import { ObsImportDialog } from './components/ObsImportDialog';
 import { CrashNoticeDialog, UpdateDialog } from './components/UpdateDialog';
-import { Splitter, type DragStart } from './components/ui/Splitter';
 import { chordOf, findBinding, isEditableTarget } from './app/hotkeys';
 import { useAnyModalOpen } from './app/modal';
 import { TopBar, type Theme } from './components/TopBar';
-import { Workspace } from './components/Workspace';
-import { useLayoutPrefs } from './app/layoutPrefs';
-import { LangContext, translate, useT, type Lang } from './i18n';
+import { sanitizeLayout } from './app/layoutPrefs';
+import {
+  DETACHABLE,
+  defaultLayout,
+  detachPanel,
+  layoutFromLegacy,
+  parseDockLayout,
+  placeBack,
+  serializeDockLayout,
+  showPanel,
+  togglePanel,
+  updateFloat,
+  type DockLayout,
+  type PanelId,
+} from './app/dockLayout';
+import { DockContext, useDockLayout, type DockContextValue } from './app/dockState';
+import { BRAND_NAME_EN, BRAND_NAME_KO } from './brand/brand';
+import { LangContext, translate, type Lang } from './i18n';
 import { describeError } from './app/errors';
 import { BridgeError } from './protocol/bridge';
 import {
@@ -56,6 +71,9 @@ const query = testQuery;
 const keepPreviewUnderDialogs = query.get('keepPreview') === '1';
 const pingTestCount = Number(query.get('pingTest') ?? 0);
 const configTest = Number(query.get('configTest') ?? 0);
+// Phase 15: ?panel=<id> = a detached panel window of the host (one panel, same engine, same protocol).
+const panelParam = new URLSearchParams(window.location.search).get('panel');
+const WINDOW_PANEL: PanelId | null = panelParam && (DETACHABLE as readonly string[]).includes(panelParam) ? (panelParam as PanelId) : null;
 const platformTest = Number(query.get('platformTest') ?? 0);
 // Written inline (not via TEST_BUNDLE) so the bundler can drop the dynamic import in the product build.
 const TestLayer = import.meta.env.DEV || import.meta.env.MODE === 'test-bundle' ? lazy(() => import('./testing/TestLayer')) : null;
@@ -119,8 +137,18 @@ export function App() {
   const [editorPrefs, setEditorPrefs] = useState<{ mode?: EditorMode; snap?: boolean } | null>(null);
   const editorPrefsApplied = useRef(false);
   const anyModal = useAnyModalOpen();
-  const layout = useLayoutPrefs();
-  const { replace: replaceLayout } = layout;
+  const dockState = useDockLayout();
+  const layout = dockState.layout;
+  const updateLayout = dockState.update;
+  const layoutRef = useRef<DockLayout>(layout);
+  useEffect(() => {
+    layoutRef.current = layout;
+  }, [layout]);
+  // Panel windows the host has open (a panel is in layout.floats exactly while its window exists).
+  const openWins = useRef<Set<PanelId>>(new Set());
+  const applyWorkspaceRef = useRef<((w: WorkspaceData) => void) | null>(null);
+  const panelWindowRef = useRef<((d: { panel: string; state: string; x: number; y: number; width: number; height: number }) => void) | null>(null);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
 
   useEffect(() => {
     window.localStorage.setItem('ui.preview', previewEnabled ? 'on' : 'off');
@@ -135,16 +163,26 @@ export function App() {
     window.localStorage.setItem('ui.lang', lang);
   }, [lang]);
   useEffect(() => {
-    if (settingsLoaded.current) void bridge.request('settings.set', { theme, language: lang }).catch(() => undefined);
+    if (settingsLoaded.current && !WINDOW_PANEL) void bridge.request('settings.set', { theme, language: lang }).catch(() => undefined);
   }, [theme, lang]);
+  // A panel window follows the theme and language chosen in the main window (same storage, other window).
   useEffect(() => {
-    if (!workspaceLoaded.current) return undefined;
+    if (!WINDOW_PANEL) return undefined;
+    const on = (e: StorageEvent) => {
+      if (e.key === 'ui.theme' && (e.newValue === 'dark' || e.newValue === 'light')) setTheme(e.newValue);
+      if (e.key === 'ui.lang' && (e.newValue === 'ko' || e.newValue === 'en')) setLang(e.newValue);
+    };
+    window.addEventListener('storage', on);
+    return () => window.removeEventListener('storage', on);
+  }, []);
+  useEffect(() => {
+    if (!workspaceLoaded.current || WINDOW_PANEL) return undefined;
     const editor = editorPrefsApplied.current && state.editor ? { previewEditMode: state.editor.mode, previewSnap: state.editor.snap } : {};
     const timer = window.setTimeout(() => {
-      void bridge.request('workspace.save', { layout: layout.prefs, previewEnabled, ...editor }).catch(() => undefined);
+      void bridge.request('workspace.save', { dockLayout: serializeDockLayout(layout), previewEnabled, ...editor }).catch(() => undefined);
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [layout.prefs, previewEnabled, workspaceKick, state.editor?.mode, state.editor?.snap]); // eslint-disable-line react-hooks/exhaustive-deps -- only the editor options matter
+  }, [layout, previewEnabled, workspaceKick, state.editor?.mode, state.editor?.snap]); // eslint-disable-line react-hooks/exhaustive-deps -- only the editor options matter
 
   const sync = useCallback(async () => {
     try {
@@ -167,6 +205,10 @@ export function App() {
           setLevels((data as { levels: [] }).levels);
           return;
         }
+        if (name === 'panel.window') {
+          panelWindowRef.current?.(data as { panel: string; state: 'opened' | 'moved' | 'closed'; x: number; y: number; width: number; height: number });
+          return;
+        }
         if (name === 'engine.ready') {
           void sync();
           setEditing(null); // the scene collection was reloaded (profile change)
@@ -184,7 +226,7 @@ export function App() {
     void Promise.all([
       bridge.request<AppInfo>('app.getInfo').then((info) => {
         dispatch({ type: 'info', info });
-        if (info.crash) setCrash(info.crash);
+        if (info.crash && !WINDOW_PANEL) setCrash(info.crash);
         dispatch({ type: 'host', status: 'connected' });
       }),
       sync(),
@@ -195,18 +237,17 @@ export function App() {
         settingsLoaded.current = true;
         guideSeen.current = !!s.guideSeen;
         setOnboarding(s.onboarding ?? '');
-        if (s.onboarding === 'pending') setDialog('welcome'); // new user: the welcome comes first
+        if (s.onboarding === 'pending' && !WINDOW_PANEL) setDialog('welcome'); // new user: the welcome comes first
       }),
       bridge.request<DockList>('dock.list').then((docks) => dispatch({ type: 'docks', docks })),
       bridge.request<HotkeyState>('hotkey.get').then((h) => setHotkeyBindings(h.bindings)),
       bridge.request<WorkspaceData>('workspace.get').then((w) => {
-        if (!w.fresh) {
-          replaceLayout(w.layout ?? {});
-          setPreviewEnabled(w.previewEnabled ?? true);
-        }
-        setEditorPrefs({ mode: w.previewEditMode, snap: w.previewSnap });
+        if (WINDOW_PANEL) return; // a panel window has no layout of its own
+        // A workspace the UI never saved starts with the default layout (a cache in localStorage may belong to another settings folder).
+        applyWorkspaceRef.current?.(w);
         setEditorPrefs({ mode: w.previewEditMode, snap: w.previewSnap });
         workspaceLoaded.current = true;
+        setWorkspaceReady(true);
         if (w.fresh) setWorkspaceKick((k) => k + 1); // save the current (localStorage) values once
       }),
     ])
@@ -221,7 +262,7 @@ export function App() {
       })
       .catch(() => dispatch({ type: 'host', status: 'no_host' }));
     return () => offs.forEach((off) => off());
-  }, [sync, replaceLayout]);
+  }, [sync]);
 
   const run = useCallback(
     async (cmd: Command, params: Record<string, unknown> = {}) => {
@@ -321,11 +362,109 @@ export function App() {
   // Another workspace became active (layout, preview switch; the host reloads its docks).
   const applyWorkspace = useCallback(
     (w: WorkspaceData) => {
-      replaceLayout(w.layout ?? {});
+      // The previous workspace's panel windows close; the new layout opens its own.
+      for (const p of [...openWins.current]) void bridge.request('panel.close', { panel: p }).catch(() => undefined);
+      openWins.current.clear();
+      const parsed = parseDockLayout(w.dockLayout);
+      if (w.dockLayout && !parsed) dispatch({ type: 'notice', level: 'info', text: translate(lang, 'dock.notice.damaged'), at: Date.now() });
+      dockState.replace(parsed ?? (w.layout ? layoutFromLegacy(sanitizeLayout(w.layout)) : defaultLayout()));
       setPreviewEnabled(w.previewEnabled ?? true);
     },
-    [replaceLayout],
+    [dockState, lang],
   );
+  useEffect(() => {
+    applyWorkspaceRef.current = applyWorkspace;
+  }, [applyWorkspace]);
+
+  // ---- Phase 15: detached panel windows -------------------------------------
+  const onPanelWindow = (d: { panel: string; state: string; x: number; y: number; width: number; height: number }) => {
+    if (WINDOW_PANEL || !(DETACHABLE as readonly string[]).includes(d.panel)) return;
+    const p = d.panel as PanelId;
+    if (d.state === 'closed') {
+      // The window's close button (or its "dock back" button): the panel returns to the main window.
+      openWins.current.delete(p);
+      updateLayout((l) => placeBack(l, p));
+    } else {
+      updateLayout((l) => updateFloat(l, p, { x: d.x, y: d.y, width: d.width, height: d.height }));
+    }
+  };
+  useEffect(() => {
+    panelWindowRef.current = onPanelWindow;
+  });
+  const panelTitle = useCallback((p: PanelId) => translate(lang, 'dock.windowTitle', { panel: translate(lang, `dock.panel.${p}` as never), product: lang === 'ko' ? BRAND_NAME_KO : BRAND_NAME_EN }), [lang]);
+  // layout.floats is the wish, openWins the fact: open what is missing, close what is no longer wanted.
+  useEffect(() => {
+    if (WINDOW_PANEL || !workspaceReady || !bridge.connected) return;
+    const want = new Map(layout.floats.map((f) => [f.panel, f]));
+    for (const f of layout.floats) {
+      if (openWins.current.has(f.panel)) continue;
+      openWins.current.add(f.panel);
+      void bridge
+        .request<{ x: number; y: number; width: number; height: number }>('panel.open', { panel: f.panel, title: panelTitle(f.panel), x: f.x, y: f.y, width: f.width, height: f.height })
+        .then((r) => {
+          if (r.x !== f.x || r.y !== f.y) {
+            dispatch({ type: 'notice', level: 'info', text: translate(lang, 'dock.notice.restored'), at: Date.now() });
+            updateLayout((l) => updateFloat(l, f.panel, { x: r.x, y: r.y, width: r.width, height: r.height }));
+          }
+        })
+        .catch(() => {
+          openWins.current.delete(f.panel);
+          updateLayout((l) => placeBack(l, f.panel)); // could not open: the panel stays usable in the main window
+        });
+    }
+    for (const p of [...openWins.current])
+      if (!want.has(p)) {
+        openWins.current.delete(p);
+        void bridge.request('panel.close', { panel: p }).catch(() => undefined);
+      }
+  }, [layout.floats, workspaceReady, panelTitle, updateLayout, lang]);
+  const dockCtx: DockContextValue = useMemo(
+    () => ({
+      layout: WINDOW_PANEL ? { ...defaultLayout(), locked: true } : layout,
+      update: WINDOW_PANEL ? () => undefined : updateLayout,
+      windowMode: WINDOW_PANEL !== null,
+      toggle: (p) => {
+        if (!WINDOW_PANEL) updateLayout((l) => togglePanel(l, p));
+      },
+      detach: (p) => {
+        if (WINDOW_PANEL || !DETACHABLE.includes(p)) return;
+        openWins.current.add(p);
+        void bridge
+          .request<{ x: number; y: number; width: number; height: number }>('panel.open', { panel: p, title: panelTitle(p) })
+          .then((r) => updateLayout((l) => detachPanel(l, p, { x: r.x, y: r.y, width: r.width, height: r.height })))
+          .catch((e) => {
+            openWins.current.delete(p);
+            dispatch({ type: 'notice', level: 'error', text: translate(lang, 'dock.notice.detachFailed', { msg: describeError(lang, e) }), at: Date.now() });
+          });
+      },
+      redock: (p) => {
+        if (WINDOW_PANEL) void bridge.request('panel.dock', { panel: p }).catch(() => undefined);
+        else updateLayout((l) => placeBack(l, p));
+      },
+    }),
+    [layout, updateLayout, panelTitle, lang],
+  );
+  // Switch to another saved workspace (View menu); the current one is saved first.
+  const switchWorkspace = useCallback(
+    async (id: string) => {
+      try {
+        await bridge.request('workspace.save', { dockLayout: serializeDockLayout(layoutRef.current), previewEnabled });
+        const w = await bridge.request<WorkspaceData>('workspace.switch', { id });
+        applyWorkspace(w);
+      } catch (e) {
+        dispatch({ type: 'notice', level: 'error', text: describeError(lang, e), at: Date.now() });
+      }
+    },
+    [applyWorkspace, lang, previewEnabled],
+  );
+  // A browser dock that gets switched on (or is new) brings the dock panel into view.
+  const visibleDocks = (state.docks?.docks ?? []).filter((d) => d.visible && !d.floating).length;
+  const prevDocks = useRef<number | null>(null);
+  useEffect(() => {
+    if (WINDOW_PANEL || !state.docks) return;
+    if (prevDocks.current !== null && visibleDocks > prevDocks.current) updateLayout((l) => showPanel(l, 'docks'));
+    prevDocks.current = visibleDocks;
+  }, [visibleDocks, state.docks, updateLayout]);
   const actions = useMemo(() => createActions(run), [run]);
   const ctx: AppContextValue = useMemo(
     () => ({
@@ -409,7 +548,8 @@ export function App() {
       runHotkey(b.action, b.arg);
     };
     window.addEventListener('keydown', onKey);
-    const off = bridge.on('hotkey.triggered', (d) => runHotkey(d.action, d.arg || undefined));
+    // Global shortcuts and keys on the native preview belong to the main window; a panel window would run them twice.
+    const off = WINDOW_PANEL ? () => undefined : bridge.on('hotkey.triggered', (d) => runHotkey(d.action, d.arg || undefined));
     return () => {
       window.removeEventListener('keydown', onKey);
       off();
@@ -451,60 +591,63 @@ export function App() {
   return (
     <LangContext.Provider value={lang}>
       <AppContext.Provider value={ctx}>
-        <div className="app">
-          <TopBar
-            mode={state.info?.mode}
-            onSettings={() => setDialog('settings')}
-            onConfig={() => openConfig('profile')}
-            onAbout={() => setDialog('about')}
-            onUpdate={openUpdate}
-            onQuit={() => void run('app.quit', { confirmed: false })}
-            theme={theme}
-            onTheme={setTheme}
-            lang={lang}
-            onLang={setLang}
-            previewEnabled={previewEnabled}
-            onPreview={setPreviewEnabled}
-            docks={state.docks?.docks ?? []}
-            onDock={(id, visible) => void run('dock.update', { id, visible })}
-            onDocks={() => openDocks()}
-            onHotkeys={openHotkeys}
-            onObsImport={() => setDialog('obsImport')}
-            onWizard={() => setDialog('wizard')}
-            onGuide={openGuide}
-            onResetLayout={layout.reset}
-            profiles={state.config?.items.profile ?? []}
-            activeProfileId={state.config?.activeProfileId}
-            live={live}
-            onProfile={(id) => void run('profile.apply', { id })}
-          >
-            {TestLayer && (
-              <Suspense fallback={null}>
-                <TestLayer slot="topbar" onHotkeys={setHotkeyBindings} />
-              </Suspense>
-            )}
-          </TopBar>
+        <DockContext.Provider value={dockCtx}>
+        <div className={`app${WINDOW_PANEL ? ' app--window' : ''}`}>
+          {!WINDOW_PANEL && (
+            <TopBar
+              mode={state.info?.mode}
+              onSettings={() => setDialog('settings')}
+              onConfig={() => openConfig('profile')}
+              onAbout={() => setDialog('about')}
+              onUpdate={openUpdate}
+              onQuit={() => void run('app.quit', { confirmed: false })}
+              theme={theme}
+              onTheme={setTheme}
+              lang={lang}
+              onLang={setLang}
+              previewEnabled={previewEnabled}
+              onPreview={setPreviewEnabled}
+              docks={state.docks?.docks ?? []}
+              onDock={(id, visible) => {
+                void run('dock.update', { id, visible });
+              }}
+              onDocks={() => openDocks()}
+              onHotkeys={openHotkeys}
+              onObsImport={() => setDialog('obsImport')}
+              onWizard={() => setDialog('wizard')}
+              onGuide={openGuide}
+              onResetLayout={() => updateLayout((l) => ({ ...defaultLayout(), floats: [], locked: l.locked }))}
+              workspaces={state.config?.items.workspace ?? []}
+              activeWorkspaceId={state.config?.activeWorkspaceId}
+              onWorkspace={(id) => void switchWorkspace(id)}
+              onWorkspaces={() => openConfig('workspace')}
+              profiles={state.config?.items.profile ?? []}
+              activeProfileId={state.config?.activeProfileId}
+              live={live}
+              onProfile={(id) => void run('profile.apply', { id })}
+            >
+              {TestLayer && (
+                <Suspense fallback={null}>
+                  <TestLayer slot="topbar" onHotkeys={setHotkeyBindings} />
+                </Suspense>
+              )}
+            </TopBar>
+          )}
           {state.host === 'no_host' ? (
             <div className="nohost">{translate(lang, 'host.none')}</div>
           ) : (
-            <AppBody
-              prefs={layout.prefs}
-              onPref={layout.update}
-              docks={state.docks?.docks ?? []}
-              onManage={openDocks}
-              workspace={<Workspace prefs={layout.prefs} onPref={layout.update} />}
-            />
+            <div className="app-body">{WINDOW_PANEL ? <WindowPanel panel={WINDOW_PANEL} /> : <DockWorkspace />}</div>
           )}
           <StatusBar />
           {dialog === 'settings' && (
             <SettingsDialog onClose={() => setDialog(null)} theme={theme} onTheme={setTheme} lang={lang} onLang={setLang} onObsImport={() => setDialog('obsImport')} />
           )}
           {dialog === 'update' && <UpdateDialog onClose={() => setDialog(null)} />}
-          {crash && dialog === null && <CrashNoticeDialog info={crash} onClose={() => setCrash(null)} />}
+          {!WINDOW_PANEL && crash && dialog === null && <CrashNoticeDialog info={crash} onClose={() => setCrash(null)} />}
           {dialog === 'about' && <AboutDialog onClose={() => setDialog(null)} />}
           {dialog === 'config' && <ConfigManager initial={configInitial} onClose={() => setDialog(null)} onWorkspace={applyWorkspace} />}
           {dialog === 'channelAdd' && <ChannelAddDialog onClose={() => setDialog(null)} defaults={channelDefaults} />}
-          {dialog === 'welcome' && <WelcomeDialog onChoose={onWelcome} />}
+          {dialog === 'welcome' && !WINDOW_PANEL && <WelcomeDialog onChoose={onWelcome} />}
           {dialog === 'wizard' && (
             <SetupWizard
               onClose={() => setDialog(onboarding === 'pending' ? 'welcome' : null)}
@@ -535,76 +678,22 @@ export function App() {
           {editing && <PropertiesPanel key={editing.sourceId} sourceId={editing.sourceId} created={editing.created} onClose={() => setEditing(null)} />}
           {filtersFor && <FilterPanel key={filtersFor} sourceId={filtersFor} onClose={() => setFiltersFor(null)} />}
           {advancedAudio && <AudioAdvancedDialog focus={advancedAudio.focus} onClose={() => setAdvancedAudio(null)} />}
-          {TestLayer && (
+          {TestLayer && !WINDOW_PANEL && (
             <Suspense fallback={null}>
               <TestLayer slot="main" onHotkeys={setHotkeyBindings} />
             </Suspense>
           )}
-          {guideVisible && <FeatureGuide onClose={closeGuide} />}
-          <CloseDialog />
-          <ShutdownOverlay />
+          {guideVisible && !WINDOW_PANEL && <FeatureGuide onClose={closeGuide} />}
+          {TestLayer && WINDOW_PANEL && (
+            <Suspense fallback={null}>
+              <TestLayer slot="window" panel={WINDOW_PANEL} onHotkeys={setHotkeyBindings} />
+            </Suspense>
+          )}
+          {!WINDOW_PANEL && <CloseDialog />}
+          {!WINDOW_PANEL && <ShutdownOverlay />}
         </div>
+        </DockContext.Provider>
       </AppContext.Provider>
     </LangContext.Provider>
   );
 }
-
-/**
- * The workspace with the browser dock columns at its sides (Phase 5.5).
- * Column widths are workspace layout values; a column exists only while it
- * shows a dock.
- */
-function AppBody({
-  prefs,
-  onPref,
-  docks,
-  onManage,
-  workspace,
-}: {
-  prefs: ReturnType<typeof useLayoutPrefs>['prefs'];
-  onPref: ReturnType<typeof useLayoutPrefs>['update'];
-  docks: DockList['docks'];
-  onManage: (id?: string) => void;
-  workspace: React.ReactNode;
-}) {
-  const t = useT();
-  const left = columnDocks(docks, 'left').length > 0;
-  const right = columnDocks(docks, 'right').length > 0;
-  // Floating panels (properties, filters) open left of the right dock column.
-  const bodyRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const root = document.documentElement;
-    const col = bodyRef.current?.querySelector<HTMLElement>('.dock-column--right');
-    if (!col) {
-      root.style.removeProperty('--dock-right-space');
-      return undefined;
-    }
-    const ro = new ResizeObserver(() => root.style.setProperty('--dock-right-space', `${col.getBoundingClientRect().width}px`));
-    ro.observe(col);
-    return () => {
-      ro.disconnect();
-      root.style.removeProperty('--dock-right-space');
-    };
-  }, [right]);
-  const width =
-    (key: 'dockLeft' | 'dockRight', sign: 1 | -1): DragStart =>
-    (handle) => {
-      const col = handle.parentElement?.querySelector<HTMLElement>(`.dock-column--${key === 'dockLeft' ? 'left' : 'right'}`);
-      const start = col?.getBoundingClientRect().width ?? 0;
-      return (d) => onPref(key, start + sign * d);
-    };
-  const style = {
-    ...(prefs.dockLeft !== undefined && { '--dock-left': `${prefs.dockLeft}px` }),
-    ...(prefs.dockRight !== undefined && { '--dock-right': `${prefs.dockRight}px` }),
-  } as React.CSSProperties;
-  return (
-    <div className="app-body" style={style} ref={bodyRef}>
-      {left && <DockColumn side="left" onManage={onManage} />}
-      {left && <Splitter orientation="vertical" label={t('docks.resizeColumn')} onDragStart={width('dockLeft', 1)} onReset={() => onPref('dockLeft', undefined)} />}
-      <div className="workspace-host">{workspace}</div>
-      {right && <Splitter orientation="vertical" label={t('docks.resizeColumn')} onDragStart={width('dockRight', -1)} onReset={() => onPref('dockRight', undefined)} />}
-      {right && <DockColumn side="right" onManage={onManage} />}
-    </div>
-  );
-}
-

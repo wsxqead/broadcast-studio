@@ -14,6 +14,8 @@ import { ObsImportTest } from '../components/ObsImportTest';
 import { OverlayTest } from '../components/OverlayTest';
 import { P13Test } from '../components/P13Test';
 import { P14Test } from '../components/P14Test';
+import { P15Test } from '../components/P15Test';
+import { PanelProbe } from '../components/PanelProbe';
 import { PlatformTest } from '../components/PlatformTest';
 import { ProfileTest } from '../components/ProfileTest';
 import { SceneTest } from '../components/SceneTest';
@@ -36,6 +38,7 @@ export const testFlags = {
   platformTest: n('platformTest'),
   p13Test: n('p13Test'),
   p14Test: n('p14Test'),
+  p15Test: n('p15Test'),
   sceneTest: n('sceneTest'),
   studioTest: n('studioTest'),
   obsImportTest: n('obsImportTest'),
@@ -69,11 +72,12 @@ function useForcedTheme(theme: string) {
   }, [theme]);
 }
 
-export default function TestLayer({ slot, onHotkeys }: { slot: 'topbar' | 'main'; onHotkeys: (b: HotkeyBinding[]) => void }) {
+export default function TestLayer({ slot, onHotkeys, panel }: { slot: 'topbar' | 'main' | 'window'; onHotkeys: (b: HotkeyBinding[]) => void; panel?: string }) {
   const { state } = useApp();
   useForcedTheme(testFlags.theme);
   const f = testFlags;
   if (slot === 'topbar') return f.overlayTest ? <OverlayTest /> : null;
+  if (slot === 'window') return panel ? <PanelProbe panel={panel} /> : null;
   const ready = state.engineReady;
   return (
     <>
@@ -87,6 +91,7 @@ export default function TestLayer({ slot, onHotkeys }: { slot: 'topbar' | 'main'
       )}
       {f.p13Test > 0 && ready && state.config && <P13Test mode={f.p13Test} />}
       {f.p14Test > 0 && ready && state.config && <P14Test mode={f.p14Test} />}
+      {f.p15Test > 0 && ready && state.config && <P15Test mode={f.p15Test} />}
       {f.configTest > 0 && ready && state.config && (
         <Dialog title="configTest" actions={null}>
           <ConfigTest mode={f.configTest} />

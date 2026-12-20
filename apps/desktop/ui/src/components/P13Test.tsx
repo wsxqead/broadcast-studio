@@ -230,10 +230,12 @@ export function P13Test({ mode }: { mode: number }) {
       await removeChannel(dead);
 
       // ---- H. UI flows (real DOM)
-      document.querySelector<HTMLElement>('[data-testid=channel-add]')?.click();
+      const addBtn = document.querySelector<HTMLElement>('[data-testid=channel-add]');
+      await say(`P13DEBUG add button: found=${!!addBtn} disabled=${(addBtn as HTMLButtonElement | null)?.disabled} count=${document.querySelectorAll('[data-testid=channel-add]').length} dialogs=${document.querySelectorAll('[role=dialog]').length}`);
+      addBtn?.click();
       const pick = await waitEl('[data-testid=channel-add-pick]');
       const cards = [...document.querySelectorAll('[data-testid^=platform-card-]')].map((e) => e.getAttribute('data-testid'));
-      add('add dialog lists every platform', !!pick && cards.length === plat.length, cards.join());
+      add('add dialog lists every platform', !!pick && cards.length === plat.length, `pick=${!!pick} cards=${cards.length} platforms=${plat.length} dialogs=${document.querySelectorAll('[role=dialog]').length} form=${!!document.querySelector('[data-testid=channel-add-form]')} body=${(document.querySelector('[role=dialog]')?.textContent ?? '').slice(0, 80)}`);
       q('[data-testid=platform-card-twitch]')?.click();
       await waitEl('[data-testid=channel-add-form]');
       add('add dialog: official hint button for twitch only', !!q('[data-testid=channel-add-use-hint]'));

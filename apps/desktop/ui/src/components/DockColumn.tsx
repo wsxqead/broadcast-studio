@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useApp } from '../app/context';
 import { clipRects, useOcclusions } from '../app/occlusion';
 import { dockSlots, subscribeDockSlots, useDockSlot, useDockSlotsVersion } from '../app/dockSlots';
@@ -10,8 +10,8 @@ import { Menu, type MenuItem } from './ui/Menu';
 import { Splitter, type DragStart } from './ui/Splitter';
 
 /** Docks shown in a column: visible, not floating, on that side (host order). */
-export function columnDocks(docks: readonly DockInfo[], side: DockSide): DockInfo[] {
-  return docks.filter((d) => d.visible && !d.floating && d.side === side);
+export function columnDocks(docks: readonly DockInfo[], side?: DockSide): DockInfo[] {
+  return docks.filter((d) => d.visible && !d.floating && (side === undefined || d.side === side));
 }
 
 function statusTone(d: DockInfo): 'warn' | 'danger' | undefined {
@@ -36,7 +36,6 @@ function DockFrame({ dock, grow, onManage }: { dock: DockInfo; grow: number; onM
     { label: t('docks.home'), onSelect: () => nav('home') },
     { label: dock.muted ? t('docks.unmute') : t('docks.mute'), separator: true, onSelect: () => update({ muted: !dock.muted }) },
     { label: t('docks.float'), separator: true, onSelect: () => update({ floating: true }) },
-    { label: dock.side === 'left' ? t('docks.toRight') : t('docks.toLeft'), onSelect: () => update({ side: dock.side === 'left' ? 'right' : 'left' }) },
     { label: t('docks.hide'), onSelect: () => update({ visible: false }) },
     { label: t('docks.settings'), separator: true, onSelect: () => onManage(dock.id) },
   ];
@@ -78,10 +77,27 @@ function DockFrame({ dock, grow, onManage }: { dock: DockInfo; grow: number; onM
  * width is a workspace layout value; the height share of each dock is the
  * dock's `size` (saved by the host).
  */
-export function DockColumn({ side, onManage }: { side: DockSide; onManage: (id: string) => void }) {
+export function DockColumn({ side, onManage }: { side?: DockSide; onManage: (id: string) => void }) {
   const { state, run } = useApp();
   const t = useT();
   const docks = columnDocks(state.docks?.docks ?? [], side);
+  // Phase 15: in a wide, short panel (e.g. the bottom row) the docks sit side by side, in a tall one they stack.
+  const asideRef = useRef<HTMLElement>(null);
+  const [horizontal, setHorizontal] = useState(false);
+  const hasDocks = docks.length > 0;
+  useLayoutEffect(() => {
+    const el = asideRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      setHorizontal(r.width >= r.height * 1.5);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasDocks]);
+  const dim = horizontal ? 'width' : 'height';
   // Height shares while dragging (committed to the host when the drag pauses).
   const [local, setLocal] = useState<Record<string, number>>({});
   const commit = useRef<number | undefined>(undefined);
@@ -90,8 +106,8 @@ export function DockColumn({ side, onManage }: { side: DockSide; onManage: (id: 
 
   const between = (a: DockInfo, b: DockInfo): DragStart => (handle) => {
     const col = handle.closest('.dock-column');
-    const ha = col?.querySelector<HTMLElement>(`[data-testid="dock-${a.id}"]`)?.getBoundingClientRect().height ?? 0;
-    const hb = col?.querySelector<HTMLElement>(`[data-testid="dock-${b.id}"]`)?.getBoundingClientRect().height ?? 0;
+    const ha = col?.querySelector<HTMLElement>(`[data-testid="dock-${a.id}"]`)?.getBoundingClientRect()[dim] ?? 0;
+    const hb = col?.querySelector<HTMLElement>(`[data-testid="dock-${b.id}"]`)?.getBoundingClientRect()[dim] ?? 0;
     const sa = sizeOf(a);
     const sb = sizeOf(b);
     const total = Math.max(1, ha + hb);
@@ -109,12 +125,12 @@ export function DockColumn({ side, onManage }: { side: DockSide; onManage: (id: 
   };
 
   return (
-    <aside className={`dock-column dock-column--${side}`} aria-label={t('docks.column')}>
+    <aside ref={asideRef} className={`dock-column dock-column--${side ?? 'all'}${horizontal ? ' dock-column--row' : ''}`} aria-label={t('docks.column')}>
       {docks.map((d, i) => (
         <Fragment key={d.id}>
           {i > 0 && (
             <Splitter
-              orientation="horizontal"
+              orientation={horizontal ? 'vertical' : 'horizontal'}
               label={t('docks.resize')}
               onDragStart={between(docks[i - 1], d)}
               onReset={() => {

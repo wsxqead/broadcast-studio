@@ -10,6 +10,7 @@
 #include "engine_controller.hpp"
 #include "event_queue.hpp"
 #include "hotkeys.hpp"
+#include "panel_windows.hpp"
 #include "preview_host.hpp"
 #include "update_service.hpp"
 #include "webview_host.hpp"
@@ -60,7 +61,10 @@ private:
 	LRESULT on_message(UINT msg, WPARAM wparam, LPARAM lparam);
 
 	void init_engine();
-	void on_web_message(const std::string &json);
+	// `panel`: empty = the main UI, else the id of the detached panel window that sent it (answers go back there).
+	void on_web_message(const std::string &json, const std::string &panel = {});
+	void send_to(const std::string &panel, const std::string &json);
+	bool handle_panel_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err, const std::string &from);
 	LPCWSTR on_preview_pointer(const PreviewHost::Pointer &p);
 	void emit(const char *event, obs_data_t *data);
 	void drain_events();
@@ -86,6 +90,7 @@ private:
 	std::unique_ptr<EngineController> engine_;
 	std::unique_ptr<ConfigService> config_;
 	DockHost docks_;           // after config_: destroyed first (its windows are children of hwnd_)
+	PanelWindows panels_;      // Phase 15: detached panel windows (owned by hwnd_)
 	hotkeys::Service hotkeys_;
 	struct PendingFileCommand {
 		int64_t id;
@@ -95,6 +100,7 @@ private:
 		std::string mode;   // open | save | dir
 		std::string filter; // libobs/Qt style "Images (*.png *.jpg);;All Files (*.*)"
 		std::string default_path;
+		std::string panel; // window that asked ("" = main UI): the answer goes back there
 	};
 	std::vector<PendingFileCommand> pending_files_;
 	void run_file_command();

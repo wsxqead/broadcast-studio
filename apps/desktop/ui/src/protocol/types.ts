@@ -112,6 +112,11 @@ export const COMMANDS = [
   'diag.crashInfo',
   'diag.openCrashFolder',
   'diag.ackCrash',
+  // Phase 15: detached panel windows
+  'panel.open',
+  'panel.close',
+  'panel.dock',
+  'panel.list',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -139,6 +144,7 @@ export const EVENTS = [
   'transition.changed',
   'hotkey.triggered',
   'update.state',
+  'panel.window',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
@@ -589,6 +595,8 @@ export interface EventPayloads {
   'transition.changed': TransitionInfo;
   'hotkey.triggered': { action: HotkeyAction; arg: string; source: 'global' | 'preview' };
   'update.state': UpdateState;
+  /** A panel window opened, was moved/resized by the user, or was closed by its close button (docks the panel back). Physical screen pixels. */
+  'panel.window': { panel: string; state: 'opened' | 'moved' | 'closed'; x: number; y: number; width: number; height: number };
 }
 
 // ---- envelopes ----
@@ -732,6 +740,8 @@ export interface LayoutData {
 }
 export interface WorkspaceData {
   layout?: LayoutData;
+  /** Phase 15: the docking layout as JSON text (validated by the UI; absent in older workspaces). */
+  dockLayout?: string;
   previewEnabled?: boolean;
   previewEditMode?: EditorMode;
   previewSnap?: boolean;

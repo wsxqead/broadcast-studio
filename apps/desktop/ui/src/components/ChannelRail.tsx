@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { useApp } from '../app/context';
+import { useDock } from '../app/dockState';
 import { channelMonogram as monogram, formatBytes, formatDuration, formatKbps } from '../app/format';
 import { useT, type MessageKey } from '../i18n';
 import type { ConfigSnapshot, OutputInfo, PlatformInfo, ProfileDoc, SessionState, StreamPresetDoc } from '../protocol/types';
@@ -229,8 +230,15 @@ function ChannelDetail({ o, profile, anchor, platform, onClose }: { o: OutputInf
  * (platform letter + state), details and controls on demand, and the add
  * button always at the bottom. Many channels scroll inside the rail.
  */
-export function ChannelRail({ shown, onTogglePanel }: { shown: Record<'scenes' | 'sources' | 'mixer', boolean>; onTogglePanel: (key: 'scenes' | 'sources' | 'mixer') => void }) {
+export function ChannelRail() {
   const { state, openChannelAdd } = useApp();
+  const { layout, toggle } = useDock();
+  // A panel counts as shown when it is in the main window or in its own window.
+  const shown = {
+    scenes: !layout.hidden.includes('scenes'),
+    sources: !layout.hidden.includes('sources'),
+    mixer: !layout.hidden.includes('mixer'),
+  };
   const t = useT();
   const platforms = usePlatforms();
   const cfg = state.config;
@@ -284,7 +292,7 @@ export function ChannelRail({ shown, onTogglePanel }: { shown: Record<'scenes' |
             icon={icon}
             label={t(shown[key] ? 'rail.panelHide' : 'rail.panelShow', { name: t(`rail.panel.${key}` as MessageKey) })}
             active={shown[key]}
-            onClick={() => onTogglePanel(key)}
+            onClick={() => toggle(key)}
             data-testid={`panel-toggle-${key}`}
           />
         ))}

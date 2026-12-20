@@ -23,159 +23,228 @@
   margin-left: var(--space-3);
 }
 
-/* Workspace + browser dock columns (Phase 5.5). The dock page itself is a
-   native window the host places over .dock__page (like the preview). */
+/* Docking workspace (Phase 15): the layout is a tree of split areas and tab
+   groups (app/dockLayout.ts). The browser dock page itself is a native window
+   the host places over .dock__page (like the preview). */
 .app-body {
-  --dock-left: var(--size-dock-column);
-  --dock-right: var(--size-dock-column);
   display: flex;
   min-height: 0;
   min-width: 0;
 }
-/* The workspace measures itself (container units), not the window: with dock
-   columns beside it, its columns shrink by the workspace width. */
-.workspace-host {
-  display: flex;
+.dock-root {
+  position: relative;
   flex: 1;
+  display: flex;
   min-width: 0;
-  container-type: inline-size;
-}
-.workspace-host > .layout {
-  flex: 1;
-  min-width: 0;
-}
-.dock-column {
-  display: flex;
-  flex-direction: column;
   min-height: 0;
-  background: var(--color-surface);
-}
-.dock-column--left {
-  width: min(var(--dock-left), 25vw);
-  border-right: var(--border-width) solid var(--color-border);
-}
-.dock-column--right {
-  width: min(var(--dock-right), 25vw);
-  border-left: var(--border-width) solid var(--color-border);
-}
-.dock {
-  display: flex;
-  flex-direction: column;
-  flex-basis: 0;
-  min-height: var(--size-panel-min);
-}
-.dock__header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: var(--size-dock-header);
-  padding: 0 var(--space-1);
-  border-bottom: var(--border-width) solid var(--color-border);
-}
-.dock__name {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.dock__error {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  color: var(--color-danger);
-}
-.dock__page {
-  flex: 1;
-  min-height: 0;
-  background: var(--color-surface-2);
-}
-.transition-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex-wrap: wrap;
-  padding: var(--space-1) var(--space-2);
-  border-top: var(--border-width) solid var(--color-border);
-}
-.transition-bar select,
-.transition-bar input {
-  min-height: var(--size-control);
-  background: var(--color-surface-2);
-  color: var(--color-text);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font: inherit;
-}
-.transition-bar__ms {
-  width: var(--size-number-input);
-}
-.transition-bar__state {
-  color: var(--color-warning);
-}
-.hotkey-table select,
-.hotkey-table td {
-  vertical-align: middle;
-}
-
-/* Workspace (Phase 14): channel rail on the left, preview on top, one row of
-   panels below (scenes | sources | mixer | broadcast controls). Sizes: design
-   token defaults, overridden by the user's splitter positions (--layout-* set
-   inline by Workspace). min(..., vh/cqw) keeps the preview usable in small
-   windows whatever was stored. */
-.layout {
-  --layout-scenes: var(--size-panel-scenes);
-  --layout-sources: var(--size-panel-sources);
-  --layout-controls: var(--size-panel-controls);
-  --layout-bottom: var(--size-bottom);
-  display: grid;
-  grid-template-columns: var(--size-rail) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) var(--size-splitter) min(var(--layout-bottom), 44vh);
-  grid-template-areas:
-    'rail preview'
-    'rail h1'
-    'rail dock';
   padding: var(--space-2);
-  gap: 0 var(--space-2);
-  min-height: 0;
+  overflow: hidden;
+}
+.dock-split {
+  display: flex;
+  flex: 1;
   min-width: 0;
+  min-height: 0;
 }
-.area-h1 {
-  grid-area: h1;
+.dock-split--row {
+  flex-direction: row;
 }
-.area-preview {
-  grid-area: preview;
+.dock-split--col {
+  flex-direction: column;
 }
-.area-rail {
-  grid-area: rail;
-}
-.area-dock {
-  grid-area: dock;
+.dock-cell {
   display: flex;
   min-width: 0;
   min-height: 0;
 }
-.area-dock > .ui-panel {
-  min-width: var(--size-panel-min);
+.dock-cell > .dock-split,
+.dock-cell > .dock-group {
+  flex: 1;
 }
-.area-dock > .area-scenes {
-  flex: 0 1 min(var(--layout-scenes), 28cqw);
-}
-.area-dock > .area-sources {
-  flex: 0 1 min(var(--layout-sources), 30cqw);
-}
-.area-dock > .area-mixer {
-  flex: 1 1 0;
-  min-width: var(--size-panel-mixer-min);
-}
-.area-dock > .area-controls {
-  flex: 0 0 min(var(--layout-controls), 34cqw);
+.dock-gap {
+  flex: none;
 }
 .dock-splitter {
   flex: none;
 }
-.dock-gap {
+.dock-empty-workspace {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+/* One group: a tab strip (panel titles are the drag handles) above the active panel. */
+.dock-group {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.dock-group__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   flex: none;
-  width: var(--size-splitter);
+  min-height: var(--size-control);
+  padding: 0 var(--space-1) 0 var(--space-1);
+  border-bottom: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-sm);
+}
+.dock-tabs {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+.dock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: var(--size-control);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-weight: var(--font-weight-strong);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.dock-tab:hover {
+  color: var(--color-text);
+}
+.dock-tab.is-active {
+  color: var(--color-text);
+  border-bottom-color: var(--color-accent);
+}
+.dock-tab--static {
+  cursor: default;
+}
+.dock-tab__grip {
+  opacity: 0.55;
+  flex: none;
+}
+.dock-tab__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dock-group[data-locked] .dock-tab {
+  cursor: default;
+}
+.dock-group[data-locked] .dock-tab__grip {
+  display: none;
+}
+.dock-group__slot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.dock-group__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.dock-group__body > .ui-panel {
+  flex: 1;
+}
+/* A very narrow group (the channel rail): the tab shows only its grip. */
+@container (max-width: 119px) {
+  .dock-tab__label {
+    display: none;
+  }
+  .dock-tab {
+    padding: 0 var(--space-1);
+  }
+  .dock-group__slot {
+    display: none;
+  }
+}
+/* The panel inside a group has no frame of its own (the group is the frame). */
+.ui-panel--docked {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.dock-group .rail {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  flex: 1;
+}
+.dock-group__body > .ui-panel > .ui-panel__body.preview__body {
+  padding: 0;
+}
+
+/* Drag and drop of a panel (the native preview is hidden meanwhile, so these are ordinary HTML).
+   Position and size are plain left/top/width/height (no transform, no animation). */
+.dock-drop {
+  position: fixed;
+  z-index: 80;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 2px solid var(--color-accent);
+  border-radius: var(--radius-md);
+  background: var(--color-accent-soft, var(--color-surface-raised));
+  opacity: 0.85;
+}
+.dock-drop[data-edge] {
+  border-style: dashed;
+}
+.dock-ghost {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  padding: var(--space-1) var(--space-3);
+  background: var(--color-surface-raised, var(--color-surface));
+  border: var(--border-width) solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-strong);
+}
+.dock-root[data-dragging] {
+  cursor: grabbing;
+}
+.dock-empty {
+  padding: var(--space-3);
+}
+.docks__body {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.app--window .app-body {
+  padding: var(--space-2);
+}
+.app--window {
+  grid-template-rows: 1fr var(--size-statusbar);
+}
+
+.dock-column {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--color-surface);
 }
 .controls__body {
   display: flex;
@@ -1554,4 +1623,71 @@ textarea.ui-input {
 }
 .guide-card__dots span.is-on {
   background: var(--color-accent);
+}
+
+/* Browser docks in a wide, short panel sit side by side (DockColumn measures its own box, Phase 15). */
+.dock-column--row {
+  flex-direction: row;
+}
+.dock-column--row > .dock {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.dock {
+  display: flex;
+  flex-direction: column;
+  flex-basis: 0;
+  min-height: var(--size-panel-min);
+}
+.dock__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--size-dock-header);
+  padding: 0 var(--space-1);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.dock__name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dock__error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  color: var(--color-danger);
+}
+.dock__page {
+  flex: 1;
+  min-height: 0;
+  background: var(--color-surface-2);
+}
+.transition-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  padding: var(--space-1) var(--space-2);
+  border-top: var(--border-width) solid var(--color-border);
+}
+.transition-bar select,
+.transition-bar input {
+  min-height: var(--size-control);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+.transition-bar__ms {
+  width: var(--size-number-input);
+}
+.transition-bar__state {
+  color: var(--color-warning);
+}
+.hotkey-table select,
+.hotkey-table td {
+  vertical-align: middle;
 }

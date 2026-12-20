@@ -1,6 +1,7 @@
 import type { Messages } from './index';
 import { enP13 } from './p13';
 import { enP14 } from './p14';
+import { enP15 } from './p15';
 
 export const en: Messages = {
   'app.devBuild': 'development build',
@@ -15,7 +16,7 @@ export const en: Messages = {
   'menu.lang.en': 'English',
   'menu.about': 'About',
   'menu.preview': 'Show preview',
-  'menu.resetLayout': 'Reset panel sizes',
+  'menu.resetLayout': 'Reset to default layout',
   'layout.resizeLeft': 'Resize left panels',
   'layout.resizeRight': 'Resize right panels',
   'layout.resizeBottom': 'Resize bottom panels',
@@ -845,4 +846,5 @@ export const en: Messages = {
   'rail.retry': 'Retry',
   ...enP13,
   ...enP14,
+  ...enP15,
 };

@@ -26,6 +26,7 @@ public:
 		std::wstring user_data_dir; // WebView2 profile folder
 		std::wstring ui_dir;        // static mode: folder with index.html
 		std::wstring dev_url;       // dev mode when not empty
+		std::wstring query;         // "?panel=mixer": a panel window (Phase 15); empty for the main UI
 		std::string simulate_ui_crash; // test only (dev build): "render" | "browser", once after the first page load
 		int simulate_failure = 0;   // test only: N>0 = first N attempts fail transiently, -1 = runtime missing (mock)
 	};

@@ -233,6 +233,10 @@ export function DockTest({ mode, onHotkeys }: { mode: number; onHotkeys: (b: Hot
         const ok = await waitFor(() => (dock(id)?.blockedCount ?? 0) > before && kinds.includes(dock(id)?.blocked ?? ''), 24);
         return { ok, d: dock(id), p: probe(id) };
       };
+      {
+        const fr = document.querySelector<HTMLElement>(`[data-testid="dock-${c}"] .dock__page`)?.getBoundingClientRect();
+        await say(`DOCKDEBUG before perms: slot=${fr ? `${Math.round(fr.width)}x${Math.round(fr.height)}@${Math.round(fr.left)},${Math.round(fr.top)}` : 'none'} visible=${dock(c)?.visible} floating=${dock(c)?.floating} status=${dock(c)?.status} tabs=${[...document.querySelectorAll('.dock-tab')].map((e) => `${e.getAttribute('data-panel')}${e.classList.contains('is-active') ? '*' : ''}`).join(',')}`);
+      }
       await go(c, '?do=perms');
       const permsOk = await loaded(c, (p) => !!p.notify, 80);
       const pp = probe(c);

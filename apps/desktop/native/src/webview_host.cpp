@@ -394,6 +394,9 @@ void WebViewHost::configure()
 	std::wstring start;
 	if (dev_mode()) {
 		start = config_.dev_url;
+		// A panel window loads the dev server's page with its own query (not the main window's test switches).
+		if (!config_.query.empty())
+			start = origin_ + L"/" + config_.query;
 	} else {
 		ComPtr<ICoreWebView2_3> wv3;
 		if (FAILED(webview_.As(&wv3))) {
@@ -402,7 +405,7 @@ void WebViewHost::configure()
 		}
 		wv3->SetVirtualHostNameToFolderMapping(kVirtualHost, config_.ui_dir.c_str(),
 						       COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS);
-		start = origin_ + L"/index.html";
+		start = origin_ + L"/index.html" + config_.query;
 	}
 	host_log::info("webview: navigate %s (%s mode)", utf8(start.c_str()).c_str(), dev_mode() ? "dev" : "static");
 	webview_->Navigate(start.c_str());

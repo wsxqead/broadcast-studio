@@ -1,7 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { PRODUCT_VERSION } from '../app/product';
 import { BrandLockup } from '../brand/BrandMark';
+import { PANEL_IDS } from '../app/dockLayout';
+import { useDock } from '../app/dockState';
 import { useT, type Lang } from '../i18n';
+import { panelTitleKey } from './DockWorkspace';
 import { Icon } from './ui/Icon';
 import type { ConfigDoc, DockInfo } from '../protocol/types';
 import { IconButton } from './ui/IconButton';
@@ -27,6 +30,11 @@ export function TopBar(props: {
   previewEnabled: boolean;
   onPreview: (on: boolean) => void;
   onResetLayout: () => void;
+  /** Phase 15: workspaces (saved layouts) of the host, switch and manage. */
+  workspaces: ConfigDoc[];
+  activeWorkspaceId?: string;
+  onWorkspace: (id: string) => void;
+  onWorkspaces: () => void;
   /** Browser docks (Phase 5.5): show/hide each, open the manager. */
   docks: DockInfo[];
   onDock: (id: string, visible: boolean) => void;
@@ -40,6 +48,9 @@ export function TopBar(props: {
   children?: ReactNode;
 }) {
   const t = useT();
+  const { layout, toggle, update } = useDock();
+  const locked = layout.locked;
+  const panelShown = (p: (typeof PANEL_IDS)[number]) => !layout.hidden.includes(p);
   const [open, setOpen] = useState<string | null>(null);
   const setter = (name: string) => (o: boolean) => setOpen(o ? name : null);
   return (
@@ -70,7 +81,22 @@ export function TopBar(props: {
           onOpenChange={setter('view')}
           items={[
             { label: t('menu.preview'), checked: props.previewEnabled, onSelect: () => props.onPreview(!props.previewEnabled) },
-            { label: t('menu.resetLayout'), onSelect: props.onResetLayout },
+            ...PANEL_IDS.map((p, i) => ({
+              label: t(panelTitleKey(p)),
+              checked: panelShown(p),
+              disabled: locked,
+              separator: i === 0,
+              onSelect: () => toggle(p),
+            })),
+            { label: locked ? t('dock.unlock') : t('dock.lock'), separator: true, onSelect: () => update((l) => ({ ...l, locked: !l.locked })) },
+            { label: t('menu.resetLayout'), disabled: locked, onSelect: props.onResetLayout },
+            ...props.workspaces.map((w, i) => ({
+              label: `${t('dock.workspaces')}: ${w.name}`,
+              checked: w.id === props.activeWorkspaceId,
+              separator: i === 0,
+              onSelect: () => w.id !== props.activeWorkspaceId && props.onWorkspace(w.id),
+            })),
+            { label: t('dock.workspaces.manage'), onSelect: props.onWorkspaces, separator: props.workspaces.length === 0 },
             { label: t('menu.docks'), separator: true, onSelect: props.onDocks },
             ...props.docks.map((d) => ({ label: d.name, checked: d.visible, onSelect: () => props.onDock(d.id, !d.visible) })),
             { label: t('menu.theme.dark'), checked: props.theme === 'dark', separator: true, onSelect: () => props.onTheme('dark') },

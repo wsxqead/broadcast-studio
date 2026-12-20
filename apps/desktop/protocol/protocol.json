@@ -104,7 +104,11 @@
     "update.apply",
     "diag.crashInfo",
     "diag.openCrashFolder",
-    "diag.ackCrash"
+    "diag.ackCrash",
+    "panel.open",
+    "panel.close",
+    "panel.dock",
+    "panel.list"
   ],
   "events": [
     "engine.ready",
@@ -129,7 +133,8 @@
     "dock.changed",
     "transition.changed",
     "hotkey.triggered",
-    "update.state"
+    "update.state",
+    "panel.window"
   ],
   "errorCodes": [
     "bad_request",
@@ -291,6 +296,7 @@
     "workspace.save": {
       "params": {
         "layout": "object?",
+        "dockLayout": "string?",
         "previewEnabled": "bool?",
         "previewSnap": "bool?",
         "previewEditMode": "string?"
@@ -912,6 +918,37 @@
       "params": {},
       "result": "{}",
       "notes": "desktop_app.cpp:501"
+    },
+    "panel.open": {
+      "params": {
+        "panel": "string",
+        "title": "string?",
+        "x": "int?",
+        "y": "int?",
+        "width": "int?",
+        "height": "int?"
+      },
+      "result": "{panel,x,y,width,height}",
+      "notes": "desktop_app.cpp handle_panel_command; panel in {channels,scenes,sources,mixer,controls}; x,y,width,height (physical screen px) come together or not at all; an off-screen rectangle is moved onto the main window's monitor; opening an open panel moves it; result = the rectangle actually used"
+    },
+    "panel.close": {
+      "params": {
+        "panel": "string"
+      },
+      "result": "{}",
+      "notes": "closes the panel window without a panel.window event; a closed or unknown window is not an error; the engine is never touched"
+    },
+    "panel.dock": {
+      "params": {
+        "panel": "string"
+      },
+      "result": "{}",
+      "notes": "asks a panel window to close as if its close button was pressed: the host sends panel.window state=closed and the main UI docks the panel back"
+    },
+    "panel.list": {
+      "params": {},
+      "result": "{panels:[{panel,x,y,width,height}]}",
+      "notes": "open panel windows (tests and diagnostics)"
     }
   }
 }

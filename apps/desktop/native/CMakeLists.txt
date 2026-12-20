@@ -80,6 +80,7 @@ add_executable(broadcast-studio-desktop WIN32
   src/credential_store.cpp
   src/desktop_app.cpp
   src/dock_host.cpp
+  src/panel_windows.cpp
   src/engine_controller.cpp
   src/hotkeys.cpp
   src/obs_import.cpp

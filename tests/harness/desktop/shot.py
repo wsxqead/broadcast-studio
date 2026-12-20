@@ -9,7 +9,7 @@ Window screenshots of OUR app only (CLAUDE.md §13), Python/ctypes, no PowerShel
 Starts the exe (PID known), finds ITS main window (class BroadcastStudioMainWindow, PID
 checked), captures it with PrintWindow (no screen copy). Without --markers: one capture
 after --wait-ms as <out-dir>/main.png, then WM_CLOSE (wParam 1) to our window.
-With --markers: the app log is watched for lines "P14SHOT <name>" and a capture
+With --markers: the app log is watched for lines "P14SHOT <name>" / "P15SHOT <name>" and a capture
 <out-dir>/<name>.png is made for each; the run ends when the app exits (autoQuit scenario).
 Only the processes started here are touched (the app and, with --servers, three localhost MediaMTX
 servers from <preview>/servers/srv0..2). --purge removes the fake test keys of THIS settings scope.
@@ -20,6 +20,7 @@ from ctypes import wintypes
 u32, g32 = ctypes.windll.user32, ctypes.windll.gdi32
 u32.SetProcessDPIAware()
 CLASS = "BroadcastStudioMainWindow"
+PANEL_CLASS = "BroadcastStudioPanelWindow"
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 
@@ -144,12 +145,16 @@ def main():
                 except OSError:
                     continue
                 for ln in lines[seen:]:
-                    if "P14SHOT " in ln:
-                        name = ln.split("P14SHOT ", 1)[1].split()[0]
+                    tag = "P14SHOT " if "P14SHOT " in ln else "P15SHOT " if "P15SHOT " in ln else ""
+                    if tag:
+                        name = ln.split(tag, 1)[1].split()[0]
                         time.sleep(0.4)
                         ws = windows_of(p.pid, CLASS)
                         if ws:
                             print(name, capture(ws[0], os.path.join(a.out_dir, name + ".png")))
+                        # Phase 15: detached panel windows of OUR process (class + PID checked), one file each
+                        for i, pw in enumerate(windows_of(p.pid, PANEL_CLASS)):
+                            print(f"{name}-panel{i}", capture(pw, os.path.join(a.out_dir, f"{name}-panel{i}.png")))
                 seen = len(lines)
         try:
             p.wait(timeout=40)
