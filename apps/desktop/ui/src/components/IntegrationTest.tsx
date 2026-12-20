@@ -1,3 +1,4 @@
+/* eslint-disable no-await-in-loop -- 개발 전용 소크 시험: 요청을 의도적으로 순차 실행한다(병렬화하면 시험 의미가 바뀜) */
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../app/context';
 import { useOcclusion } from '../app/occlusion';
@@ -66,9 +67,9 @@ export function IntegrationTest({ mode, minutes }: { mode: number; minutes: numb
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const waitFor = async (pred: () => Promise<boolean> | boolean, tries = 60, ms = 250) => {
       for (let i = 0; i < tries; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- polling on purpose
+         
         if (await pred()) return true;
-        // eslint-disable-next-line no-await-in-loop
+         
         await sleep(ms);
       }
       return false;
@@ -76,11 +77,11 @@ export function IntegrationTest({ mode, minutes }: { mode: number; minutes: numb
     const retryBusy = async <T,>(fn: () => Promise<T>, busy: string) => {
       for (let i = 0; ; i += 1) {
         try {
-          // eslint-disable-next-line no-await-in-loop -- retry while the last session is released
+           
           return await fn();
         } catch (e) {
           if (!(e instanceof BridgeError && e.message.startsWith(busy)) || i >= 30) throw e;
-          // eslint-disable-next-line no-await-in-loop
+           
           await sleep(250);
         }
       }
@@ -117,7 +118,7 @@ export function IntegrationTest({ mode, minutes }: { mode: number; minutes: numb
     const stopOut = (letter: string) => out(letter).then((o) => req('output.stop', { id: o!.id }));
     const streaming = async (letters: string[]) => {
       for (const l of letters) {
-        // eslint-disable-next-line no-await-in-loop
+         
         if (!(await waitFor(async () => (await outState(l)) === 'Streaming', 120, 250))) return false;
       }
       return true;
@@ -167,7 +168,7 @@ export function IntegrationTest({ mode, minutes }: { mode: number; minutes: numb
       add('reload creates a new browser and recovers the dock', back, `${byId(ok.id)?.status}`);
       const info2 = await req<{ browserPid: number }>('dock.diag', { action: 'info' });
       add('a new dock browser process runs', info2.browserPid > 0 && info2.browserPid !== info.browserPid, `pid ${info.browserPid} -> ${info2.browserPid}`);
-      for (const id of [ok.id, bad.id]) await req('dock.remove', { id }); // eslint-disable-line no-await-in-loop
+      for (const id of [ok.id, bad.id]) await req('dock.remove', { id });  
       add('docks removed', (await req<DockList>('dock.list')).docks.every((d) => d.id !== ok.id && d.id !== bad.id));
     };
 
@@ -262,7 +263,7 @@ export function IntegrationTest({ mode, minutes }: { mode: number; minutes: numb
       // ---- docks (visible, local probe page): they must not show in any output
       const origin = new URLSearchParams(window.location.search).get('probeOrigin') ?? 'http://localhost:5173';
       for (const n of ['I-dock-1', 'I-dock-2']) {
-        // eslint-disable-next-line no-await-in-loop
+         
         await req<DockList>('dock.create', { name: n, url: `${origin}/test-pages/dock-probe.html?page=1`, side: n.endsWith('1') ? 'left' : 'right', visible: true });
       }
       await sleep(1500);
@@ -276,7 +277,7 @@ export function IntegrationTest({ mode, minutes }: { mode: number; minutes: numb
       await req('transition.set', { type: 'fade_transition', durationMs: 2000 });
       await updateRec({ fileNamePattern: 'integ-%H%M%S', encoderMode: 'own', audio: { tracks: [{ track: 1 }, { track: 2 }] } });
       await req('audio.setAdvanced', { id: tone.id, tracks: [{ track: 1 }] }); // tone on track 1 only: track 2 must stay silent
-      for (const l of ['A', 'B', 'C']) await startOut(l); // eslint-disable-line no-await-in-loop
+      for (const l of ['A', 'B', 'C']) await startOut(l);  
       const rec1 = await startRec();
       const live = await streaming(['A', 'B', 'C']);
       add('3 targets streaming + recording', live && (await waitFor(async () => (await outputs()).recording?.state === 'Streaming', 40, 250)), (await outputs()).outputs.map((o) => `${o.name}:${o.state}`).join(' '));
@@ -370,7 +371,7 @@ export function IntegrationTest({ mode, minutes }: { mode: number; minutes: numb
         add('recording shares the encoder of target A', o2.recording?.videoShared === true && o2.outputs.find((o) => o.name === 'Local A')?.videoShared === true);
         await say(`INTEG FILE rec2-shared ${rec2.path}`);
         for (const l of ['A', 'B', 'C']) {
-          // eslint-disable-next-line no-await-in-loop
+           
           await stopOut(l);
         }
         await waitFor(async () => (await outputs()).outputs.every((o) => o.state === 'Idle'), 160, 250);
@@ -464,7 +465,7 @@ export function IntegrationTest({ mode, minutes }: { mode: number; minutes: numb
             if (unhealthy <= 20) void say(`INTEG SOAK unhealthy ${bad.map((x) => `${x.name}:${x.state}`).join(' ')} rec:${o.recording?.state}`);
           }
           if (n % 15 === 0) void say(`INTEG SOAK t=${Math.round((performance.now() - t0) / 1000)}s healthy=${healthy} unhealthy=${unhealthy} dropped=${await dropped()}`);
-          // eslint-disable-next-line no-await-in-loop
+           
           await sleep(20000);
         }
         add('soak finished its full duration', true, `${minutes} min, ${n} steps, healthy ${healthy}, unhealthy ${unhealthy}`);
@@ -475,7 +476,7 @@ export function IntegrationTest({ mode, minutes }: { mode: number; minutes: numb
         await say('INTEG SOAK end');
       }
       // finish: stop everything
-      for (const l of ['A', 'B', 'C']) await stopOut(l).catch(() => undefined); // eslint-disable-line no-await-in-loop
+      for (const l of ['A', 'B', 'C']) await stopOut(l).catch(() => undefined);  
       await req('recording.stop').catch(() => undefined);
       await waitFor(async () => (await outputs()).outputs.every((o) => o.state === 'Idle') && (await outputs()).recording?.state === 'Idle', 160, 250);
       await say('INTEG DONE');

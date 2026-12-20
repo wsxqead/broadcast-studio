@@ -14,6 +14,8 @@ import { AudioAdvancedDialog } from './components/AudioAdvancedDialog';
 import { AudioTest } from './components/AudioTest';
 import { TransformPanel } from './components/TransformPanel';
 import { SceneTest } from './components/SceneTest';
+import { ObsImportTest } from './components/ObsImportTest';
+import { StudioTest } from './components/StudioTest';
 import { IntegrationTest } from './components/IntegrationTest';
 import { ProfileTest } from './components/ProfileTest';
 import { EditorTest } from './components/EditorTest';
@@ -22,6 +24,8 @@ import { DockBoundsSync, DockColumn, columnDocks } from './components/DockColumn
 import { DockManager } from './components/DockManager';
 import { DockTest } from './components/DockTest';
 import { HotkeyDialog } from './components/HotkeyDialog';
+import { ObsImportDialog } from './components/ObsImportDialog';
+import { CrashNoticeDialog, UpdateDialog } from './components/UpdateDialog';
 import { Splitter, type DragStart } from './components/ui/Splitter';
 import { chordOf, findBinding, isEditableTarget } from './app/hotkeys';
 import { useAnyModalOpen } from './app/modal';
@@ -34,6 +38,7 @@ import { BridgeError } from './protocol/bridge';
 import {
   EVENTS,
   type AppInfo,
+  type CrashInfo,
   type AppSettings,
   type Command,
   type ConfigKind,
@@ -64,6 +69,10 @@ const configTest = Number(query.get('configTest') ?? 0);
 const platformTest = Number(query.get('platformTest') ?? 0);
 // ?sceneTest=1|2: Phase 5.2 scene/source scenario through the real host (components/SceneTest.tsx).
 const sceneTest = Number(query.get('sceneTest') ?? 0);
+// ?studioTest=1|2: Phase 6.1 studio mode scenario through the real host (components/StudioTest.tsx).
+const studioTest = Number(query.get('studioTest') ?? 0);
+// ?obsImportTest=1|2&obsDir=...: Phase 6.2 OBS import scenario on a synthetic OBS folder (components/ObsImportTest.tsx).
+const obsImportTest = Number(query.get('obsImportTest') ?? 0);
 // ?editorTest=1|2: Phase 5.3 preview editor scenario through the real host (components/EditorTest.tsx).
 const editorTest = Number(query.get('editorTest') ?? 0);
 // ?audioTest=1|2: Phase 5.4 audio + recording scenario through the real host (components/AudioTest.tsx).
@@ -105,7 +114,8 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
   const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
-  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'obsImport' | 'update' | null>(null);
+  const [crash, setCrash] = useState<CrashInfo | null>(null);
   const [dockInitial, setDockInitial] = useState<string | undefined>(undefined);
   // Keyboard shortcuts (Phase 5.5): the host's list; local ones are matched here.
   const [hotkeyBindings, setHotkeyBindings] = useState<HotkeyBinding[]>([]);
@@ -189,6 +199,7 @@ export function App() {
     void Promise.all([
       bridge.request<AppInfo>('app.getInfo').then((info) => {
         dispatch({ type: 'info', info });
+        if (info.crash) setCrash(info.crash);
         dispatch({ type: 'host', status: 'connected' });
       }),
       sync(),
@@ -266,6 +277,18 @@ export function App() {
   }, []);
   const openAudioAdvanced = useCallback((focus?: string) => setAdvancedAudio({ focus }), []);
   const openHotkeys = useCallback(() => setDialog('hotkeys'), []);
+  const openUpdate = useCallback(() => setDialog('update'), []);
+  // Diagnostics (?shot=obsImport): open the OBS import dialog with its preview already made.
+  const [obsAutoPreview, setObsAutoPreview] = useState(false);
+  useEffect(() => {
+    const on = (e: Event) => {
+      if ((e as CustomEvent).detail !== 'obsImport') return;
+      setObsAutoPreview(true);
+      setDialog('obsImport');
+    };
+    window.addEventListener('bs:devshot', on);
+    return () => window.removeEventListener('bs:devshot', on);
+  }, []);
   const openDocks = useCallback((id?: string) => {
     setDockInitial(id);
     setDialog('docks');
@@ -294,8 +317,9 @@ export function App() {
       openFilters,
       openDocks,
       openHotkeys,
+      openUpdate,
     }),
-    [state, run, overlayOpen, previewEnabled, openConfig, editSource, editTransform, openAudioAdvanced, openFilters, openDocks, openHotkeys],
+    [state, run, overlayOpen, previewEnabled, openConfig, editSource, editTransform, openAudioAdvanced, openFilters, openDocks, openHotkeys, openUpdate],
   );
 
   // Phase 5.5: keyboard shortcut actions are existing commands. Local chords
@@ -335,6 +359,12 @@ export function App() {
         }
         case 'preview.toggle':
           setPreviewEnabled((on) => !on);
+          break;
+        case 'studio.toggle':
+          void run('studio.set', { enabled: !s.scenes?.studio?.enabled });
+          break;
+        case 'studio.transition':
+          void run('studio.transition');
           break;
       }
     },
@@ -398,6 +428,7 @@ export function App() {
             onSettings={() => setDialog('settings')}
             onConfig={() => openConfig('profile')}
             onAbout={() => setDialog('about')}
+            onUpdate={openUpdate}
             onQuit={() => void run('app.quit', { confirmed: false })}
             theme={theme}
             onTheme={setTheme}
@@ -409,6 +440,7 @@ export function App() {
             onDock={(id, visible) => void run('dock.update', { id, visible })}
             onDocks={() => openDocks()}
             onHotkeys={openHotkeys}
+            onObsImport={() => setDialog('obsImport')}
             onResetLayout={layout.reset}
             profiles={state.config?.items.profile ?? []}
             activeProfileId={state.config?.activeProfileId}
@@ -430,9 +462,12 @@ export function App() {
           )}
           <StatusBar />
           {dialog === 'settings' && <SettingsDialog onClose={() => setDialog(null)} />}
+          {dialog === 'update' && <UpdateDialog onClose={() => setDialog(null)} />}
+          {crash && dialog === null && <CrashNoticeDialog info={crash} onClose={() => setCrash(null)} />}
           {dialog === 'about' && <AboutDialog onClose={() => setDialog(null)} />}
           {dialog === 'config' && <ConfigManager initial={configInitial} onClose={() => setDialog(null)} onWorkspace={applyWorkspace} />}
           {dialog === 'docks' && <DockManager initial={dockInitial} onClose={() => setDialog(null)} />}
+          {dialog === 'obsImport' && <ObsImportDialog autoPreview={obsAutoPreview} onClose={() => setDialog(null)} />}
           {dialog === 'hotkeys' && <HotkeyDialog onClose={() => setDialog(null)} onSaved={(h) => setHotkeyBindings(h.bindings)} />}
           <DockBoundsSync />
           {dockTest > 0 && state.engineReady && <DockTest mode={dockTest} onHotkeys={setHotkeyBindings} />}
@@ -459,6 +494,8 @@ export function App() {
           {advancedAudio && <AudioAdvancedDialog focus={advancedAudio.focus} onClose={() => setAdvancedAudio(null)} />}
           {audioTest > 0 && state.engineReady && <AudioTest mode={audioTest} />}
           {sceneTest > 0 && state.engineReady && <SceneTest mode={sceneTest} />}
+          {studioTest > 0 && state.engineReady && <StudioTest mode={studioTest} />}
+          {obsImportTest > 0 && state.engineReady && <ObsImportTest mode={obsImportTest} />}
           {editorTest > 0 && state.engineReady && <EditorTest mode={editorTest} />}
           {integrationTest > 0 && state.engineReady && <IntegrationTest mode={integrationTest} minutes={integrationMinutes} />}
           {profileTest > 0 && state.engineReady && <ProfileTest mode={profileTest} />}

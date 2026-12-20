@@ -158,7 +158,7 @@ obs_data_t *SceneEditor::state_json() const
 	obs_data_t *d = obs_data_create();
 	obs_data_set_string(d, "mode", mode_ == Mode::Edit ? "edit" : "interact");
 	obs_data_set_bool(d, "snap", snap_);
-	obs_data_set_string(d, "sceneId", scene_.empty() ? scenes_.current_scene_id().c_str() : scene_.c_str());
+	obs_data_set_string(d, "sceneId", scene_.empty() ? scenes_.edit_scene_id().c_str() : scene_.c_str());
 	obs_data_set_int(d, "itemId", selected_);
 	obs_data_set_bool(d, "canUndo", !undo_.empty());
 	obs_data_set_bool(d, "canRedo", !redo_.empty());
@@ -198,7 +198,7 @@ void SceneEditor::select(int64_t id)
 
 void SceneEditor::after_scene_change()
 {
-	const std::string cur = scenes_.current_scene_id();
+	const std::string cur = scenes_.edit_scene_id();
 	if (cur != scene_) {
 		if (drag_.kind != DragKind::None)
 			end_drag(false);
@@ -245,7 +245,7 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 		}
 		return r; // interaction mode: the host forwards the input to a browser source
 	}
-	if (scene_ != scenes_.current_scene_id())
+	if (scene_ != scenes_.edit_scene_id())
 		after_scene_change();
 	r.handled = true;
 	const std::string k = in.kind;
@@ -447,7 +447,7 @@ bool SceneEditor::key(int vk, bool shift, bool ctrl)
 {
 	if (mode_ != Mode::Edit)
 		return false;
-	if (scene_ != scenes_.current_scene_id())
+	if (scene_ != scenes_.edit_scene_id())
 		after_scene_change();
 	if (ctrl && (vk == 'Z' || vk == 'Y')) {
 		step(vk == 'Y' || shift);
@@ -682,7 +682,7 @@ bool SceneEditor::handle(const protocol::Request &req, OBSDataAutoRelease &resul
 {
 	const std::string &c = req.cmd;
 	obs_data_t *p = req.params;
-	if (scene_ != scenes_.current_scene_id())
+	if (scene_ != scenes_.edit_scene_id())
 		after_scene_change();
 	if (c == "editor.set") {
 		const bool has_mode = obs_data_has_user_value(p, "mode"), has_snap = obs_data_has_user_value(p, "snap");
@@ -786,7 +786,7 @@ bool SceneEditor::handle(const protocol::Request &req, OBSDataAutoRelease &resul
 
 double SceneEditor::box_error() const
 {
-	obs_source_t *src = scenes_.source(scenes_.current_scene_id());
+	obs_source_t *src = scenes_.source(scenes_.edit_scene_id());
 	obs_scene_t *scene = src ? obs_scene_from_source(src) : nullptr;
 	double worst = 0;
 	if (!scene)

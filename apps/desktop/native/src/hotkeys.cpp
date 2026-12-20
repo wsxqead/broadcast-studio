@@ -11,7 +11,8 @@ namespace {
 constexpr size_t kMaxBindings = 64;
 
 const std::vector<std::string> kActions = {"stream.start", "stream.stop",      "record.start", "record.stop",
-					   "scene.select", "audio.toggleMute", "preview.toggle"};
+					   "scene.select", "audio.toggleMute", "preview.toggle",
+					   "studio.toggle", "studio.transition"};
 
 bool needs_arg(const std::string &action)
 {
@@ -234,6 +235,8 @@ int self_test()
 		  R"({"action":"scene.select","arg":"scene-1","code":"Digit1","alt":true,"global":true}]})",
 		  e) == 3,
 	      "valid list");
+	check(run(R"({"l":[{"action":"studio.toggle","code":"F7"},{"action":"studio.transition","code":"KeyT","ctrl":true}]})", e) == 2,
+	      "studio shortcuts");
 	check(run(R"({"l":[{"action":"stream.start","code":"KeyS"}]})", e) < 0 && e.rfind("needs_modifier|", 0) == 0,
 	      "plain letter refused");
 	check(run(R"({"l":[{"action":"preview.toggle","code":"KeyZ","ctrl":true}]})", e) < 0 && e.rfind("reserved|", 0) == 0,

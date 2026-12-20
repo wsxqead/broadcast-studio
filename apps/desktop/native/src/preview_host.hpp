@@ -18,11 +18,14 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <vector>
 
 #include <windows.h>
 
 struct obs_display;
+struct obs_source;
+struct obs_weak_source;
 
 class PreviewHost {
 public:
@@ -40,6 +43,8 @@ public:
 		double fx, fy;
 		double canvas_per_px;
 		bool shift, ctrl, alt;
+		// Phase 6.1 (studio mode): the pointer is over the Program half (read only, not editable).
+		bool program_side = false;
 	};
 	// Returns the cursor to show (a system cursor id such as IDC_SIZEALL; nullptr = arrow).
 	using PointerFn = std::function<LPCWSTR(const Pointer &)>;
@@ -67,6 +72,12 @@ public:
 	// rectangles relative to the preview window (physical pixels) that are cut
 	// out of it so HTML overlays above the preview stay visible.
 	void set_bounds(int x, int y, int width, int height, bool visible, const std::vector<RECT> &holes = {});
+	// Studio mode (Phase 6.1): the window shows two halves side by side - Preview
+	// (left: the prepared scene, editable) and Program (right: what the outputs
+	// get, obs_render_main_texture). Off: the whole window is Program, as before.
+	// `preview_scene` (may be null) is held weakly; drawn on the graphics thread.
+	void set_studio(bool enabled, obs_source *preview_scene);
+	bool studio() const { return studio_.load(); }
 	void set_dpi(double dpi) { dpi_.store(static_cast<float>(dpi > 0 ? dpi : 1.0)); }
 	void destroy_display(); // before obs_shutdown and before the HWND goes
 	void destroy_window();
@@ -88,6 +99,8 @@ private:
 	static void draw(void *param, uint32_t cx, uint32_t cy);
 	bool to_canvas(LPARAM lparam, int &x, int &y) const;
 	void apply_region();
+	struct Area;
+	bool edit_area(uint32_t cx, uint32_t cy, Area &out) const;
 	void pointer(UINT msg, WPARAM wparam, LPARAM lparam);
 
 	HWND hwnd_ = nullptr;
@@ -100,6 +113,9 @@ private:
 	std::vector<RECT> holes_;
 	std::atomic<uint64_t> frames_drawn_{0};
 	std::atomic<float> dpi_{1.0f};
+	std::atomic<bool> studio_{false};
+	std::mutex preview_mutex_;
+	obs_weak_source *preview_scene_ = nullptr; // under preview_mutex_
 	LPCWSTR cursor_ = nullptr;
 	bool tracking_leave_ = false;
 	bool test_shift_ = false, test_ctrl_ = false, test_alt_ = false;

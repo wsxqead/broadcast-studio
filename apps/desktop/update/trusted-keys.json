@@ -1,0 +1,12 @@
+{
+  "note": "Public keys the app trusts for update manifests (D-77). usage=dev keys are compiled in ONLY when BS_RELEASE_BUILD=OFF; usage=release keys ONLY when ON. No release key exists yet, so a release build rejects every update. Never put a private key here.",
+  "keysetVersion": 1,
+  "revoked": [],
+  "keys": [
+    {
+      "id": "dev-1",
+      "usage": "dev",
+      "pub": "RUNTMSAAAAC7aMs7uEwcnSVgU2sbqxJwo+cGnQ4HrxXlfrNoweE4yiobLpOkc5vSdzLu7igBsPiZ0xiMDYkKypYRTlcyFMCD"
+    }
+  ]
+}

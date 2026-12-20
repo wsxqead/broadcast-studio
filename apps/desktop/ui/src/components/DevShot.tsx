@@ -12,13 +12,14 @@ import { useApp } from '../app/context';
  *   export     — config.export of the active profile (Phase 5.1 file dialog)
  *   docks      — browser dock manager (Phase 5.5)
  *   hotkeys    — keyboard shortcut settings (Phase 5.5)
+ *   update     — update dialog (Phase 7)
  *   filters    — filter panel of the first source with video filters (Phase 5.5)
  */
 export const DEV_SHOT_EVENT = 'bs:devshot';
 let done = false;
 
 export function DevShot({ shot }: { shot: string }) {
-  const { bridge, state, editSource, openDocks, openHotkeys, openFilters } = useApp();
+  const { bridge, state, editSource, openDocks, openHotkeys, openFilters, openUpdate } = useApp();
   const ready = state.engineReady && !!state.config && !!state.sources;
   useEffect(() => {
     if (!ready || done) return;
@@ -51,11 +52,23 @@ export function DevShot({ shot }: { shot: string }) {
             .catch((e: unknown) => log(`export closed: ${e instanceof Error ? e.message : String(e)}`)),
         );
         break;
+      case 'obsImport':
+        // Phase 6.2: the import dialog with its conversion preview (the host was started with --obs-config-dir).
+        later(1200, () => window.dispatchEvent(new CustomEvent(DEV_SHOT_EVENT, { detail: 'obsImport' })));
+        break;
+      case 'studio':
+        // Phase 6.1: studio mode on (Preview = the scene after Program).
+        void bridge.request('studio.set', { enabled: true }).catch(() => undefined);
+        break;
       case 'docks':
         later(1500, () => openDocks());
         break;
       case 'hotkeys':
         later(1500, () => openHotkeys());
+        break;
+      case 'update':
+        // Phase 7: update dialog (the host was started with a local test feed: --update-url)
+        later(1500, () => openUpdate());
         break;
       case 'filters':
         // The dockTest colour source (with video filters) when it exists.
@@ -67,6 +80,6 @@ export function DevShot({ shot }: { shot: string }) {
       default:
         log(`unknown shot ${shot}`);
     }
-  }, [ready, shot, bridge, state, editSource, openDocks, openHotkeys, openFilters]);
+  }, [ready, shot, bridge, state, editSource, openDocks, openHotkeys, openFilters, openUpdate]);
   return null;
 }

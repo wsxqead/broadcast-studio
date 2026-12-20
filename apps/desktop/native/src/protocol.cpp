@@ -37,7 +37,13 @@ const std::vector<std::string> &commands()
 		"dock.navigate",    "dock.setBounds",   "dock.clearData",    "dock.diag",       "workspace.switch",
 		"transition.list",  "transition.set",   "hotkey.get",        "hotkey.set",
 		// Phase 6: platform adapters
-		"platform.list",    "preset.check"};
+		"platform.list",    "preset.check",
+		// Phase 6.1: studio mode
+		"studio.get",       "studio.set",       "studio.setPreview", "studio.transition",
+		// Phase 6.2: OBS settings import
+		"obs.scan",         "obs.preview",      "obs.import",
+		// Phase 7: updates and crash diagnostics
+		"update.getState", "update.check", "update.download", "update.cancel", "update.apply", "diag.crashInfo", "diag.openCrashFolder", "diag.ackCrash"};
 	return list;
 }
 
@@ -48,7 +54,8 @@ const std::vector<std::string> &events()
 		"audio.changed",  "audio.level",            "recording.stateChanged", "output.stateChanged",
 		"output.stats",   "output.error",           "preview.pointer",     "app.closeRequested",
 		"app.shutdown", "config.changed",         "editor.state",        "source.transformChanged",
-		"audio.devicesChanged", "filter.changed", "dock.changed",  "transition.changed", "hotkey.triggered"};
+		"audio.devicesChanged", "filter.changed", "dock.changed",  "transition.changed", "hotkey.triggered",
+		"update.state"};
 	return list;
 }
 

@@ -69,3 +69,32 @@ describe('full output lists (Phase 5.1)', () => {
     expect(r.outputs.B).toBeUndefined();
   });
 });
+
+describe('studio mode state (Phase 6.1)', () => {
+  const studio = { enabled: true, previewSceneId: 'b', programSceneId: 'a', swap: true, live: false, sharedCount: 1, shared: [{ name: 'x' }] };
+  const scenes = [
+    { id: 'a', name: 'A' },
+    { id: 'b', name: 'B' },
+  ];
+  const sources = { sceneId: 'b', items: [] };
+
+  it('takes the studio state from scene.changed (the host is the truth)', () => {
+    const s = reducer(initialState, {
+      type: 'event',
+      event: 'scene.changed',
+      data: { scenes, currentSceneId: 'a', transitioning: false, pendingSceneId: '', studio, sources },
+    });
+    expect(s.scenes?.studio).toEqual(studio);
+    expect(s.scenes?.currentSceneId).toBe('a');
+    expect(s.sources?.sceneId).toBe('b'); // the edit scene is Preview
+  });
+
+  it('keeps no studio state when the host sent none (mode off in an older host)', () => {
+    const s = reducer(initialState, {
+      type: 'event',
+      event: 'scene.changed',
+      data: { scenes, currentSceneId: 'a', sources: { sceneId: 'a', items: [] } },
+    });
+    expect(s.scenes?.studio).toBeUndefined();
+  });
+});

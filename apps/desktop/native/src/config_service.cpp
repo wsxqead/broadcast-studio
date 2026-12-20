@@ -1,8 +1,11 @@
 #include "config_service.hpp"
+#include "url_redact.hpp"
 
 #include "credential_store.hpp"
 #include "host_log.hpp"
+#include "obs_import.hpp"
 #include "platform_adapters.hpp"
+#include "scene_catalog.hpp"
 #include "source_filters.hpp"
 
 #include <algorithm>
@@ -891,6 +894,9 @@ void ConfigService::save_content_state()
 	OBSDataAutoRelease transition = obs_data_get_obj(state, "transition"); // Phase 5.5
 	if (transition)
 		obs_data_set_obj(doc, "transition", transition);
+	OBSDataAutoRelease studio = obs_data_get_obj(state, "studio"); // Phase 6.1: mode, Preview scene, swap
+	if (studio)
+		obs_data_set_obj(doc, "studio", studio);
 	obs_data_set_string(doc, "updatedAt", SettingsStore::now_iso().c_str());
 	std::string err;
 	if (!store_.save("sceneCollection", sc_id, doc, err))
@@ -1195,7 +1201,7 @@ void ConfigService::changed()
 bool ConfigService::is_config_command(const std::string &c)
 {
 	return c.rfind("config.", 0) == 0 || c == "platform.list" || c == "preset.check" || c.rfind("settings.", 0) == 0 || c.rfind("workspace.", 0) == 0 ||
-	       c.rfind("secret.", 0) == 0 || c == "profile.apply";
+	       c.rfind("secret.", 0) == 0 || c == "profile.apply" || c.rfind("obs.", 0) == 0;
 }
 
 bool ConfigService::apply_active_change(const std::string &kind, const std::string &id, obs_data_t *before,
@@ -1252,6 +1258,8 @@ bool ConfigService::apply_active_change(const std::string &kind, const std::stri
 
 bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
 {
+	if (req.cmd.rfind("obs.", 0) == 0)
+		return handle_obs(req, result, err);
 	const std::string &c = req.cmd;
 	obs_data_t *p = req.params;
 	const bool live = engine_ && engine_->ready() && !engine_->everything_settled();
@@ -1657,7 +1665,19 @@ bool ConfigService::export_profile(const std::string &profile_id, const fs::path
 		obs_data_set_array(items, kind, arr);
 	};
 	put("profile", {profile_id});
-	put("sceneCollection", {str(profile, "sceneCollectionId")});
+	// Phase 8 (O-16): a Browser Source URL can carry an access token. The exported copy is masked
+	// (only the secret-looking parts, on a private copy); the local collection file is not changed.
+	int masked_urls = 0;
+	{
+		OBSDataArrayAutoRelease arr = obs_data_array_create();
+		if (obs_data_t *d = store_.get("sceneCollection", str(profile, "sceneCollectionId"))) {
+			OBSDataAutoRelease copy = deep_copy(d);
+			masked_urls = url_redact::redact_collection(copy);
+			obs_data_array_push_back(arr, copy);
+		}
+		obs_data_set_array(items, "sceneCollection", arr);
+	}
+	obs_data_set_int(bundle, "maskedUrls", masked_urls);
 	auto streams = output_ids(profile);
 	const std::string linked = str(store_.get("recordingPreset", str(profile, "recordingPresetId")), "streamPresetId");
 	if (!linked.empty() && std::find(streams.begin(), streams.end(), linked) == streams.end())
@@ -1672,7 +1692,7 @@ bool ConfigService::export_profile(const std::string &profile_id, const fs::path
 		error = "save_failed|export file";
 		return false;
 	}
-	host_log::info("settings: profile exported (no credentials)");
+	host_log::info("settings: profile exported (no credentials, %d widget URL(s) masked)", masked_urls);
 	return true;
 }
 
@@ -1782,5 +1802,261 @@ bool ConfigService::import_file(const fs::path &file, std::string &new_profile_i
 	}
 	host_log::info("settings: profile imported (%zu item(s), keys not included)", saved.size() + 1);
 	changed();
+	return true;
+}
+
+// ---------------------------------------------------------------- OBS settings import (Phase 6.2, docs/34, D-74)
+
+namespace {
+
+std::string strip_ver(const std::string &id)
+{
+	const size_t v = id.rfind("_v");
+	if (v != std::string::npos && v + 2 < id.size() && std::all_of(id.begin() + static_cast<long>(v) + 2, id.end(), ::isdigit))
+		return id.substr(0, v);
+	return id;
+}
+
+obs_import::Capabilities obs_capabilities()
+{
+	obs_import::Capabilities caps;
+	// OBS id -> the versioned id this runtime registered, for the types the scene editor offers (allow-list).
+	caps.source_type = [](const std::string &obs_id) -> std::string {
+		const std::string base = strip_ver(obs_id);
+		for (const auto &t : SceneCatalog::source_types())
+			if (t.available && !t.id.empty() && t.id != "scene" && strip_ver(t.id) == base)
+				return t.id;
+		return "";
+	};
+	caps.filter_allowed = [](const std::string &id) { return source_filters::filter_type_allowed(id); };
+	caps.encoder_available = [](const std::string &kind) {
+		return !obs_initialized() || obs_get_encoder_codec(EncoderManager::video_encoder_id(kind)) != nullptr;
+	};
+	caps.device_exists = [](bool input, const std::string &id) {
+		for (const auto &d : audio_source::list_devices(input))
+			if (d.id == id)
+				return true;
+		return false;
+	};
+	caps.file_exists = [](const std::string &path) {
+		std::error_code ec;
+		return fs::exists(fs::path(std::u8string(path.begin(), path.end())), ec);
+	};
+	return caps;
+}
+
+obs_data_t *obs_scan_json(const obs_import::Scan &s)
+{
+	obs_data_t *d = obs_data_create();
+	obs_data_set_string(d, "error", s.error.c_str());
+	const auto list = [&](const char *key, const std::vector<obs_import::Candidate> &v) {
+		OBSDataArrayAutoRelease arr = obs_data_array_create();
+		for (const auto &c : v) {
+			OBSDataAutoRelease o = obs_data_create();
+			const std::u8string k = c.path.filename().u8string();
+			obs_data_set_string(o, "key", std::string(k.begin(), k.end()).c_str());
+			obs_data_set_string(o, "name", c.name.c_str());
+			obs_data_array_push_back(arr, o);
+		}
+		obs_data_set_array(d, key, arr);
+	};
+	list("profiles", s.profiles);
+	list("collections", s.collections);
+	return d;
+}
+
+obs_data_t *obs_report_json(const obs_import::Result &r)
+{
+	obs_data_t *d = obs_data_create();
+	OBSDataAutoRelease sum = obs_data_create();
+	obs_data_set_bool(sum, "profile", r.has_profile);
+	obs_data_set_bool(sum, "collection", static_cast<bool>(r.collection));
+	obs_data_set_int(sum, "scenes", r.scenes);
+	obs_data_set_int(sum, "sources", r.sources);
+	obs_data_set_int(sum, "ok", r.report.ok);
+	obs_data_set_int(sum, "partial", r.report.partial);
+	obs_data_set_int(sum, "unsupported", r.report.unsupported);
+	obs_data_set_int(sum, "manual", r.report.manual);
+	obs_data_set_bool(sum, "truncated", r.report.truncated);
+	obs_data_set_obj(d, "summary", sum);
+	OBSDataArrayAutoRelease arr = obs_data_array_create();
+	for (const auto &e : r.report.entries) {
+		OBSDataAutoRelease o = obs_data_create();
+		obs_data_set_string(o, "area", e.area.c_str());
+		obs_data_set_string(o, "status", e.status.c_str());
+		obs_data_set_string(o, "item", e.item.c_str());
+		obs_data_set_string(o, "note", e.note.c_str());
+		obs_data_array_push_back(arr, o);
+	}
+	obs_data_set_array(d, "entries", arr);
+	obs_data_set_string(d, "profileError", r.profile_error.c_str());
+	obs_data_set_string(d, "collectionError", r.collection_error.c_str());
+	obs_data_set_string(d, "profileName", r.profile_name.c_str());
+	obs_data_set_string(d, "collectionName", r.collection_name.c_str());
+	return d;
+}
+
+} // namespace
+
+bool ConfigService::handle_obs(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	const std::string &c = req.cmd;
+	obs_data_t *p = req.params;
+	std::string path_text;
+	if (has(p, "path") && !protocol::get_string(p, "path", path_text, err, 2048))
+		return false;
+	// "" = the default place of an installed OBS (or the test override): read only, only names are listed.
+	const fs::path where = path_text.empty() ? obs_import::default_root(env_.obs_dir) : fs::path(std::u8string(path_text.begin(), path_text.end()));
+	const obs_import::Scan scan = obs_import::scan(where);
+	if (c == "obs.scan") {
+		result = obs_scan_json(scan);
+		return true;
+	}
+	// The chosen entries are looked up by their file/folder name in the fresh scan: no path from the UI is ever opened.
+	const auto pick = [&](const char *key, const std::vector<obs_import::Candidate> &list, const obs_import::Candidate *&out) {
+		out = nullptr;
+		if (!has(p, key))
+			return true;
+		std::string want;
+		if (!protocol::get_string(p, key, want, err, 512))
+			return false;
+		if (want.empty())
+			return true;
+		for (const auto &cand : list) {
+			const std::u8string k = cand.path.filename().u8string();
+			if (std::string(k.begin(), k.end()) == want) {
+				out = &cand;
+				return true;
+			}
+		}
+		fail(err, "not_found", "not_found", key);
+		return false;
+	};
+	const obs_import::Candidate *profile = nullptr, *collection = nullptr;
+	if (!pick("profile", scan.profiles, profile) || !pick("collection", scan.collections, collection))
+		return false;
+	if (!profile && !collection) {
+		fail(err, "invalid_params", "obs_nothing_selected");
+		return false;
+	}
+	obs_import::Result r = obs_import::load(profile, collection, obs_capabilities());
+	const bool can_profile = profile && r.has_profile;
+	const bool can_collection = collection && r.collection;
+	if (c == "obs.preview") {
+		result = obs_report_json(r);
+		return true;
+	}
+	// ---- obs.import: new items only; nothing is touched when anything fails.
+	if (!can_profile && !can_collection) {
+		fail(err, "rejected", "obs_import_failed", !r.collection_error.empty() ? r.collection_error : r.profile_error);
+		return false;
+	}
+	flush();
+	std::vector<std::tuple<std::string, std::string, OBSData>> pending;
+	std::string collection_id, stream_id, profile_id;
+	if (can_collection) {
+		OBSDataAutoRelease base = new_document("sceneCollection");
+		OBSDataAutoRelease out = obs_data_create();
+		OBSDataAutoRelease copy = deep_copy(r.collection);
+		obs_data_apply(out, base); // createdAt
+		obs_data_apply(out, copy);
+		std::string name = trim(str(out, "name"));
+		if (!valid_name(name))
+			name = "OBS 장면 컬렉션";
+		obs_data_set_string(out, "name", unique_name("sceneCollection", name).c_str());
+		obs_data_erase(out, "template");
+		collection_id = SettingsStore::new_id();
+		pending.emplace_back("sceneCollection", collection_id, OBSData(out.Get()));
+	}
+	std::string recording_id, audio_id;
+	if (can_profile) {
+		const auto sanitized = [&](const char *kind, obs_data_t *doc, OBSData &out_doc) {
+			OBSDataAutoRelease base = new_document(kind);
+			OBSDataAutoRelease out = obs_data_create();
+			protocol::Error e;
+			OBSDataAutoRelease in = deep_copy(doc);
+			if (std::string(kind) == "recordingPreset") {
+				obs_data_set_string(in, "encoderMode", "own"); // linked after the stream preset has its id
+				obs_data_set_string(in, "streamPresetId", "");
+				if (std::string(str(doc, "encoderMode")) == "stream") {
+					// A shared encoder needs the stream preset's codec for the container check: use its video.
+					OBSDataAutoRelease sv = obs_data_get_obj(r.stream, "video");
+					OBSDataAutoRelease v = deep_copy(sv);
+					obs_data_set_string(v, "rateControl", "cbr");
+					obs_data_set_int(v, "cqLevel", 23);
+					obs_data_set_obj(in, "video", v);
+				}
+			}
+			if (!sanitize(kind, in, base, out, e)) {
+				host_log::error("obs import: %s did not pass validation (%s)", kind, e.message.c_str());
+				return false;
+			}
+			out_doc = OBSData(out.Get());
+			return true;
+		};
+		OBSData stream_doc, rec_doc, audio_doc;
+		if (!sanitized("streamPreset", r.stream, stream_doc) || !sanitized("recordingPreset", r.recording, rec_doc) ||
+		    !sanitized("audioPreset", r.audio, audio_doc)) {
+			fail(err, "rejected", "obs_import_failed", "validation");
+			return false;
+		}
+		stream_id = SettingsStore::new_id();
+		recording_id = SettingsStore::new_id();
+		audio_id = SettingsStore::new_id();
+		if (str(r.recording, "encoderMode") == "stream") {
+			obs_data_set_string(rec_doc, "encoderMode", "stream");
+			obs_data_set_string(rec_doc, "streamPresetId", stream_id.c_str());
+		}
+		obs_data_set_string(stream_doc, "name", unique_name("streamPreset", str(stream_doc, "name")).c_str());
+		obs_data_set_string(rec_doc, "name", unique_name("recordingPreset", str(rec_doc, "name")).c_str());
+		obs_data_set_string(audio_doc, "name", unique_name("audioPreset", str(audio_doc, "name")).c_str());
+		pending.emplace_back("streamPreset", stream_id, stream_doc);
+		pending.emplace_back("recordingPreset", recording_id, rec_doc);
+		pending.emplace_back("audioPreset", audio_id, audio_doc);
+	}
+	OBSDataAutoRelease pdoc;
+	if (can_profile) {
+		pdoc = new_document("profile");
+		obs_data_set_string(pdoc, "name", unique_name("profile", valid_name(r.profile_name) ? "OBS: " + r.profile_name : "OBS 프로필").c_str());
+		obs_data_set_obj(pdoc, "video", r.video);
+		// Without an imported collection the profile keeps pointing at the current one (nothing is replaced).
+		if (!collection_id.empty())
+			obs_data_set_string(pdoc, "sceneCollectionId", collection_id.c_str());
+		obs_data_set_string(pdoc, "recordingPresetId", recording_id.c_str());
+		obs_data_set_string(pdoc, "audioPresetId", audio_id.c_str());
+		OBSDataArrayAutoRelease outs = obs_data_array_create();
+		OBSDataAutoRelease o = obs_data_create();
+		obs_data_set_string(o, "streamPresetId", stream_id.c_str());
+		obs_data_set_bool(o, "enabled", true);
+		obs_data_array_push_back(outs, o);
+		obs_data_set_array(pdoc, "outputs", outs);
+	}
+	std::vector<std::pair<std::string, std::string>> saved;
+	std::string e;
+	const auto rollback = [&]() {
+		for (auto &[k, i] : saved)
+			store_.remove(k, i, e);
+	};
+	for (auto &[kind, nid, doc] : pending) {
+		if (!store_.save(kind, nid, doc, e)) {
+			rollback();
+			fail(err, "rejected", "save_failed", e);
+			return false;
+		}
+		saved.emplace_back(kind, nid);
+	}
+	if (can_profile) {
+		profile_id = SettingsStore::new_id();
+		if (!store_.save("profile", profile_id, pdoc, e)) {
+			rollback();
+			fail(err, "rejected", "save_failed", e);
+			return false;
+		}
+	}
+	host_log::info("settings: OBS import saved %zu item(s) as new entries (keys not read, OBS files untouched)", saved.size() + (profile_id.empty() ? 0 : 1));
+	changed();
+	result = obs_report_json(r);
+	obs_data_set_string(result, "profileId", profile_id.c_str());
+	obs_data_set_string(result, "collectionId", collection_id.c_str());
 	return true;
 }

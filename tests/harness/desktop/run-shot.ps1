@@ -12,7 +12,9 @@ param(
 	[Parameter(Mandatory)] [string] $Shot,
 	[Parameter(Mandatory)] [string] $Out,      # PNG path
 	[Parameter(Mandatory)] [string] $Settings, # settings folder (test copy)
-	[int] $WaitMs = 6000
+	[int] $WaitMs = 6000,
+	[string] $Query = '',        # extra URL query, e.g. '&obsDir=...'
+	[string[]] $ExtraArgs = @()  # extra app arguments, e.g. --obs-config-dir <synthetic folder>
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -61,7 +63,7 @@ function Save-Window([IntPtr] $h, [string] $path) {
 $exe = Join-Path $Preview 'runtime\bin\64bit\broadcast-studio-desktop.exe'
 $log = [IO.Path]::ChangeExtension($Out, '.log')
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
-$appArgs = @('--qt', '--dev-url', "http://127.0.0.1:5173/?shot=$Shot", '--settings-dir', $Settings, '--log', $log)
+$appArgs = @('--qt', '--dev-url', "http://127.0.0.1:5173/?shot=$Shot$Query", '--settings-dir', $Settings, '--log', $log) + $ExtraArgs
 $p = Start-Process -FilePath $exe -ArgumentList $appArgs -WorkingDirectory (Split-Path $exe) -PassThru
 try {
 	$main = $null

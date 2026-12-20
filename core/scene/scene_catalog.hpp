@@ -117,6 +117,31 @@ public:
 	// The document's currentSceneId as loaded (a remapped id when it collided; empty if missing).
 	const std::string &loaded_current_scene() const { return loaded_current_; }
 
+	// ---- studio mode (Phase 6.1, D-72). Program = what the transition shows (channel 0:
+	// preview display "program" half, every output and the recording). Preview =
+	// a second scene that is prepared and edited here; it reaches Program only
+	// through transition_to_preview(). Saved in the collection as
+	// {studio:{enabled, previewSceneId, swap}}.
+	bool studio() const { return studio_; }
+	bool swap_after_transition() const { return swap_; }
+	void set_swap_after_transition(bool swap) { swap_ = swap; }
+	// Empty when studio mode is off.
+	const std::string &preview_scene_id() const { return preview_; }
+	// The scene editing commands and the editor work on: Preview in studio mode, else Program.
+	std::string edit_scene_id() const { return studio_ && !preview_.empty() ? preview_ : current_scene_id(); }
+	// Turning on picks Preview (the saved one, else the scene after Program, else Program itself).
+	bool set_studio(bool enabled);
+	bool set_preview(const std::string &id, CatalogError &err);
+	// Starts the transition from Program to Preview. Refused while one runs and when
+	// both are the same scene. With swap, Preview becomes the old Program scene when the transition ends.
+	bool transition_to_preview(CatalogError &err);
+	// True when edits of the Preview scene's items reach Program (Preview is Program, or nested in it).
+	bool preview_is_live() const;
+	// Names of the inputs both scenes show (their properties/filters/audio are one object: edits reach Program).
+	std::vector<std::string> shared_with_program() const;
+	// The scene (or an input) in `scene_id`, found through nested scenes.
+	bool scene_shows(const std::string &scene_id, obs_source_t *source) const;
+
 	// ---- scenes
 	std::vector<SceneInfo> scenes() const;
 	std::string current_scene_id() const;
@@ -206,4 +231,17 @@ private:
 	std::string current_;
 	std::string loaded_current_; // currentSceneId of the loaded document (after id remapping)
 	bool attached_ = false;
+
+	// Studio mode. `preview_source_` keeps the Preview scene "showing" (libobs
+	// shows and ticks its sources although it is not active) while studio mode is on.
+	bool studio_ = false;
+	bool swap_ = true;
+	std::string preview_;
+	std::string swap_to_;      // Preview after the running transition ends (swap), or empty
+	OBSSource preview_source_;
+	bool loaded_studio_ = false;
+	std::string loaded_preview_;
+	bool loaded_swap_ = true;
+	void show_preview(const std::string &id); // moves the "showing" reference (empty = none)
+	void collect_inputs(obs_source_t *scene_source, std::vector<obs_source_t *> &out) const;
 };

@@ -81,7 +81,11 @@ export function ScenePanel() {
   const t = useT();
   const scenes = state.scenes;
   const list = scenes?.scenes ?? [];
-  const currentId = scenes?.currentSceneId;
+  const programId = scenes?.currentSceneId;
+  // Studio mode (Phase 6.1): the list prepares the Preview scene; Program changes with the transition button.
+  const studioOn = !!scenes?.studio?.enabled;
+  const previewId = studioOn ? scenes?.studio?.previewSceneId : undefined;
+  const currentId = studioOn ? previewId : programId; // the scene the buttons and menus act on
   const current = list.find((s) => s.id === currentId);
   const [dialog, setDialog] = useState<SceneDialog>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; scene: SceneInfo } | null>(null);
@@ -137,13 +141,14 @@ export function ScenePanel() {
       <ul className="list" data-testid="scene-list">
         {list.map((s) => {
           const isCurrent = s.id === currentId; // read back from the engine
+          const isProgram = studioOn && s.id === programId;
           return (
             <li key={s.id}>
               <button
                 type="button"
                 className={`list__item${isCurrent ? ' list__item--selected' : ''}`}
                 aria-pressed={isCurrent}
-                title={isCurrent ? t('scenes.current') : undefined}
+                title={studioOn ? (isProgram ? t('scenes.program') : isCurrent ? t('scenes.preview') : undefined) : isCurrent ? t('scenes.current') : undefined}
                 disabled={!ready}
                 onClick={() => void run('scene.select', { sceneId: s.id })}
                 onDoubleClick={() => setDialog({ kind: 'rename', scene: s })}
@@ -153,6 +158,8 @@ export function ScenePanel() {
                 }}
               >
                 {s.name}
+                {studioOn && isProgram && <span className="scene-badge scene-badge--program">PGM</span>}
+                {studioOn && isCurrent && <span className="scene-badge scene-badge--preview">PVW</span>}
               </button>
             </li>
           );
@@ -193,7 +200,7 @@ export function ScenePanel() {
           onCancel={() => setDialog(null)}
         >
           <p>{t('scenes.removeBody', { name: dialog.scene.name })}</p>
-          {dialog.scene.id === currentId && <p className="small warning">{t('scenes.removeProgram')}</p>}
+          {dialog.scene.id === programId && <p className="small warning">{t('scenes.removeProgram')}</p>}
         </ConfirmDialog>
       )}
     </Panel>

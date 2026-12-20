@@ -87,7 +87,22 @@
     "hotkey.get",
     "hotkey.set",
     "platform.list",
-    "preset.check"
+    "preset.check",
+    "studio.get",
+    "studio.set",
+    "studio.setPreview",
+    "studio.transition",
+    "obs.scan",
+    "obs.preview",
+    "obs.import",
+    "update.getState",
+    "update.check",
+    "update.download",
+    "update.cancel",
+    "update.apply",
+    "diag.crashInfo",
+    "diag.openCrashFolder",
+    "diag.ackCrash"
   ],
   "events": [
     "engine.ready",
@@ -111,7 +126,8 @@
     "filter.changed",
     "dock.changed",
     "transition.changed",
-    "hotkey.triggered"
+    "hotkey.triggered",
+    "update.state"
   ],
   "errorCodes": [
     "bad_request",

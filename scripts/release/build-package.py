@@ -1,0 +1,114 @@
+"""Builds the installer package (Phase 7, D-78). Git Bash / Python only (no PowerShell).
+
+  py -I scripts/release/build-package.py --out <dir> [--exe <broadcast-studio-desktop.exe>] [--version <x.y.z[-suffix]>]
+
+Inputs (from the environment/presets of THIS PC, never from tracked files):
+  BS_PREVIEW   the double-click development folder (its runtime\\ holds the OBS runtime; hard links, read only here)
+  CMakeUserPresets.json -> OBS_SOURCE_DIR, BS_QT_PREFIX, BS_WEBVIEW2_SDK (license texts)
+Output: <out>\\<name>-<version>-setup.exe, <out>\\package-<version>\\ (what the installer contains), <out>\\symbols-<version>\\
+Name, publisher, folder names and version come from apps/desktop/product.json (single source).
+"""
+import argparse, glob, hashlib, json, os, shutil, subprocess, sys
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+MAKENSIS = os.environ.get("BS_MAKENSIS", "I:/devtools/nsis-3.11/makensis.exe")
+VS_CRT_GLOB = "I:/devtools/VS/*/BuildTools/VC/Redist/MSVC/*/x64/Microsoft.VC143.CRT"
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--out", required=True)
+ap.add_argument("--exe", default="")
+ap.add_argument("--version", default="")
+ap.add_argument("--reuse-package", action="store_true", help="only run makensis on an existing package folder")
+ap.add_argument("--no-compress", action="store_true", help="faster build for tests (still a valid installer, bigger)")
+args = ap.parse_args()
+
+prod = json.load(open(os.path.join(REPO, "apps/desktop/product.json"), encoding="utf-8"))
+version = args.version or prod["version"]
+dev = "-dev" in version
+data_name = prod["name"] + (" (dev)" if dev else "")
+out = os.path.abspath(args.out)
+pkg = os.path.join(out, f"package-{version}")
+preview = os.environ.get("BS_PREVIEW", "I:/build/broadcast-studio/desktop-preview")
+exe = args.exe or "I:/build/broadcast-studio/apps/desktop/native/RelWithDebInfo/broadcast-studio-desktop.exe"
+presets = json.load(open(os.path.join(REPO, "CMakeUserPresets.json"), encoding="utf-8"))["configurePresets"][0]["cacheVariables"]
+val = lambda k: presets[k]["value"]
+for need in (exe, os.path.join(preview, "runtime", "bin", "64bit"), MAKENSIS, os.path.join(REPO, "apps/desktop/ui/dist/index.html")):
+    if not os.path.exists(need):
+        sys.exit(f"missing: {need}")
+
+if not args.reuse_package:
+    shutil.rmtree(pkg, ignore_errors=True)
+    os.makedirs(pkg)
+if not args.reuse_package:
+    # 1. runtime: the OBS runtime of the development folder without debug symbols, plus our exe
+    src_rt = os.path.join(preview, "runtime")
+    for dp, _, fn in os.walk(src_rt):
+        for f in fn:
+            if f.endswith(".pdb"):
+                continue
+            s = os.path.join(dp, f)
+            d = os.path.join(pkg, "runtime", os.path.relpath(s, src_rt))
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            shutil.copyfile(s, d)
+    shutil.copyfile(exe, os.path.join(pkg, "runtime", "bin", "64bit", "broadcast-studio-desktop.exe"))
+    # 2. app-local C++ runtime
+    crt = sorted(glob.glob(VS_CRT_GLOB))
+    if not crt:
+        sys.exit("Visual C++ redistributable DLLs not found: " + VS_CRT_GLOB)
+    for f in glob.glob(os.path.join(crt[-1], "*.dll")):
+        shutil.copyfile(f, os.path.join(pkg, "runtime", "bin", "64bit", os.path.basename(f)))
+    r = subprocess.run([os.path.join(pkg, "runtime", "bin", "64bit", "broadcast-studio-desktop.exe"), "--diag-report", "--data-dir", os.path.join(out, "diag-tmp")],
+                       capture_output=True, text=True, cwd=os.path.join(pkg, "runtime", "bin", "64bit"))
+    if f"version: {version}\n" not in r.stdout:
+        sys.exit(f"the exe does not report version {version}: package and exe versions must match\n{r.stdout[:300]}")
+    # 3. UI and assets
+    shutil.copytree(os.path.join(REPO, "apps/desktop/ui/dist"), os.path.join(pkg, "ui"))
+    os.makedirs(os.path.join(pkg, "assets"))
+    for f in ("test-pattern.png", "tone-1khz.wav", "browser-qt-test.html"):
+        shutil.copyfile(os.path.join(preview, "assets", f), os.path.join(pkg, "assets", f))
+    # 4. notices + license texts
+    roots = [f"deps={os.path.join(val('OBS_SOURCE_DIR'), '.deps', 'obs-deps-2026-10-23-x64', 'licenses')}",
+             f"qt={os.path.join(val('BS_QT_PREFIX'), 'licenses', 'qt6')}",
+             f"cef={os.path.join(val('OBS_SOURCE_DIR'), '.deps', 'cef_binary_7871_windows_x64')}",
+             f"obs={val('OBS_SOURCE_DIR')}", f"webview2={val('BS_WEBVIEW2_SDK')}"]
+    r = subprocess.run([sys.executable, "-I", os.path.join(REPO, "scripts/release/gen-notices.py"), "--runtime", os.path.join(pkg, "runtime"),
+                        "--out", pkg, "--roots", *roots, "--ui", os.path.join(REPO, "apps/desktop/ui"), "--version", version])
+    if r.returncode:
+        sys.exit("notices failed")
+# 5. file list for the uninstaller: "# version=", "F|file" lines, then "D|dir" lines (deepest first)
+files, dirs = [], set()
+for dp, dn, fn in os.walk(pkg):
+    for f in fn:
+        rel = os.path.relpath(os.path.join(dp, f), pkg)
+        if rel != "install-manifest.txt":
+            files.append(rel)
+    for d in dn:
+        dirs.add(os.path.relpath(os.path.join(dp, d), pkg))
+with open(os.path.join(pkg, "install-manifest.txt"), "w", encoding="utf-8", newline="\r\n") as m:
+    m.write(f"# version={version}\n")
+    for f in sorted(files):
+        m.write(f"F|{f}\n")
+    for d in sorted(dirs, key=lambda x: (-x.count(os.sep), x)):
+        m.write(f"D|{d}\n")
+payload_mb = sum(os.path.getsize(os.path.join(pkg, f)) for f in files) // (1024 * 1024) + 1
+# 6. symbols stay out of the installer (needed to read crash dumps)
+sym = os.path.join(out, f"symbols-{version}")
+os.makedirs(sym, exist_ok=True)
+pdb = exe[:-4] + ".pdb"
+if os.path.exists(pdb):
+    shutil.copyfile(pdb, os.path.join(sym, os.path.basename(pdb)))
+# 7. installer
+slug = prod["installDirName"].replace(" ", "-")
+setup = os.path.join(out, f"{slug}-{version}-setup.exe")
+cmd = [MAKENSIS, "/V2", f"/DPRODUCT_NAME={prod['name']}", f"/DPRODUCT_VERSION={version}", f"/DPRODUCT_ID={prod['id']}-{prod['updateChannel']}",
+       f"/DPUBLISHER={prod['publisher']}", f"/DINSTALL_DIR_NAME={prod['installDirName']}", f"/DDATA_NAME={data_name}",
+       f"/DPACKAGE_DIR={pkg}", f"/DOUT_FILE={setup}", f"/DPAYLOAD_MB={payload_mb}"]
+if args.no_compress:
+    cmd.insert(1, "/DFAST")
+cmd.append(os.path.join(REPO, "installer/installer.nsi"))
+print("makensis ...", flush=True)
+r = subprocess.run(cmd)
+if r.returncode:
+    sys.exit("makensis failed")
+h = hashlib.sha256(open(setup, "rb").read()).hexdigest()
+print(json.dumps({"installer": setup, "size": os.path.getsize(setup), "sha256": h, "payloadMB": payload_mb, "files": len(files), "version": version}, indent=1))

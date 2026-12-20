@@ -7,14 +7,19 @@
 // libobs resolves ../../data and ../../core relative to the working
 // directory, so the process switches to the executable's folder first.
 
+#include "crash_report.hpp"
 #include "credential_store.hpp"
 #include "desktop_app.hpp"
 #include "host_log.hpp"
 #include "item_transform.hpp"
+#include "obs_import.hpp"
 #include "product.hpp"
 #include "protocol.hpp"
 #include "qt_support.hpp"
 #include "settings_store.hpp"
+#include "trusted_keys.hpp"
+#include "update_crypto.hpp"
+#include "update_verify.hpp"
 
 #include <windows.h>
 
@@ -31,6 +36,9 @@
 
 #include "audio_source.hpp"
 #include "hotkeys.hpp"
+#include "update_service.hpp"
+#include "url_redact.hpp"
+#include <util/bmem.h>
 #include "source_filters.hpp"
 
 namespace fs = std::filesystem;
@@ -105,7 +113,36 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	opt.assets_dir = utf8((root / "assets").generic_wstring());
 	opt.recordings_dir = utf8((root / "recordings").generic_wstring());
 	std::wstring log_path = (root / "logs" / "desktop.log").wstring();
+
+	// Phase 7 (D-80): an installed copy keeps the program folder read-only for the user data. Marker = the installer's
+	// file list. Installed: logs/web data/docks/crash dumps/updates in %LOCALAPPDATA%\<product>, recordings in Videos.
+	// --data-dir <folder> moves all of it (and the settings) under <folder> (test automation, never the real data).
+	const bool installed = fs::exists(root / "install-manifest.txt");
+	const bool dev_build_product = std::wstring(product::kVersionW).find(L"-dev") != std::wstring::npos;
+	fs::path data_root = root; // development folder: everything next to the program, as before Phase 7
+	if (installed) {
+		wchar_t la[MAX_PATH] = L".";
+		if (!GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH))
+			wcscpy_s(la, L".");
+		data_root = fs::path(la) / (std::wstring(product::kNameW) + (dev_build_product ? L" (dev)" : L""));
+		wchar_t prof[MAX_PATH] = L"";
+		if (GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH) && prof[0])
+			opt.recordings_dir = utf8((fs::path(prof) / L"Videos" / product::kNameW).generic_wstring());
+		opt.install_dir = root.wstring();
+	}
+	auto apply_data_root = [&](const fs::path &r) {
+		opt.webview_data_dir = (r / "webview-data").wstring();
+		opt.dock_data_dir = (r / "browser-docks").wstring();
+		log_path = (r / "logs" / "desktop.log").wstring();
+		opt.crash_dir = (r / "crashdumps").wstring();
+		opt.updates_dir = (r / "updates").wstring();
+		if (installed || r != root)
+			opt.module_config_dir = utf8((r / "module-config").generic_wstring());
+	};
+	apply_data_root(data_root);
+	opt.update_url.clear();
 	std::wstring selftest;
+	bool simulate_crash = false, diag_report = false;
 	std::wstring credentials; // Phase 5.4: "list" | "purge" (test clean-up), no window
 	std::string purge_scope;  // --scope: instead of reading --settings-dir/app.json
 	for (size_t i = 1; i < args.size(); ++i) {
@@ -125,8 +162,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 			opt.recordings_dir = utf8(fs::path(args[++i]).generic_wstring());
 		else if (a == L"--log" && has_value)
 			log_path = args[++i];
+		else if (a == L"--data-dir" && has_value) {
+			data_root = fs::path(args[++i]);
+			apply_data_root(data_root);
+			opt.settings_dir = (data_root / "settings").wstring();
+			opt.recordings_dir = utf8((data_root / "recordings").generic_wstring());
+		} else if (a == L"--update-url" && has_value)
+			opt.update_url = utf8(args[++i]);
+		else if (a == L"--update-installer-args" && has_value)
+			opt.update_installer_args = args[++i]; // dev builds only (checked where it is used)
+		else if (a == L"--update-e2e" && has_value)
+			opt.update_e2e = utf8(args[++i]); // dev builds only (checked where it is used)
+		else if (a == L"--simulate-crash")
+			simulate_crash = true; // dev builds only
+		else if (a == L"--diag-report")
+			diag_report = true;
 		else if (a == L"--settings-dir" && has_value)
 			opt.settings_dir = args[++i];
+		else if (a == L"--obs-config-dir" && has_value)
+			opt.obs_dir = args[++i];
 		else if (a == L"--dialog-file" && has_value)
 			opt.dialog_file = args[++i];
 		else if (a == L"--no-browser")
@@ -146,11 +200,36 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		else if (a == L"--scope" && has_value)
 			purge_scope = utf8(args[++i]); // purge one scope whose settings folder is gone (owner's decision)
 	}
+	// --dev-url makes the UI page an arbitrary origin that is trusted by the message bridge, so it is a
+	// development-only option: ignored in a release build, and only a loopback address otherwise (Phase 8).
+	bool dev_url_rejected = false;
+	if (!opt.dev_url.empty()) {
+		const bool loopback = opt.dev_url.rfind(L"http://127.0.0.1:", 0) == 0 || opt.dev_url.rfind(L"http://localhost:", 0) == 0;
+		if (trusted_keys::kReleaseBuild || !loopback) {
+			opt.dev_url.clear();
+			dev_url_rejected = true;
+		}
+	}
 	std::error_code ec;
 	fs::create_directories(fs::path(log_path).parent_path(), ec);
 	host_log::open_file(utf8(log_path));
+	if (dev_url_rejected)
+		host_log::error("--dev-url ignored (only a loopback address in a development build)");
 	host_log::info("%s %s starting (exe dir set as working directory)", utf8(product::kNameW).c_str(),
 		       utf8(product::kVersionW).c_str());
+
+	crash_report::Config crash_cfg;
+	crash_cfg.dump_dir = opt.crash_dir;
+	crash_cfg.product = utf8(product::kNameW);
+	crash_cfg.version = utf8(product::kVersionW);
+	crash_cfg.channel = product::kChannel;
+	crash_report::set_config_only(crash_cfg);
+	if (diag_report) {
+		// Start-up diagnostics without a window: what a support person needs, no personal data.
+		printf("%s", crash_report::diagnostic_summary(exe_path, data_root.wstring()).c_str());
+		host_log::close_file();
+		return 0;
+	}
 
 	if (!selftest.empty()) {
 		int failures = protocol::self_test(utf8(selftest));
@@ -160,6 +239,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		failures += audio_source::self_test();   // advanced audio JSON (Phase 5.4)
 		failures += source_filters::self_test(); // filter allow-list (Phase 5.5)
 		failures += hotkeys::self_test();        // shortcut validation (Phase 5.5)
+		failures += obs_import::self_test();     // OBS settings conversion (Phase 6.2)
+		failures += update_crypto::self_test();  // CNG sign/verify (Phase 7)
+		failures += url_redact::self_test();     // widget URL secret masking (Phase 8, O-16)
+		failures += update_verify::self_test();  // forged update inputs (Phase 7)
+		failures += UpdateService::self_test();
+		failures += crash_report::self_test();
 		host_log::info("SELFTEST total: %d failure(s)", failures);
 		host_log::close_file();
 		return failures;
@@ -221,6 +306,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		return 2;
 	}
 
+	// Crash handler only for the instance that really runs (a second instance must not touch the marks).
+	crash_report::install(crash_cfg);
+	{
+		const auto pr = crash_report::previous_run();
+		host_log::info("layout: installed=%d data-root=%s previous-run unclean=%d dumps=%d", installed ? 1 : 0, utf8(data_root.wstring()).c_str(),
+			       pr.unclean ? 1 : 0, pr.dumps);
+	}
+	if (simulate_crash && dev_build_product && !trusted_keys::kReleaseBuild) {
+		host_log::info("simulating a crash (dev build, test)");
+		crash_report::simulate_crash();
+	}
+
 	// WebView2 needs a single-threaded apartment on the UI thread (Qt uses the same).
 	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 	if (opt.qt_app)
@@ -243,6 +340,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	// After obs_shutdown (CEF/obs-browser unloaded): Qt goes last (docs/18 §6-1).
 	qt_support::shutdown();
 	CoUninitialize();
+	crash_report::clean_exit();
+	// Phase 8 diagnostic for the intermittent bnum_allocs=1 (docs/36): the count right after obs_shutdown is also logged
+	// here, after Qt/COM are gone. A value that returns to 0 means a late release on another thread, not a leak.
+	host_log::info("late bnum_allocs=%ld", bnum_allocs());
 	host_log::info("process exit code %d", code);
 	host_log::close_file();
 	ReleaseMutex(mutex);

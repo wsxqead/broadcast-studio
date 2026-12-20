@@ -138,6 +138,8 @@ std::string EngineController::unresolve_path(const std::string &value) const
 
 void EngineController::clear_content()
 {
+	if (view_fn_)
+		view_fn_(false, nullptr); // the preview window must not hold the Preview scene any more
 	editor_.reset(); // selection, history and the weak scene reference go with the content
 	mixer_.release_all();
 	global_.release_all(); // channels 1/3 released before the scenes (channel 0)
@@ -263,6 +265,7 @@ bool EngineController::build_content(obs_data_t *collection)
 	const std::string current = scenes_.loaded_current_scene();
 	if (!current.empty() && scenes_.has_scene(current))
 		scenes_.select(current);
+	sync_studio_view(); // studio mode of the collection
 	return true;
 }
 
@@ -377,7 +380,8 @@ bool EngineController::mutates_collection(const std::string &cmd)
 					    "source.rename",    "source.duplicate",  "source.setLocked",  "source.move",
 					    "source.setProperties", "source.setTransform", "source.transformAction",
 					    "editor.undo",      "editor.redo",       "audio.setAdvanced", "filter.add",
-					    "filter.remove",    "filter.update",     "transition.set"};
+					    "filter.remove",    "filter.update",     "transition.set",
+					    "studio.set",       "studio.setPreview", "studio.transition"};
 	return std::find(std::begin(kCmds), std::end(kCmds), cmd) != std::end(kCmds);
 }
 
@@ -409,10 +413,91 @@ obs_data_t *EngineController::scenes_json() const
 	}
 	set_array(d, "scenes", list);
 	obs_data_set_string(d, "currentSceneId", scenes_.current_scene_id().c_str());
+	OBSDataAutoRelease studio = studio_json();
+	obs_data_set_obj(d, "studio", studio);
 	// Phase 5.5: a running transition and the scene waiting for its end.
 	obs_data_set_bool(d, "transitioning", scenes_.transitioning());
 	obs_data_set_string(d, "pendingSceneId", scenes_.pending_scene().c_str());
 	return d;
+}
+
+// ---------------------------------------------------------------- studio mode (Phase 6.1, D-72)
+
+obs_data_t *EngineController::studio_json() const
+{
+	obs_data_t *d = obs_data_create();
+	obs_data_set_bool(d, "enabled", scenes_.studio());
+	obs_data_set_string(d, "previewSceneId", scenes_.preview_scene_id().c_str());
+	obs_data_set_string(d, "programSceneId", scenes_.current_scene_id().c_str());
+	obs_data_set_bool(d, "swap", scenes_.swap_after_transition());
+	// Edits of the Preview scene's items reach Program (Preview is Program or nested in it).
+	obs_data_set_bool(d, "live", scenes_.preview_is_live());
+	// Inputs both scenes show: their properties, filters and audio are one object.
+	const std::vector<std::string> shared = scenes_.shared_with_program();
+	obs_data_set_int(d, "sharedCount", static_cast<long long>(shared.size()));
+	std::vector<OBSDataAutoRelease> list;
+	for (size_t i = 0; i < shared.size() && i < 10; ++i) {
+		obs_data_t *n = obs_data_create();
+		obs_data_set_string(n, "name", shared[i].c_str());
+		list.emplace_back(n);
+	}
+	set_array(d, "shared", list);
+	return d;
+}
+
+void EngineController::sync_studio_view()
+{
+	if (!view_fn_)
+		return;
+	obs_source_t *preview = scenes_.studio() ? scenes_.source(scenes_.preview_scene_id()) : nullptr;
+	view_fn_(scenes_.studio(), preview);
+}
+
+bool EngineController::handle_studio_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	const std::string &c = req.cmd;
+	obs_data_t *p = req.params;
+	CatalogError ce;
+	if (c == "studio.get") {
+		result = studio_json();
+		return true;
+	}
+	if (c == "studio.set") {
+		const bool has_enabled = obs_data_has_user_value(p, "enabled"), has_swap = obs_data_has_user_value(p, "swap");
+		if (!has_enabled && !has_swap) {
+			err = {"invalid_params", "enabled or swap required"};
+			return false;
+		}
+		bool enabled = scenes_.studio(), swap = scenes_.swap_after_transition();
+		if ((has_enabled && !protocol::get_bool(p, "enabled", enabled, err)) || (has_swap && !protocol::get_bool(p, "swap", swap, err)))
+			return false;
+		// Switching the mode changes what the editor and the preview show, never what the outputs and the
+		// recording get (they read the Program canvas), so it is allowed while on air.
+		scenes_.set_swap_after_transition(swap);
+		if (!scenes_.set_studio(enabled)) {
+			err = {"rejected", "studio mode could not be turned on"};
+			return false;
+		}
+	} else if (c == "studio.setPreview") {
+		std::string id;
+		if (!protocol::get_string(p, "sceneId", id, err))
+			return false;
+		if (!scenes_.set_preview(id, ce)) {
+			err = {ce.code, ce.message};
+			return false;
+		}
+	} else if (c == "studio.transition") {
+		if (!scenes_.transition_to_preview(ce)) {
+			err = {ce.code, ce.message};
+			return false;
+		}
+	} else {
+		err = {"unknown_command", "not handled by the engine: " + c};
+		return false;
+	}
+	result = studio_json();
+	emit_scene_changed(); // scenes + studio + the edit scene's items (read back from libobs)
+	return true;
 }
 
 obs_data_t *EngineController::transition_json() const
@@ -623,7 +708,7 @@ obs_data_t *EngineController::engine_state() const
 	obs_data_set_obj(d, "scenes", sc);
 	OBSDataAutoRelease tr = transition_json();
 	obs_data_set_obj(d, "transition", tr);
-	OBSDataAutoRelease so = sources_json(scenes_.current_scene_id());
+	OBSDataAutoRelease so = sources_json(scenes_.edit_scene_id());
 	obs_data_set_obj(d, "sources", so);
 	OBSDataAutoRelease au = audio_json();
 	obs_data_set_obj(d, "audio", au);
@@ -692,6 +777,18 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 			err = {"not_found", "no such scene"};
 			return false;
 		}
+		if (scenes_.studio()) {
+			// Studio mode (Phase 6.1): a scene chosen in the list is prepared in Preview;
+			// Program changes only through studio.transition.
+			CatalogError ce;
+			if (!scenes_.set_preview(id, ce)) {
+				err = {ce.code, ce.message};
+				return false;
+			}
+			result = obs_data_create();
+			emit_scene_changed();
+			return true;
+		}
 		if (!scenes_.select(id)) {
 			err = {"rejected", "transition could not start"};
 			return false;
@@ -701,7 +798,7 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		return true;
 	}
 	if (c == "source.list") {
-		std::string scene = scenes_.current_scene_id();
+		std::string scene = scenes_.edit_scene_id();
 		if (obs_data_has_user_value(p, "sceneId") && !protocol::get_string(p, "sceneId", scene, err))
 			return false;
 		if (!scenes_.has_scene(scene)) {
@@ -851,6 +948,8 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		emit_state_changes();
 		return true;
 	}
+	if (c.rfind("studio.", 0) == 0)
+		return handle_studio_command(req, result, err);
 	if (SceneEditor::owns(c)) // Phase 5.3: editor and item transform commands
 		return editor_.handle(req, result, err);
 	if (c.rfind("scene.", 0) == 0 || c.rfind("source.", 0) == 0)
@@ -1456,8 +1555,9 @@ void EngineController::emit_state_changes()
 void EngineController::emit_scene_changed()
 {
 	OBSDataAutoRelease d = scenes_json();
-	OBSDataAutoRelease src = sources_json(scenes_.current_scene_id());
+	OBSDataAutoRelease src = sources_json(scenes_.edit_scene_id());
 	obs_data_set_obj(d, "sources", src);
+	sync_studio_view();
 	emit_("scene.changed", d);
 	editor_.after_scene_change(); // a removed or switched-away selection is dropped (editor.state)
 }
@@ -1579,7 +1679,7 @@ bool EngineController::forward_pointer(const char *kind, int x, int y, int butto
 	// Topmost visible browser source of the program scene under the pointer.
 	// Phase 5.3: the item box (rotation, flip, crop) maps the point back to
 	// page pixels. Bounded items are mapped through their box (approximate).
-	const std::string scene = scenes_.current_scene_id();
+	const std::string scene = scenes_.edit_scene_id(); // studio mode: the Preview scene is the one on screen to interact with
 	for (const auto &info : scenes_.items(scene)) { // top first
 		if (info.source_type != "browser_source" || !info.visible)
 			continue;

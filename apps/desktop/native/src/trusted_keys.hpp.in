@@ -1,0 +1,15 @@
+#pragma once
+// Generated from apps/desktop/update/trusted-keys.json by CMake. Do not edit. (D-77)
+#include <cstddef>
+namespace trusted_keys {
+inline constexpr bool kReleaseBuild = @BS_RELEASE_BUILD_01@;
+inline constexpr int kKeysetVersion = @BS_KEYSET_VERSION@;
+struct Key {
+    const char *id;
+    const char *pub;
+};
+inline constexpr Key kKeys[] = {
+@BS_TRUSTED_KEYS_CPP@    {nullptr, nullptr}};
+inline constexpr const char *kRevoked[] = {
+@BS_REVOKED_KEYS_CPP@    nullptr};
+} // namespace trusted_keys

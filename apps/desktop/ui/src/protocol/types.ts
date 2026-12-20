@@ -95,6 +95,21 @@ export const COMMANDS = [
   'hotkey.set',
   'platform.list',
   'preset.check',
+  'studio.get',
+  'studio.set',
+  'studio.setPreview',
+  'studio.transition',
+  'obs.scan',
+  'obs.preview',
+  'obs.import',
+  'update.getState',
+  'update.check',
+  'update.download',
+  'update.cancel',
+  'update.apply',
+  'diag.crashInfo',
+  'diag.openCrashFolder',
+  'diag.ackCrash',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -121,6 +136,7 @@ export const EVENTS = [
   'dock.changed',
   'transition.changed',
   'hotkey.triggered',
+  'update.state',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
@@ -155,6 +171,33 @@ export interface VideoInfo {
   fps: number;
 }
 
+/** OBS settings import (Phase 6.2): candidates found in an OBS folder (read only listing). */
+export interface ObsScan {
+  /** 'reason|detail' when nothing usable was found. */
+  error: string;
+  profiles: { key: string; name: string }[];
+  collections: { key: string; name: string }[];
+}
+export interface ObsReportEntry {
+  area: 'profile' | 'video' | 'encoder' | 'audio' | 'recording' | 'service' | 'transition' | 'scene' | 'source' | 'filter' | 'media' | 'device' | 'plugin';
+  /** ok = converted, partial = converted with a change, unsupported = left out, manual = the user sets it up. */
+  status: 'ok' | 'partial' | 'unsupported' | 'manual';
+  item: string;
+  /** 'code' or 'code|detail'. */
+  note: string;
+}
+export interface ObsImportResult {
+  summary: { profile: boolean; collection: boolean; scenes: number; sources: number; ok: number; partial: number; unsupported: number; manual: number; truncated: boolean };
+  entries: ObsReportEntry[];
+  profileError: string;
+  collectionError: string;
+  profileName: string;
+  collectionName: string;
+  /** Only from obs.import: the new items (never applied automatically). */
+  profileId?: string;
+  collectionId?: string;
+}
+
 export interface SceneInfo {
   id: string;
   name: string;
@@ -167,6 +210,26 @@ export interface ScenesData {
   transitioning?: boolean;
   /** Scene asked for during the running transition; started when it ends ('' = none). */
   pendingSceneId?: string;
+  /** Studio mode (Phase 6.1): Preview/Program state, read back from the engine. */
+  studio?: StudioState;
+}
+
+/**
+ * Studio mode (Phase 6.1). Program = what every output and the recording get;
+ * Preview = the scene being prepared (the editor and the source list work on it).
+ */
+export interface StudioState {
+  enabled: boolean;
+  /** '' when studio mode is off. */
+  previewSceneId: string;
+  programSceneId: string;
+  /** After a transition Preview becomes the previous Program scene. */
+  swap: boolean;
+  /** Edits of the Preview scene's items reach Program (Preview is Program, or nested in it). */
+  live: boolean;
+  /** Inputs both scenes show: their properties, filters and audio are one object. */
+  sharedCount: number;
+  shared: { name: string }[];
 }
 
 /** Scene transition (Phase 5.5): saved in the scene collection. */
@@ -452,6 +515,35 @@ export interface AppInfo {
   protocol: number;
   mode: 'dev' | 'static';
   qtApplication: boolean;
+  /** Phase 7: installed copy (has an install manifest) and where the user data lives. */
+  installed?: boolean;
+  channel?: string;
+  /** Previous run ended without a clean exit, or left crash dumps the user has not looked at yet. */
+  crash?: CrashInfo;
+}
+
+export interface CrashInfo {
+  unclean: boolean;
+  dumps: number;
+  folder: string;
+}
+
+export type UpdateStateName =
+  | 'idle' | 'checking' | 'upToDate' | 'available' | 'downloading' | 'verifying' | 'ready' | 'applying' | 'error';
+
+export interface UpdateState {
+  state: UpdateStateName;
+  currentVersion: string;
+  latestVersion: string;
+  notes: string[];
+  size: number;
+  downloaded: number;
+  /** Stable machine-readable reason when state = 'error' (see docs/35 §6). */
+  errorCode: string;
+  errorDetail: string;
+  /** Empty: updating is possible now. Otherwise why not (busy-streaming, busy-recording, not-installed). */
+  blockedReason: string;
+  serverConfigured: boolean;
 }
 
 export interface ShutdownProgress {
@@ -489,6 +581,7 @@ export interface EventPayloads {
   'dock.changed': DockList;
   'transition.changed': TransitionInfo;
   'hotkey.triggered': { action: HotkeyAction; arg: string; source: 'global' | 'preview' };
+  'update.state': UpdateState;
 }
 
 // ---- envelopes ----
@@ -768,7 +861,7 @@ export interface DockList {
 
 // ---- keyboard shortcuts (Phase 5.5) ----
 
-export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle'] as const;
+export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle', 'studio.toggle', 'studio.transition'] as const;
 export type HotkeyAction = (typeof HOTKEY_ACTIONS)[number];
 export interface HotkeyBinding {
   action: HotkeyAction;

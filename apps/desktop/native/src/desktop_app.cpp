@@ -1,8 +1,11 @@
 #include "desktop_app.hpp"
 
+#include "crash_report.hpp"
+
 #include "host_log.hpp"
 #include "product.hpp"
 #include "protocol.hpp"
+#include "trusted_keys.hpp"
 
 #include <obs.h>
 
@@ -12,12 +15,14 @@
 
 #include <commdlg.h>
 #include <cstring>
+#include <shellapi.h>
 #include <shobjidl.h>
 
 namespace {
 
 constexpr wchar_t kClassName[] = L"BroadcastStudioMainWindow";
 constexpr UINT kInitEngineMessage = WM_APP + 10;
+constexpr UINT kUpdateMessage = WM_APP + 13; // UpdateService worker -> UI thread
 constexpr UINT_PTR kTimerTick = 1;   // 100 ms: watchdog, state diff, animation
 constexpr UINT_PTR kTimerLevels = 2; // 50 ms: audio levels
 constexpr UINT_PTR kTimerStats = 3;  // 1 s: engine/output stats, shutdown progress
@@ -73,9 +78,23 @@ bool DesktopApp::create()
 	}
 	env.assets_dir = options_.assets_dir;
 	env.credential_prefix = product + (dev_build ? " (dev)" : "");
+	env.obs_dir = options_.obs_dir;
 	env.dev_build = dev_build;
 	config_ = std::make_unique<ConfigService>(env, [this](const char *event, obs_data_t *data) { emit(event, data); });
 	config_->load();
+
+	{
+		UpdateService::Config uc;
+		uc.updates_dir = options_.updates_dir;
+		uc.current_version = narrow(product::kVersionW);
+		uc.product_id = product::kId;
+		uc.channel = product::kChannel;
+		uc.dev_build = dev_build;
+		uc.notify_hwnd = hwnd_;
+		uc.notify_msg = kUpdateMessage;
+		if (!options_.updates_dir.empty())
+			update_.init(uc);
+	}
 
 	preview_.create(
 		hwnd_, [this](const PreviewHost::Pointer &p) { return on_preview_pointer(p); },
@@ -161,6 +180,8 @@ void DesktopApp::init_engine()
 	EngineConfig cfg;
 	cfg.assets_dir = options_.assets_dir;
 	cfg.recordings_dir = options_.recordings_dir;
+	if (!options_.module_config_dir.empty())
+		cfg.module_config_dir = options_.module_config_dir; // installed copy: plugin config/cache outside the program folder
 	cfg.browser = options_.browser;
 	cfg.qt_app = options_.qt_app;
 	cfg.product_name = narrow(product::kNameW);
@@ -196,6 +217,8 @@ void DesktopApp::init_engine()
 			v.dpi = ov.dpi;
 			engine_->editor().draw(v);
 		});
+		// Studio mode (Phase 6.1): the preview window shows Preview and Program side by side.
+		engine_->set_studio_view([this](bool enabled, obs_source_t *scene) { preview_.set_studio(enabled, scene); });
 		preview_.attach_display();
 	}
 	host_log::info("engine start %s in %llu ms", ok ? "ok" : "FAILED", GetTickCount64() - t0);
@@ -215,7 +238,13 @@ LPCWSTR DesktopApp::on_preview_pointer(const PreviewHost::Pointer &p)
 	// mode: left button and moves go to the browser source under the pointer.
 	LPCWSTR cursor = nullptr;
 	bool used = false;
-	if (engine_ && engine_->ready()) {
+	if (p.program_side && engine_ && engine_->ready()) {
+		// Studio mode: the Program half is read only. The editor only loses its hover; nothing is selected or dragged.
+		SceneEditor::Input in;
+		in.kind = "leave";
+		engine_->editor().pointer(in);
+	}
+	if (!p.program_side && engine_ && engine_->ready()) {
 		SceneEditor::Input in;
 		in.kind = p.kind;
 		in.button = p.button;
@@ -255,7 +284,7 @@ LPCWSTR DesktopApp::on_preview_pointer(const PreviewHost::Pointer &p)
 		}
 	}
 	const bool positioned = std::strcmp(p.kind, "leave") != 0 && std::strcmp(p.kind, "cancel") != 0;
-	const bool forwarded = !used && positioned && engine_ && engine_->ready() && p.in_canvas &&
+	const bool forwarded = !used && !p.program_side && positioned && engine_ && engine_->ready() && p.in_canvas &&
 			       engine_->forward_pointer(p.kind, p.canvas_x, p.canvas_y, p.button);
 	if (!positioned || std::strcmp(p.kind, "move") == 0)
 		return cursor; // moves are not sent to the UI (volume)
@@ -302,6 +331,16 @@ void DesktopApp::on_web_message(const std::string &json)
 		obs_data_set_int(result, "protocol", protocol::kVersion);
 		obs_data_set_string(result, "mode", web_.dev_mode() ? "dev" : "static");
 		obs_data_set_bool(result, "qtApplication", options_.qt_app);
+		obs_data_set_bool(result, "installed", !options_.install_dir.empty());
+		obs_data_set_string(result, "channel", product::kChannel);
+		const auto prev = crash_report::previous_run();
+		if (prev.unclean || prev.dumps > 0) {
+			OBSDataAutoRelease c = obs_data_create();
+			obs_data_set_bool(c, "unclean", prev.unclean);
+			obs_data_set_int(c, "dumps", prev.dumps);
+			obs_data_set_string(c, "folder", prev.folder.c_str());
+			obs_data_set_obj(result, "crash", c);
+		}
 		ok = true;
 	} else if (req.cmd == "diag.ping") {
 		double t = 0;
@@ -443,6 +482,26 @@ void DesktopApp::on_web_message(const std::string &json)
 		pending_files_.push_back(pf);
 		PostMessageW(hwnd_, WM_APP + 12, 0, 0);
 		return; // answered by run_file_command()
+	} else if (req.cmd.rfind("update.", 0) == 0) {
+		ok = handle_update_command(req, result, err);
+	} else if (req.cmd == "diag.crashInfo") {
+		result = obs_data_create();
+		const auto prev = crash_report::previous_run();
+		obs_data_set_bool(result, "unclean", prev.unclean);
+		obs_data_set_int(result, "dumps", prev.dumps);
+		obs_data_set_string(result, "folder", prev.folder.c_str());
+		ok = true;
+	} else if (req.cmd == "diag.openCrashFolder") {
+		// Fixed folder of this program (no UI-supplied path): the user looks at dumps themselves, nothing is sent.
+		std::error_code fec;
+		std::filesystem::create_directories(options_.crash_dir, fec);
+		ShellExecuteW(hwnd_, L"open", options_.crash_dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+		result = obs_data_create();
+		ok = true;
+	} else if (req.cmd == "diag.ackCrash") {
+		crash_report::acknowledge();
+		result = obs_data_create();
+		ok = true;
 	} else if (DockHost::owns(req.cmd)) {
 		ok = docks_.handle(req, result, err, web_.rasterization_scale());
 	} else if (req.cmd == "hotkey.get" || req.cmd == "hotkey.set") {
@@ -460,7 +519,7 @@ void DesktopApp::on_web_message(const std::string &json)
 		// visibility and volume keep working; they are just not saved, as before).
 		// Placement edits (Phase 5.3 editor) behave like visibility: applied, saved when possible.
 		const bool structural = EngineController::mutates_collection(req.cmd) && req.cmd != "scene.select" &&
-					req.cmd != "source.setVisible" && req.cmd.rfind("audio.", 0) != 0 &&
+					req.cmd != "source.setVisible" && req.cmd.rfind("audio.", 0) != 0 && req.cmd.rfind("studio.", 0) != 0 &&
 					!SceneEditor::owns(req.cmd);
 		if (!structural || !config_ || config_->collection_writable(err)) {
 			ok = engine_->handle(req, result, err);
@@ -815,6 +874,11 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 	case WM_APP + 11:
 		finish_shutdown();
 		return 0;
+	case kUpdateMessage: {
+		OBSDataAutoRelease st = update_state_data();
+		emit("update.state", st);
+		return 0;
+	}
 	case WM_APP + 12:
 		run_file_command();
 		return 0;
@@ -828,6 +892,8 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 			return 0;
 		if (wparam == kTimerTick) {
 			engine_->tick_100ms();
+			if (!options_.update_e2e.empty())
+				update_e2e_tick();
 			if (options_.exit_after_ms > 0 && ready_at_ms_ &&
 			    GetTickCount64() - ready_at_ms_ > static_cast<ULONGLONG>(options_.exit_after_ms) && !shutting_down_) {
 				host_log::info("exit-after-ms reached: closing (forced)");
@@ -873,5 +939,166 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		return 0;
 	default:
 		return DefWindowProcW(hwnd_, msg, wparam, lparam);
+	}
+}
+
+// ---- Phase 7: updates (docs/35) ----
+
+std::string DesktopApp::update_gate_reason() const
+{
+	if (options_.install_dir.empty())
+		return "not-installed"; // development folders never self-update
+	if (engine_ && engine_->ready()) {
+		if (!engine_->active_outputs().empty())
+			return "busy-streaming";
+		if (engine_->recording_active())
+			return "busy-recording";
+	} else if (engine_) {
+		return "busy-starting";
+	}
+	return "";
+}
+
+OBSDataAutoRelease DesktopApp::update_state_data()
+{
+	const auto s = update_.snapshot();
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_string(d, "state", UpdateService::state_name(s.state));
+	obs_data_set_string(d, "currentVersion", narrow(product::kVersionW).c_str());
+	obs_data_set_string(d, "latestVersion", s.latest_version.c_str());
+	OBSDataArrayAutoRelease notes = obs_data_array_create();
+	for (const auto &n : s.notes) {
+		OBSDataAutoRelease it = obs_data_create();
+		obs_data_set_string(it, "text", n.c_str());
+		obs_data_array_push_back(notes, it);
+	}
+	obs_data_set_array(d, "notes", notes);
+	obs_data_set_int(d, "size", static_cast<long long>(s.size));
+	obs_data_set_int(d, "downloaded", static_cast<long long>(s.downloaded));
+	obs_data_set_string(d, "errorCode", s.error_code.c_str());
+	obs_data_set_string(d, "errorDetail", s.error_detail.c_str());
+	obs_data_set_string(d, "blockedReason", update_gate_reason().c_str());
+	obs_data_set_bool(d, "serverConfigured", !options_.update_url.empty());
+	return d;
+}
+
+bool DesktopApp::handle_update_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (options_.updates_dir.empty()) {
+		err = {"rejected", "updates are not available in this run"};
+		return false;
+	}
+	std::string code;
+	if (req.cmd == "update.getState") {
+		// no change
+	} else if (req.cmd == "update.check") {
+		// The URL comes from the UI (the user typed it) or from the product default. No contact without this click.
+		std::string url = options_.update_url;
+		protocol::get_string(req.params, "url", url, err, 2048); // optional: keeps the default when absent
+		err = {};
+		code = update_.check(url);
+	} else if (req.cmd == "update.download") {
+		code = update_.download();
+	} else if (req.cmd == "update.cancel") {
+		update_.cancel();
+	} else if (req.cmd == "update.apply") {
+		const bool dev = std::wstring(product::kVersionW).find(L"-dev") != std::wstring::npos;
+		code = update_.apply(update_gate_reason(), options_.install_dir, (dev && !trusted_keys::kReleaseBuild) ? options_.update_installer_args : std::wstring());
+		if (code.empty()) {
+			host_log::info("update: closing the program so the installer can replace it");
+			PostMessageW(hwnd_, WM_CLOSE, 1, 0);
+		}
+	} else {
+		err = {"unknown_command", req.cmd};
+		return false;
+	}
+	if (!code.empty()) {
+		err = {"update_" + code, "update request refused: " + code};
+		return false;
+	}
+	result = update_state_data();
+	return true;
+}
+
+// Test automation only (dev builds, --update-e2e): runs the same code paths a user triggers by clicking, logs every
+// step as "UPDATE-E2E ..." for tests/harness/desktop/run-install-test.py. Never active in a release build.
+//   check  : check only            apply : check, download, install
+//   gate   : like apply, but first records locally and proves that "install" is refused while recording
+void DesktopApp::update_e2e_tick()
+{
+	const bool dev = std::wstring(product::kVersionW).find(L"-dev") != std::wstring::npos;
+	if (!dev || trusted_keys::kReleaseBuild || !engine_ || !engine_->ready() || shutting_down_ || options_.updates_dir.empty())
+		return;
+	if (e2e_wait_until_ && GetTickCount64() < e2e_wait_until_)
+		return;
+	e2e_wait_until_ = 0;
+	const auto s = update_.snapshot();
+	auto finish = [&](const char *why) {
+		host_log::info("UPDATE-E2E finished: %s", why);
+		request_close(true);
+		e2e_phase_ = "closing";
+	};
+	if (e2e_phase_.empty()) {
+		e2e_phase_ = "checking";
+		const std::string code = update_.check(options_.update_url);
+		host_log::info("UPDATE-E2E check started: %s", code.empty() ? "ok" : code.c_str());
+		if (!code.empty())
+			finish("check refused");
+		return;
+	}
+	if (e2e_phase_ == "checking") {
+		if (s.state == UpdateService::State::Error) {
+			host_log::info("UPDATE-E2E error code=%s", s.error_code.c_str());
+			return finish("error");
+		}
+		if (s.state == UpdateService::State::UpToDate) {
+			host_log::info("UPDATE-E2E up-to-date");
+			return finish("up to date");
+		}
+		if (s.state == UpdateService::State::Available) {
+			host_log::info("UPDATE-E2E available version=%s", s.latest_version.c_str());
+			if (options_.update_e2e == "check")
+				return finish("check done");
+			e2e_phase_ = "downloading";
+			update_.download();
+		}
+		return;
+	}
+	if (e2e_phase_ == "downloading") {
+		if (s.state == UpdateService::State::Error) {
+			host_log::info("UPDATE-E2E error code=%s", s.error_code.c_str());
+			return finish("error");
+		}
+		if (s.state != UpdateService::State::Ready)
+			return;
+		host_log::info("UPDATE-E2E ready (downloaded and verified)");
+		if (options_.update_e2e == "gate") {
+			e2e_phase_ = "recording";
+			OBSDataAutoRelease d = obs_data_create();
+			on_web_message("{\"v\":1,\"type\":\"req\",\"id\":900001,\"cmd\":\"recording.start\",\"params\":{}}");
+			e2e_wait_until_ = GetTickCount64() + 3000;
+			return;
+		}
+		e2e_phase_ = "applying";
+	}
+	if (e2e_phase_ == "recording") {
+		const std::string why = update_gate_reason();
+		const std::string code = update_.apply(why, options_.install_dir, options_.update_installer_args);
+		host_log::info("UPDATE-E2E apply while recording: %s", code.empty() ? "STARTED (wrong!)" : code.c_str());
+		on_web_message("{\"v\":1,\"type\":\"req\",\"id\":900002,\"cmd\":\"recording.stop\",\"params\":{}}");
+		e2e_phase_ = "applying";
+		e2e_wait_until_ = GetTickCount64() + 3000;
+		return;
+	}
+	if (e2e_phase_ == "applying") {
+		const std::string why = update_gate_reason();
+		host_log::info("UPDATE-E2E gate before apply: '%s'", why.c_str());
+		const std::string code = update_.apply(why, options_.install_dir, options_.update_installer_args);
+		host_log::info("UPDATE-E2E apply: %s", code.empty() ? "installer started" : code.c_str());
+		e2e_phase_ = "closing";
+		if (code.empty())
+			request_close(true);
+		else
+			finish("apply refused");
 	}
 }

@@ -340,6 +340,17 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 		if (ms >= kMinDurationMs && ms <= kMaxDurationMs)
 			loaded_duration_ms_ = static_cast<uint32_t>(ms);
 	}
+	// Phase 6.1: studio mode of the collection (missing = off, swap on).
+	loaded_studio_ = false;
+	loaded_swap_ = true;
+	loaded_preview_.clear();
+	std::string stored_preview;
+	if (OBSDataAutoRelease st = obs_data_get_obj(collection, "studio")) {
+		loaded_studio_ = obs_data_get_bool(st, "enabled");
+		if (obs_data_has_user_value(st, "swap"))
+			loaded_swap_ = obs_data_get_bool(st, "swap");
+		stored_preview = obs_data_get_string(st, "previewSceneId");
+	}
 	OBSDataArrayAutoRelease srcs = obs_data_get_array(collection, "sources");
 	for (size_t i = 0; i < obs_data_array_count(srcs) && inputs_.size() < kMaxSources; ++i) {
 		OBSDataAutoRelease s = obs_data_array_item(srcs, i);
@@ -406,6 +417,8 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 		actual[i] = sid;
 		if (stored == stored_current)
 			loaded_current_ = sid;
+		if (!stored_preview.empty() && stored == stored_preview)
+			loaded_preview_ = sid;
 		std::string name = trim(obs_data_get_string(sc, "name"));
 		name = free_name(name.empty() ? sid : name);
 		obs_scene_t *scene = obs_scene_create(name.c_str());
@@ -502,6 +515,11 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 	obs_data_set_string(tr, "type", transition_type_.c_str());
 	obs_data_set_int(tr, "durationMs", duration_ms_);
 	obs_data_set_obj(d, "transition", tr);
+	OBSDataAutoRelease st = obs_data_create();
+	obs_data_set_bool(st, "enabled", studio_);
+	obs_data_set_string(st, "previewSceneId", (studio_ ? preview_ : loaded_preview_).c_str());
+	obs_data_set_bool(st, "swap", swap_);
+	obs_data_set_obj(d, "studio", st);
 	return d;
 }
 
@@ -527,6 +545,10 @@ bool SceneCatalog::attach_output()
 	obs_set_output_source(0, transition_);
 	current_ = start->id;
 	attached_ = true;
+	studio_ = false;
+	swap_ = loaded_swap_;
+	if (loaded_studio_)
+		set_studio(true);
 	host_log::info("scene catalog: channel 0 <- %s (%u ms) <- '%s'", transition_type_.c_str(), duration_ms_, current_.c_str());
 	return true;
 }
@@ -627,13 +649,190 @@ bool SceneCatalog::start_transition(const std::string &id)
 
 bool SceneCatalog::tick()
 {
+	bool changed = false;
+	// Phase 6.1: Preview takes the old Program scene once the transition has ended (swap).
+	if (!swap_to_.empty() && !transitioning_.load()) {
+		const std::string to = swap_to_;
+		swap_to_.clear();
+		if (studio_ && find(to) && preview_ != to) {
+			preview_ = to;
+			show_preview(to);
+			changed = true;
+		}
+	}
 	if (pending_.empty() || transitioning_.load())
-		return false;
+		return changed;
 	const std::string next = pending_;
 	pending_.clear();
 	if (!find(next) || current_scene_id() == next)
+		return changed;
+	return start_transition(next) || changed;
+}
+
+// ---------------------------------------------------------------- studio mode (Phase 6.1)
+
+void SceneCatalog::show_preview(const std::string &id)
+{
+	if (preview_source_) {
+		obs_source_dec_showing(preview_source_);
+		preview_source_ = nullptr;
+	}
+	obs_scene_t *scene = id.empty() ? nullptr : find(id);
+	if (!scene)
+		return;
+	preview_source_ = obs_scene_get_source(scene);
+	obs_source_inc_showing(preview_source_);
+}
+
+bool SceneCatalog::set_studio(bool enabled)
+{
+	if (enabled == studio_)
+		return true;
+	if (!enabled) {
+		loaded_preview_ = preview_; // remembered for the next time
+		studio_ = false;
+		preview_.clear();
+		swap_to_.clear();
+		show_preview({});
+		host_log::info("studio mode: off");
+		return true;
+	}
+	if (!transition_ || scenes_.empty())
 		return false;
-	return start_transition(next);
+	const std::string program = current_scene_id();
+	std::string pick;
+	if (!loaded_preview_.empty() && loaded_preview_ != program && find(loaded_preview_))
+		pick = loaded_preview_;
+	if (pick.empty() && scenes_.size() > 1) {
+		// Safe default: a scene other than the one on air.
+		size_t at = 0;
+		for (size_t i = 0; i < scenes_.size(); ++i)
+			if (scenes_[i].id == program)
+				at = i;
+		pick = scenes_[(at + 1) % scenes_.size()].id;
+	}
+	if (pick.empty())
+		pick = program;
+	studio_ = true;
+	preview_ = pick;
+	show_preview(pick);
+	host_log::info("studio mode: on (program '%s', preview '%s')", program.c_str(), pick.c_str());
+	return true;
+}
+
+bool SceneCatalog::set_preview(const std::string &id, CatalogError &err)
+{
+	if (!studio_) {
+		err = make_error("rejected", "studio_off");
+		return false;
+	}
+	if (!find(id)) {
+		err = make_error("not_found", "not_found", "scene");
+		return false;
+	}
+	swap_to_.clear(); // an explicit choice wins over a swap that was waiting for the transition's end
+	if (preview_ == id)
+		return true;
+	preview_ = id;
+	show_preview(id);
+	return true;
+}
+
+bool SceneCatalog::transition_to_preview(CatalogError &err)
+{
+	if (!studio_ || !transition_) {
+		err = make_error("rejected", "studio_off");
+		return false;
+	}
+	if (transitioning_.load()) {
+		err = make_error("rejected", "transitioning");
+		return false;
+	}
+	const std::string program = current_scene_id();
+	if (preview_ == program) {
+		err = make_error("rejected", "same_scene");
+		return false;
+	}
+	pending_.clear();
+	if (!start_transition(preview_)) {
+		err = make_error("rejected", "transition_failed");
+		return false;
+	}
+	if (swap_)
+		swap_to_ = program;
+	return true;
+}
+
+bool SceneCatalog::scene_shows(const std::string &scene_id, obs_source_t *target) const
+{
+	obs_scene_t *start = find(scene_id);
+	if (!start || !target)
+		return false;
+	std::vector<obs_source_t *> stack{obs_scene_get_source(start)};
+	std::vector<obs_source_t *> seen;
+	while (!stack.empty()) {
+		obs_source_t *s = stack.back();
+		stack.pop_back();
+		if (std::find(seen.begin(), seen.end(), s) != seen.end())
+			continue;
+		seen.push_back(s);
+		for (obs_sceneitem_t *it : list_items(obs_scene_from_source(s))) {
+			obs_source_t *child = obs_sceneitem_get_source(it);
+			if (child == target)
+				return true;
+			if (obs_source_is_scene(child))
+				stack.push_back(child);
+		}
+	}
+	return false;
+}
+
+bool SceneCatalog::preview_is_live() const
+{
+	if (!studio_ || preview_.empty())
+		return false;
+	const std::string program = current_scene_id();
+	if (program == preview_)
+		return true;
+	obs_scene_t *p = find(preview_);
+	return p && scene_shows(program, obs_scene_get_source(p));
+}
+
+void SceneCatalog::collect_inputs(obs_source_t *scene_source, std::vector<obs_source_t *> &out) const
+{
+	std::vector<obs_source_t *> stack{scene_source};
+	std::vector<obs_source_t *> seen;
+	while (!stack.empty()) {
+		obs_source_t *s = stack.back();
+		stack.pop_back();
+		if (std::find(seen.begin(), seen.end(), s) != seen.end())
+			continue;
+		seen.push_back(s);
+		for (obs_sceneitem_t *it : list_items(obs_scene_from_source(s))) {
+			obs_source_t *child = obs_sceneitem_get_source(it);
+			if (obs_source_is_scene(child))
+				stack.push_back(child);
+			else if (std::find(out.begin(), out.end(), child) == out.end())
+				out.push_back(child);
+		}
+	}
+}
+
+std::vector<std::string> SceneCatalog::shared_with_program() const
+{
+	std::vector<std::string> names;
+	if (!studio_ || preview_.empty())
+		return names;
+	obs_scene_t *pv = find(preview_), *pg = find(current_scene_id());
+	if (!pv || !pg || pv == pg)
+		return names;
+	std::vector<obs_source_t *> a, b;
+	collect_inputs(obs_scene_get_source(pv), a);
+	collect_inputs(obs_scene_get_source(pg), b);
+	for (obs_source_t *s : a)
+		if (std::find(b.begin(), b.end(), s) != b.end())
+			names.push_back(obs_source_get_name(s));
+	return names;
 }
 
 // ---------------------------------------------------------------- scenes
@@ -739,6 +938,15 @@ bool SceneCatalog::remove_scene(const std::string &id, std::vector<std::string> 
 		obs_transition_set(transition_, obs_scene_get_source(next.scene));
 		current_ = next.id;
 	}
+	if (swap_to_ == id)
+		swap_to_.clear();
+	if (studio_ && preview_ == id) {
+		// The scene being prepared is gone: Preview falls back to Program.
+		preview_ = current_scene_id();
+		show_preview(preview_);
+	}
+	if (loaded_preview_ == id)
+		loaded_preview_.clear();
 	std::vector<obs_source_t *> candidates;
 	for (obs_sceneitem_t *item : list_items(it->scene))
 		candidates.push_back(obs_sceneitem_get_source(item));
@@ -1123,6 +1331,12 @@ bool SceneCatalog::move_item(const std::string &scene_id, int64_t item_id, size_
 
 void SceneCatalog::release_all()
 {
+	show_preview({}); // drop the "showing" reference before the scenes are removed
+	studio_ = false;
+	preview_.clear();
+	swap_to_.clear();
+	loaded_studio_ = false;
+	loaded_preview_.clear();
 	if (transition_)
 		connect_transition(false);
 	transitioning_.store(false);

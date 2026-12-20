@@ -15,6 +15,9 @@ void close_file();
 void info(const char *fmt, ...);
 void error(const char *fmt, ...);
 
+// Text with every http(s) URL cut to scheme://host[:port] (used for libobs/obs-browser lines, O-16).
+std::string origin_only(const char *text);
+
 // Installed with base_set_log_handler(); receives every libobs log line.
 void libobs_handler(int level, const char *fmt, va_list args, void *param);
 

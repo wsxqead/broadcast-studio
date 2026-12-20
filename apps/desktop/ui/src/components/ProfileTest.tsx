@@ -197,7 +197,7 @@ export function ProfileTest({ mode }: { mode: number }) {
     // 3: after the harness damaged settings files (collection, workspace, preset without backup, app.json)
     const scenario3 = async () => {
       const c = await list();
-      add('app started with damaged files', c.recovered.length >= 3, JSON.stringify(c.recovered.map((r) => `${r.file.split(/[\/]/).slice(-2).join('/')}:${r.action}`)));
+      add('app started with damaged files', c.recovered.length >= 3, JSON.stringify(c.recovered.map((r) => `${r.file.split(/[\\/]/).slice(-2).join('/')}:${r.action}`)));
       add('every damaged file got a recovery notice with an action', c.recovered.every((r) => !!r.action), c.recovered.map((r) => r.action).join(','));
       const st = await state();
       add('engine is up with a valid active profile', st.ready && !!c.items.profile.find((p) => p.id === c.activeProfileId), `${st.video?.baseWidth}x${st.video?.baseHeight}`);

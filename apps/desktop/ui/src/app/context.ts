@@ -31,6 +31,7 @@ export interface AppContextValue {
   openDocks: (id?: string) => void;
   /** Keyboard shortcut settings (Phase 5.5). */
   openHotkeys: () => void;
+  openUpdate: () => void;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

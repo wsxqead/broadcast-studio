@@ -3,4 +3,6 @@
 namespace product {
 inline constexpr wchar_t kNameW[] = L"@BS_PRODUCT_NAME@";
 inline constexpr wchar_t kVersionW[] = L"@BS_PRODUCT_VERSION@";
+inline constexpr char kId[] = "@BS_PRODUCT_ID@";
+inline constexpr char kChannel[] = "@BS_PRODUCT_CHANNEL@";
 } // namespace product

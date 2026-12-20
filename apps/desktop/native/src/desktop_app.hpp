@@ -11,6 +11,7 @@
 #include "event_queue.hpp"
 #include "hotkeys.hpp"
 #include "preview_host.hpp"
+#include "update_service.hpp"
 #include "webview_host.hpp"
 
 #include <memory>
@@ -31,7 +32,16 @@ struct AppOptions {
 	int simulate_webview_failure = 0; // test only (mock of WebView2 start-up failures, docs/32)
 	int exit_after_ms = 0; // test automation: close (forced) this long after the engine is ready
 	std::wstring settings_dir; // empty: %APPDATA%\<product>\settings
+	std::wstring obs_dir;      // test automation: OBS configuration folder instead of %APPDATA%\obs-studio (never the real one in tests)
 	std::wstring dialog_file;  // test automation: answer export/import file dialogs with this path
+	// Phase 7 (D-76~D-80)
+	std::wstring updates_dir;        // downloaded installers + anti-rollback state (user-writable, outside the install folder)
+	std::wstring install_dir;        // set only for an installed copy (install-manifest.txt present); updates apply only there
+	std::string module_config_dir;   // libobs plugin config/cache (obs-browser profile ...); empty = ../../config/desktop (development folder)
+	std::wstring crash_dir;          // crash dumps folder (shown to the user, never uploaded)
+	std::string update_url;          // default manifest URL; empty = update feature unconfigured (nothing is contacted)
+	std::wstring update_installer_args; // dev builds only (test automation), e.g. /NOINTEGRATION
+	std::string update_e2e;          // dev builds only (test automation): check | apply | gate (see docs/35 §9)
 };
 
 class DesktopApp {
@@ -58,6 +68,13 @@ private:
 	void finish_shutdown();
 	bool handle_hotkey_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	void apply_hotkeys(); // from the settings at startup
+	bool handle_update_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
+	OBSDataAutoRelease update_state_data(); // snapshot as protocol JSON
+	std::string update_gate_reason() const;
+	UpdateService update_;
+	void update_e2e_tick();   // test automation: drives check -> download -> apply without clicking
+	std::string e2e_phase_;
+	ULONGLONG e2e_wait_until_ = 0;
 
 	AppOptions options_;
 	EventQueue queue_;

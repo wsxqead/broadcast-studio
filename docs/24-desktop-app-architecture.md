@@ -140,6 +140,7 @@ npm run typecheck; npm run lint; npm test; npm run build
 | `--log`, `--assets`, `--recordings`, `--ui-dir`, `--webview-data` | 경로 지정(기본값은 실행 폴더 기준) |
 | `--dock-data DIR` | 브라우저 독 WebView2 사용자 데이터 폴더(기본 실행 폴더의 `browser-docks`, UI의 `webview-data`와 분리). `?dockTest=1|2`(Phase 5.5 시나리오, 시험 페이지 `test-pages/dock-probe.html`은 개발 서버 전용) |
 | `--settings-dir DIR` | 설정 폴더(기본 `%APPDATA%\<제품명> (dev)\settings`). 시험은 별도 폴더 사용 |
+| `--obs-config-dir PATH` | 시험용: OBS 설정 가져오기의 자동 탐색 위치를 이 폴더로 바꿈(시험이 실제 `%APPDATA%\obs-studio`를 열지 않게, Phase 6.2) |
 | `--dialog-file PATH` | 시험용: 내보내기·가져오기·찾아보기(`dialog.openFile`) 파일 대화상자 대신 이 경로 사용 |
 
 ## 8. UI 코드 구조와 디자인 원칙(Cycle 1)

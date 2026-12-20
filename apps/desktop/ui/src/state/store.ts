@@ -194,6 +194,7 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
           currentSceneId: a.data.currentSceneId,
           transitioning: a.data.transitioning,
           pendingSceneId: a.data.pendingSceneId,
+          studio: a.data.studio,
         },
         sources: a.data.sources,
       };
@@ -210,6 +211,8 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
       return { ...state, docks: a.data };
     case 'transition.changed':
       return { ...state, transition: a.data };
+    case 'update.state':
+      return state; // UpdateDialog listens itself
     case 'hotkey.triggered':
       return state; // App runs the action
     case 'audio.changed':

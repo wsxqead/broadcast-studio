@@ -16,6 +16,7 @@ export function TopBar(props: {
   onProfile: (id: string) => void;
   onQuit: () => void;
   onAbout: () => void;
+  onUpdate: () => void;
   theme: Theme;
   onTheme: (t: Theme) => void;
   lang: Lang;
@@ -28,6 +29,7 @@ export function TopBar(props: {
   onDock: (id: string, visible: boolean) => void;
   onDocks: () => void;
   onHotkeys: () => void;
+  onObsImport: () => void;
   mode?: string;
   /** Extra content at the right end (diagnostics). */
   children?: ReactNode;
@@ -51,6 +53,7 @@ export function TopBar(props: {
             { label: t('cfg.open'), onSelect: props.onConfig },
             { label: t('menu.settings'), onSelect: props.onSettings },
             { label: t('menu.hotkeys'), onSelect: props.onHotkeys },
+            { label: t('menu.obsImport'), onSelect: props.onObsImport, separator: true },
             { label: t('menu.quit'), onSelect: props.onQuit, separator: true },
           ]}
         />
@@ -69,7 +72,7 @@ export function TopBar(props: {
             { label: t('menu.lang.en'), checked: props.lang === 'en', onSelect: () => props.onLang('en') },
           ]}
         />
-        <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.about'), onSelect: props.onAbout }]} />
+        <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.update'), onSelect: props.onUpdate }, { label: t('menu.about'), onSelect: props.onAbout, separator: true }]} />
       </nav>
       {props.children}
       <div className="profile-switch">

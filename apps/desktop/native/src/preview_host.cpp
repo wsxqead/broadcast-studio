@@ -2,7 +2,7 @@
 
 #include "host_log.hpp"
 
-#include <obs.h>
+#include <obs.hpp>
 
 #include <windowsx.h>
 
@@ -40,7 +40,68 @@ View fit(uint32_t cx, uint32_t cy, uint32_t base_w, uint32_t base_h)
 	return v;
 }
 
+// Studio mode: the window is split in two halves with a small gap; the canvas is
+// letterboxed in each (x already in window coordinates).
+constexpr int kStudioGap = 6;
+
+void studio_views(uint32_t cx, uint32_t cy, uint32_t base_w, uint32_t base_h, View &left, View &right)
+{
+	const uint32_t half = cx / 2;
+	const uint32_t gap = static_cast<uint32_t>(kStudioGap / 2);
+	const uint32_t lw = half > gap ? half - gap : half;
+	const uint32_t rx = half + gap;
+	left = fit(lw, cy, base_w, base_h);
+	right = fit(cx > rx ? cx - rx : 1, cy, base_w, base_h);
+	right.x += static_cast<int>(rx);
+}
+
+void draw_black(uint32_t w, uint32_t h)
+{
+	gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
+	gs_eparam_t *color = gs_effect_get_param_by_name(solid, "color");
+	gs_technique_t *tech = gs_effect_get_technique(solid, "Solid");
+	vec4 black;
+	vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+	gs_effect_set_vec4(color, &black);
+	gs_technique_begin(tech);
+	gs_technique_begin_pass(tech, 0);
+	gs_draw_sprite(nullptr, 0, w, h);
+	gs_technique_end_pass(tech);
+	gs_technique_end(tech);
+}
+
 } // namespace
+
+// The part of the window the editor works on: the whole window, or the Preview half in studio mode.
+struct PreviewHost::Area {
+	View view;
+};
+
+bool PreviewHost::edit_area(uint32_t cx, uint32_t cy, Area &out) const
+{
+	obs_video_info ovi = {};
+	if (!obs_get_video_info(&ovi))
+		return false;
+	if (studio_.load()) {
+		View right;
+		studio_views(cx, cy, ovi.base_width, ovi.base_height, out.view, right);
+	} else {
+		out.view = fit(cx, cy, ovi.base_width, ovi.base_height);
+	}
+	return true;
+}
+
+void PreviewHost::set_studio(bool enabled, obs_source *preview_scene)
+{
+	std::lock_guard<std::mutex> lock(preview_mutex_);
+	if (preview_scene_) {
+		obs_weak_source_release(preview_scene_);
+		preview_scene_ = nullptr;
+	}
+	if (enabled && preview_scene)
+		preview_scene_ = obs_source_get_weak_source(preview_scene);
+	studio_.store(enabled);
+}
 
 PreviewHost::~PreviewHost()
 {
@@ -142,6 +203,7 @@ void PreviewHost::destroy_display()
 		return;
 	obs_display_remove_draw_callback(display_, draw, this);
 	obs_display_destroy(display_);
+	set_studio(false, nullptr);
 	display_ = nullptr;
 	host_log::info("preview: obs_display destroyed (frames drawn %llu)",
 		       static_cast<unsigned long long>(frames_drawn_.load()));
@@ -162,18 +224,48 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 	obs_video_info ovi = {};
 	if (!obs_get_video_info(&ovi))
 		return;
-	const View v = fit(cx, cy, ovi.base_width, ovi.base_height);
+	const float bw = static_cast<float>(ovi.base_width), bh = static_cast<float>(ovi.base_height);
+	if (!self->studio_.load()) {
+		const View v = fit(cx, cy, ovi.base_width, ovi.base_height);
+		gs_viewport_push();
+		gs_projection_push();
+		gs_ortho(0.0f, bw, 0.0f, bh, -100.0f, 100.0f);
+		gs_set_viewport(v.x, v.y, v.cx, v.cy);
+		obs_render_main_texture();
+		gs_projection_pop();
+		gs_viewport_pop();
+		// Editing overlay (Phase 5.3): drawn into this window's swap chain only,
+		// after the program frame, so it never reaches the canvas or the outputs.
+		if (self->overlay_) {
+			const OverlayView ov{cx, cy, v.x, v.y, v.cx, v.cy, v.scale, self->dpi_.load()};
+			self->overlay_(ov);
+		}
+		self->frames_drawn_.fetch_add(1);
+		return;
+	}
+	// Studio mode (Phase 6.1): Preview scene on the left, Program (the main texture the outputs
+	// are encoded from) on the right. Both are drawn into this window's swap chain only.
+	View left, right;
+	studio_views(cx, cy, ovi.base_width, ovi.base_height, left, right);
+	OBSSourceAutoRelease scene;
+	{
+		std::lock_guard<std::mutex> lock(self->preview_mutex_);
+		if (self->preview_scene_)
+			scene = obs_weak_source_get_source(self->preview_scene_);
+	}
 	gs_viewport_push();
 	gs_projection_push();
-	gs_ortho(0.0f, static_cast<float>(ovi.base_width), 0.0f, static_cast<float>(ovi.base_height), -100.0f, 100.0f);
-	gs_set_viewport(v.x, v.y, v.cx, v.cy);
+	gs_ortho(0.0f, bw, 0.0f, bh, -100.0f, 100.0f);
+	gs_set_viewport(left.x, left.y, left.cx, left.cy);
+	draw_black(ovi.base_width, ovi.base_height);
+	if (scene)
+		obs_source_video_render(scene);
+	gs_set_viewport(right.x, right.y, right.cx, right.cy);
 	obs_render_main_texture();
 	gs_projection_pop();
 	gs_viewport_pop();
-	// Editing overlay (Phase 5.3): drawn into this window's swap chain only,
-	// after the program frame, so it never reaches the canvas or the outputs.
 	if (self->overlay_) {
-		const OverlayView ov{cx, cy, v.x, v.y, v.cx, v.cy, v.scale, self->dpi_.load()};
+		const OverlayView ov{cx, cy, left.x, left.y, left.cx, left.cy, left.scale, self->dpi_.load()};
 		self->overlay_(ov);
 	}
 	self->frames_drawn_.fetch_add(1);
@@ -181,12 +273,12 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 
 bool PreviewHost::to_canvas(LPARAM lparam, int &x, int &y) const
 {
-	obs_video_info ovi = {};
-	if (!obs_get_video_info(&ovi))
-		return false;
 	uint32_t cx, cy;
 	client_size(hwnd_, cx, cy);
-	const View v = fit(cx, cy, ovi.base_width, ovi.base_height);
+	Area a;
+	if (!edit_area(cx, cy, a))
+		return false;
+	const View &v = a.view;
 	const int px = GET_X_LPARAM(lparam) - v.x;
 	const int py = GET_Y_LPARAM(lparam) - v.y;
 	if (px < 0 || py < 0 || px >= v.cx || py >= v.cy || v.scale <= 0.0f)
@@ -298,11 +390,13 @@ void PreviewHost::pointer(UINT msg, WPARAM wparam, LPARAM lparam)
 		p.view_x = GET_X_LPARAM(lparam);
 		p.view_y = GET_Y_LPARAM(lparam);
 		p.in_canvas = to_canvas(lparam, p.canvas_x, p.canvas_y);
-		obs_video_info ovi = {};
 		uint32_t cx, cy;
 		client_size(hwnd_, cx, cy);
-		if (obs_get_video_info(&ovi)) {
-			const View v = fit(cx, cy, ovi.base_width, ovi.base_height);
+		Area a;
+		if (edit_area(cx, cy, a)) {
+			const View &v = a.view;
+			// Studio mode: right of the Preview half (and no drag running) = Program, read only.
+			p.program_side = studio_.load() && GetCapture() != hwnd_ && p.view_x >= static_cast<int>(cx / 2);
 			if (v.scale > 0.0f) {
 				p.fx = (p.view_x - v.x) / static_cast<double>(v.scale);
 				p.fy = (p.view_y - v.y) / static_cast<double>(v.scale);
@@ -322,12 +416,14 @@ void PreviewHost::pointer(UINT msg, WPARAM wparam, LPARAM lparam)
 
 bool PreviewHost::inject_pointer(const char *kind, int button, double canvas_x, double canvas_y, bool shift, bool ctrl, bool alt)
 {
-	obs_video_info ovi = {};
-	if (!hwnd_ || !obs_get_video_info(&ovi))
+	if (!hwnd_)
 		return false;
 	uint32_t cx, cy;
 	client_size(hwnd_, cx, cy);
-	const View v = fit(cx, cy, ovi.base_width, ovi.base_height);
+	Area a;
+	if (!edit_area(cx, cy, a))
+		return false;
+	const View &v = a.view;
 	const int px = static_cast<int>(std::lround(v.x + canvas_x * v.scale));
 	const int py = static_cast<int>(std::lround(v.y + canvas_y * v.scale));
 	const std::string k = kind;

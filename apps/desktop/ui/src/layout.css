@@ -239,12 +239,93 @@
 .preview__body {
   padding: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 .preview__slot {
   position: relative;
   width: 100%;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   background: var(--color-preview-bg);
+}
+/* OBS settings import (Phase 6.2) */
+.obs-import {
+  width: min(900px, 94vw);
+}
+.obs-import__row,
+.obs-import__pick,
+.obs-import__sum {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin: var(--space-2) 0;
+}
+.obs-import__pick select {
+  margin-left: var(--space-1);
+  min-width: 220px;
+}
+.obs-import__list {
+  max-height: 38vh;
+  overflow: auto;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+.obs-import__list table {
+  width: 100%;
+}
+.obs-import__list td:nth-child(-n + 2) {
+  white-space: nowrap;
+}
+.obs-import__list td {
+  padding: 2px var(--space-2);
+  vertical-align: top;
+}
+/* studio mode (Phase 6.1) */
+.studio {
+  flex: none;
+}
+.studio__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+}
+.studio__swap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.studio__labels {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 6px; /* the native window leaves the same gap between its halves */
+  padding: 0 0 var(--space-1);
+  text-align: center;
+}
+.studio__label--preview {
+  color: var(--color-success);
+}
+.studio__label--program {
+  color: var(--color-live);
+}
+.studio__warn {
+  padding: var(--space-1) var(--space-2);
+  color: var(--color-warning);
+}
+.scene-badge {
+  margin-left: var(--space-2);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  font-size: 0.75em;
+  color: var(--color-accent-text);
+}
+.scene-badge--program {
+  background: var(--color-live);
+}
+.scene-badge--preview {
+  background: var(--color-success);
 }
 .preview__placeholder {
   position: absolute;

@@ -5,6 +5,7 @@ import { useT } from '../i18n';
 import { TRANSFORM_ACTIONS, type TransformAction } from '../protocol/types';
 import { Button } from './ui/Button';
 import { ContextMenu, type MenuItem } from './ui/Menu';
+import { StudioBar } from './StudioBar';
 import { Panel } from './ui/Panel';
 import { Tooltip } from './ui/Tooltip';
 
@@ -101,7 +102,8 @@ export function PreviewArea() {
     ...transformItems,
     ...(scenes?.scenes ?? []).map((s, i) => ({
       label: s.name,
-      checked: s.id === scenes?.currentSceneId, // read back from the engine
+      // read back from the engine; studio mode: the list picks the Preview scene
+      checked: s.id === (scenes?.studio?.enabled ? scenes.studio.previewSceneId : scenes?.currentSceneId),
       disabled: !state.engineReady,
       separator: i === 0 && transformItems.length > 0,
       onSelect: () => void run('scene.select', { sceneId: s.id }),
@@ -172,6 +174,7 @@ export function PreviewArea() {
         </span>
       }
     >
+      <StudioBar />
       <div
         ref={ref}
         className="preview__slot"

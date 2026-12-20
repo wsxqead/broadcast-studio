@@ -105,6 +105,10 @@ public:
 	bool forward_pointer(const char *kind, int x, int y, int button);
 	// Preview scene editor (Phase 5.3): pointer/keys/overlay from the host.
 	SceneEditor &editor() { return editor_; }
+	// Studio mode (Phase 6.1): called on the main thread whenever studio mode or the Preview
+	// scene changes (the host shows the two-half preview window; source is borrowed, null = off).
+	using StudioViewFn = std::function<void(bool enabled, obs_source_t *preview_scene)>;
+	void set_studio_view(StudioViewFn fn) { view_fn_ = std::move(fn); }
 
 	// Shutdown support
 	std::vector<std::string> active_outputs() const;
@@ -127,6 +131,9 @@ private:
 	bool handle_audio_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
 	bool handle_filter_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
 	obs_data_t *transition_json() const; // {type, durationMs, min/max, types}
+	obs_data_t *studio_json() const;     // {enabled, previewSceneId, programSceneId, swap, live, shared}
+	bool handle_studio_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
+	void sync_studio_view();
 	bool start_recording(OBSDataAutoRelease &result, protocol::Error &error);
 	obs_source_t *audio_target(const std::string &id) const; // global channel or catalog source (borrowed)
 	obs_data_t *channel_json(const AudioChannelInfo &c) const;
@@ -170,6 +177,7 @@ private:
 	std::vector<audio_source::Device> inputs_, outputs_, monitors_; // device lists (refreshed every 3 s)
 	uint64_t device_ticks_ = 0;
 	bool has_browser_ = false;
+	StudioViewFn view_fn_;
 
 	bool ready_ = false;
 	bool released_ = false;

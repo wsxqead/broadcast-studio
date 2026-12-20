@@ -5,7 +5,9 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
+#include <string>
 
 #include <share.h>
 #include <windows.h>
@@ -27,6 +29,48 @@ void write_line(const char *prefix, const char *text)
 		std::fprintf(g_file, "%lld %s%s\n", static_cast<long long>(now), prefix, text);
 		std::fflush(g_file);
 	}
+}
+
+// Phase 8 (O-16): lines that come from libobs/obs-browser (e.g. a page's JavaScript error carries the page
+// URL) may contain a widget URL with an access token. Keep scheme://host[:port], drop path, query, fragment
+// and user:pass@. Web analogy: a log filter that strips query strings from access-log lines.
+std::string origin_only_impl(const char *text)
+{
+	std::string in(text), out;
+	size_t i = 0;
+	while (i < in.size()) {
+		const size_t h = in.find("http", i);
+		size_t p = std::string::npos;
+		if (h != std::string::npos) {
+			if (in.compare(h, 7, "http://") == 0)
+				p = h + 7;
+			else if (in.compare(h, 8, "https://") == 0)
+				p = h + 8;
+		}
+		if (p == std::string::npos) {
+			if (h == std::string::npos) {
+				out.append(in, i, std::string::npos);
+				break;
+			}
+			out.append(in, i, h + 4 - i); // "http" that is not a URL
+			i = h + 4;
+			continue;
+		}
+		out.append(in, i, p - i);
+		size_t e = p;
+		while (e < in.size() && std::strchr(" \t\"'<>)]},;\r\n", in[e]) == nullptr)
+			e++;
+		std::string url = in.substr(p, e - p);
+		const size_t end_auth = url.find_first_of("/?#");
+		std::string auth = url.substr(0, end_auth);
+		if (const size_t at = auth.rfind('@'); at != std::string::npos)
+			auth.erase(0, at + 1);
+		out += auth;
+		if (end_auth != std::string::npos)
+			out += "/...";
+		i = e;
+	}
+	return out;
 }
 
 void write_formatted(const char *prefix, const char *fmt, va_list args)
@@ -79,6 +123,8 @@ void error(const char *fmt, ...)
 	va_end(args);
 }
 
+std::string origin_only(const char *text) { return origin_only_impl(text); }
+
 void libobs_handler(int level, const char *fmt, va_list args, void *)
 {
 	const char *prefix = "[obs] ";
@@ -88,7 +134,9 @@ void libobs_handler(int level, const char *fmt, va_list args, void *)
 		prefix = "[obs][warning] ";
 	else if (level == LOG_DEBUG)
 		return;
-	write_formatted(prefix, fmt, args);
+	char buffer[4096];
+	std::vsnprintf(buffer, sizeof(buffer), fmt, args);
+	write_line(prefix, origin_only_impl(buffer).c_str());
 }
 
 } // namespace host_log

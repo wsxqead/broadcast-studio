@@ -27,6 +27,7 @@ public:
 		std::string assets_dir;
 		std::string credential_prefix; // product name (+ " (dev)")
 		bool dev_build = true;         // first run creates the "개발 테스트" template
+		std::filesystem::path obs_dir; // test only: OBS configuration folder to scan instead of %APPDATA%\obs-studio
 	};
 
 	ConfigService(Env env, EmitFn emit) : env_(std::move(env)), store_(env_.root), emit_(std::move(emit)) {}
@@ -50,6 +51,8 @@ public:
 	bool export_profile(const std::string &profile_id, const std::filesystem::path &file, std::string &error);
 	bool import_file(const std::filesystem::path &file, std::string &new_profile_id, std::string &error);
 	std::string profile_name(const std::string &id) const;
+	// Phase 6.2: OBS settings import (obs.scan / obs.preview / obs.import). Read-only on the OBS side, new items only on ours.
+	bool handle_obs(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 
 	// Phase 5.5: browser docks of the active workspace (DockHost owns them at
 	// run time; this is their file) and the keyboard shortcuts (app settings).
