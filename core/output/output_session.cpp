@@ -61,6 +61,29 @@ bool record_format_supports(const std::string &format, const std::string &video_
 
 namespace {
 
+// libobs stop code -> coarse class (obs-defs.h, 33.0.3). Only what the code itself says.
+std::string error_kind_of(int code)
+{
+	switch (code) {
+	case OBS_OUTPUT_BAD_PATH:
+		return "bad_path";
+	case OBS_OUTPUT_CONNECT_FAILED:
+		return "connect_failed";
+	case OBS_OUTPUT_INVALID_STREAM:
+		return "rejected";
+	case OBS_OUTPUT_DISCONNECTED:
+		return "disconnected";
+	case OBS_OUTPUT_UNSUPPORTED:
+		return "unsupported";
+	case OBS_OUTPUT_NO_SPACE:
+		return "no_space";
+	case OBS_OUTPUT_ENCODE_ERROR:
+		return "encode_error";
+	default:
+		return "error";
+	}
+}
+
 constexpr const char *kSignals[] = {"starting", "start", "activate", "reconnect", "reconnect_success",
 				    "stopping", "stop",  "deactivate"};
 
@@ -149,11 +172,15 @@ bool OutputSession::start()
 					  record ? destination_.extra_audio_tracks : std::vector<size_t>{});
 	if (!acquired) {
 		last_error_ = "encoder create failed";
+		error_kind_ = "encoder";
 		set_state(SessionState::Failed, "encoder create failed");
 		return false;
 	}
 
 	++generation_;
+	reconnect_attempt_ = 0;
+	last_stop_code_ = 0;
+	error_kind_.clear();
 	auto rt = std::make_shared<SessionRuntime>();
 	rt->generation = generation_;
 	rt->video_encoder = acquired->video;
@@ -300,6 +327,7 @@ void OutputSession::handle(const EngineEvent &e)
 		if (!stop_requested_)
 			set_state(SessionState::Streaming, "start signal");
 	} else if (s == "reconnect") {
+		++reconnect_attempt_; // libobs emits this once per attempt
 		if (state_ == SessionState::Streaming) {
 			bytes_at_disconnect_ = obs_output_get_total_bytes(o);
 			++reconnects_;
@@ -307,6 +335,7 @@ void OutputSession::handle(const EngineEvent &e)
 		if (!stop_requested_)
 			set_state(SessionState::Reconnecting, "reconnect signal");
 	} else if (s == "reconnect_success") {
+		reconnect_attempt_ = 0;
 		bytes_before_reconnects_ += bytes_at_disconnect_;
 		bytes_at_disconnect_ = 0;
 		if (!stop_requested_)
@@ -318,12 +347,15 @@ void OutputSession::handle(const EngineEvent &e)
 			set_state(SessionState::Idle, "stop code 0");
 		} else {
 			const char *err = obs_output_get_last_error(o);
+			last_stop_code_ = static_cast<int>(e.code);
+			error_kind_ = error_kind_of(last_stop_code_);
 			last_error_ = "code " + std::to_string(e.code) + (err ? std::string(": ") + err : "");
 			host_log::error("%s stopped with %s", destination_.id.c_str(), last_error_.c_str());
 			set_state(SessionState::Failed, "stop with error code");
 		}
 	} else if (s == "host.start_failed") {
 		last_error_ = e.detail;
+		error_kind_ = "start_failed";
 		host_log::error("%s obs_output_start returned false: %s", destination_.id.c_str(), e.detail.c_str());
 		set_state(SessionState::Failed, "obs_output_start returned false");
 	} else if (s == "host.stop_returned") {
@@ -420,6 +452,10 @@ OutputSession::Stats OutputSession::stats()
 	s.video_shared = video_shared_;
 	s.audio_shared = audio_shared_;
 	s.last_error = last_error_;
+	s.reconnect_attempt = state_ == SessionState::Reconnecting ? reconnect_attempt_ : 0;
+	s.retry_max = destination_.retry_count;
+	s.stop_code = last_stop_code_;
+	s.error_kind = error_kind_;
 	return s;
 }
 

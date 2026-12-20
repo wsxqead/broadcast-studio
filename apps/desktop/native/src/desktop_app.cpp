@@ -83,6 +83,8 @@ bool DesktopApp::create()
 	env.credential_prefix = product + (dev_build ? " (dev)" : "");
 	env.obs_dir = options_.obs_dir;
 	env.dev_build = dev_build;
+	// Phase 14: the development template (Local A/B/C) only for automated/own-folder runs or when asked for.
+	env.dev_template = !options_.first_run && (!options_.settings_dir.empty() || options_.dev_template);
 	config_ = std::make_unique<ConfigService>(env, [this](const char *event, obs_data_t *data) { emit(event, data); });
 	config_->load();
 
@@ -191,7 +193,7 @@ void DesktopApp::init_engine()
 		cfg.module_config_dir = options_.module_config_dir; // installed copy: plugin config/cache outside the program folder
 	cfg.browser = options_.browser;
 	cfg.qt_app = options_.qt_app;
-	cfg.product_name = narrow(product::kNameW);
+	cfg.product_name = narrow(product::kDisplayNameW); // user-visible name in the test scene text (Phase 14); identifiers keep kNameW
 	cfg.product_version = narrow(product::kVersionW);
 	// Plugin texts (property labels, source type names) follow the UI language
 	// chosen when the program starts (libobs keeps one locale until shutdown).

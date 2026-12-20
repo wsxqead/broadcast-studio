@@ -4,7 +4,6 @@ import { BrandLockup } from '../brand/BrandMark';
 import { useT, type Lang } from '../i18n';
 import { Icon } from './ui/Icon';
 import type { ConfigDoc, DockInfo } from '../protocol/types';
-import { BroadcastBar } from './BroadcastBar';
 import { IconButton } from './ui/IconButton';
 import { Menu } from './ui/Menu';
 
@@ -34,6 +33,8 @@ export function TopBar(props: {
   onDocks: () => void;
   onHotkeys: () => void;
   onObsImport: () => void;
+  onWizard: () => void;
+  onGuide: () => void;
   mode?: string;
   /** Extra content at the right end (diagnostics). */
   children?: ReactNode;
@@ -78,13 +79,11 @@ export function TopBar(props: {
             { label: t('menu.lang.en'), checked: props.lang === 'en', onSelect: () => props.onLang('en') },
           ]}
         />
-        <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.update'), onSelect: props.onUpdate }, { label: t('menu.about'), onSelect: props.onAbout, separator: true }]} />
+        <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.guide'), onSelect: props.onGuide }, { label: t('menu.wizard'), onSelect: props.onWizard }, { label: t('menu.update'), onSelect: props.onUpdate, separator: true }, { label: t('menu.about'), onSelect: props.onAbout }]} />
       </nav>
       <span className="topbar__spacer" />
-      <BroadcastBar />
-      <span className="topbar__spacer" />
       {props.children}
-      <div className="profile-switch">
+      <div className="profile-switch" data-guide="profile">
         <span className="small muted">{t('profile.label')}</span>
         <Menu
           label={props.profiles.find((p) => p.id === props.activeProfileId)?.name ?? '-'}
@@ -101,7 +100,7 @@ export function TopBar(props: {
           ]}
         />
       </div>
-      <div className="topbar__tools">
+      <div className="topbar__tools" data-guide="tools">
         <IconButton
           icon={props.previewEnabled ? 'eye' : 'eye-off'}
           label={t('tools.preview')}
@@ -120,6 +119,7 @@ export function TopBar(props: {
             { label: t('menu.docks'), separator: props.docks.length > 0, onSelect: props.onDocks },
           ]}
         />
+        <IconButton icon="info" label={t('guide.openTooltip')} onClick={props.onGuide} data-testid="tool-guide" />
         <IconButton icon={props.theme === 'dark' ? 'sun' : 'moon'} label={t('tools.theme')} onClick={() => props.onTheme(props.theme === 'dark' ? 'light' : 'dark')} data-testid="tool-theme" />
         <IconButton icon="settings" label={t('tools.settings')} onClick={props.onSettings} data-testid="tool-settings" />
       </div>

@@ -30,6 +30,11 @@ export function setOcclusion(id: number, rect: Rect | null): void {
   publish();
 }
 
+/** An id for a component that moves its rectangle itself and calls setOcclusion (e.g. the feature guide card). */
+export function newOcclusionId(): number {
+  return nextId++;
+}
+
 export function getOcclusions(): Rect[] {
   return snapshot;
 }

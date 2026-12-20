@@ -29,6 +29,8 @@ struct AppOptions {
 	std::string recordings_dir;
 	bool browser = true;
 	bool qt_app = false;
+	bool first_run = false;    // test automation: new-user template (one scene + welcome) even with --settings-dir (Phase 14)
+	bool dev_template = false; // use the Local A/B/C development template without --settings-dir
 	int simulate_webview_failure = 0; // test only (mock of WebView2 start-up failures, docs/32)
 	std::string simulate_ui_crash; // dev builds only: crash the UI "render" or "browser" process once after the first load (Phase 9.0 test)
 	int exit_after_ms = 0; // test automation: close (forced) this long after the engine is ready

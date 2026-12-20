@@ -23,7 +23,7 @@ std::string EncoderProfile::video_key() const
 		      fps_divisor, video_bitrate_kbps, rc.c_str(), keyint_sec,
 		      video_kind == "x264" ? "veryfast" : preset.c_str(),
 		      (gpu_scale && video_kind != "x264") ? "gpuscale" : "cpuscale");
-	return buf;
+	return own_tag.empty() ? std::string(buf) : std::string(buf) + "|own:" + own_tag;
 }
 
 std::string EncoderProfile::audio_key() const

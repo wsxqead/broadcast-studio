@@ -6,10 +6,16 @@
 import { useCallback, useState } from 'react';
 
 export interface LayoutPrefs {
-  left?: number; // px, scenes/sources column
-  right?: number; // px, outputs/controls column
-  bottom?: number; // px, mixer/controls row
-  split?: number; // 0..1, share of the scenes panel in the left column
+  left?: number; // legacy (Phase 12 and earlier), kept so stored values stay valid
+  right?: number; // legacy
+  bottom?: number; // px, height of the bottom panel row (Phase 14)
+  split?: number; // legacy
+  scenesW?: number; // px, scenes panel width (Phase 14)
+  sourcesW?: number; // px, sources panel width
+  controlsW?: number; // px, broadcast control panel width
+  hideScenes?: number; // 1 = panel hidden (absent = shown)
+  hideSources?: number;
+  hideMixer?: number;
   dockLeft?: number; // px, browser dock column on the left (Phase 5.5)
   dockRight?: number; // px, browser dock column on the right
 }
@@ -21,8 +27,14 @@ const KEY = 'ui.layout.v1';
 export const LAYOUT_LIMITS: Record<LayoutKey, readonly [number, number]> = {
   left: [180, 480],
   right: [300, 560],
-  bottom: [150, 420],
+  bottom: [150, 480],
   split: [0.15, 0.85],
+  scenesW: [160, 560],
+  sourcesW: [160, 560],
+  controlsW: [220, 480],
+  hideScenes: [0, 1],
+  hideSources: [0, 1],
+  hideMixer: [0, 1],
   dockLeft: [200, 900],
   dockRight: [200, 900],
 };

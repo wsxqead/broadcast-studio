@@ -31,6 +31,9 @@ struct EncoderProfile {
 	// UNSCALED 1920x1080 frames; GPU scaling delivers the requested size.
 	// Set false only to reproduce that finding.
 	bool gpu_scale = true;
+	// Phase 13: non-empty = this destination keeps its own video encoder (the tag
+	// makes the key unique, so nothing else can share it). Empty = share when equal.
+	std::string own_tag;
 
 	std::string video_key() const;
 	std::string audio_key() const;

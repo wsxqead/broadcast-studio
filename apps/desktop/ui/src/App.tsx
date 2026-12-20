@@ -3,7 +3,12 @@ import { bridge } from './app/bridgeInstance';
 import { testQuery } from './app/testBuild';
 import { createActions } from './app/actions';
 import { AppContext, type AppContextValue } from './app/context';
+import { ChannelAddDialog } from './components/ChannelAddDialog';
+import { FeatureGuide } from './components/FeatureGuide';
+import { SetupWizard, type ChannelDefaults } from './components/SetupWizard';
+import { WelcomeDialog, type WelcomeChoice } from './components/WelcomeDialog';
 import { ConfigManager } from './components/ConfigManager';
+import { PreflightDialog } from './components/PreflightDialog';
 import { AboutDialog, CloseDialog, SettingsDialog, ShutdownOverlay } from './components/Dialogs';
 import { StatusBar } from './components/StatusBar';
 import { PropertiesPanel } from './components/PropertiesPanel';
@@ -82,7 +87,19 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
   const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
-  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'obsImport' | 'update' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'welcome' | 'wizard' | null>(null);
+  // Phase 14: first-run state (host onboarding), the feature guide and the wizard's channel defaults.
+  const [onboarding, setOnboarding] = useState<AppSettings['onboarding']>('');
+  const guideSeen = useRef(false);
+  const [showGuide, setShowGuide] = useState(false);
+  const [guidePending, setGuidePending] = useState(false);
+  const [channelDefaults, setChannelDefaults] = useState<ChannelDefaults | null>(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem('ui.channelDefaults') ?? 'null') as ChannelDefaults | null;
+    } catch {
+      return null;
+    }
+  });
   const [crash, setCrash] = useState<CrashInfo | null>(null);
   const [dockInitial, setDockInitial] = useState<string | undefined>(undefined);
   // Keyboard shortcuts (Phase 5.5): the host's list; local ones are matched here.
@@ -176,6 +193,9 @@ export function App() {
         if (s.theme === 'dark' || s.theme === 'light') setTheme(s.theme);
         if (s.language === 'ko' || s.language === 'en') setLang(s.language);
         settingsLoaded.current = true;
+        guideSeen.current = !!s.guideSeen;
+        setOnboarding(s.onboarding ?? '');
+        if (s.onboarding === 'pending') setDialog('welcome'); // new user: the welcome comes first
       }),
       bridge.request<DockList>('dock.list').then((docks) => dispatch({ type: 'docks', docks })),
       bridge.request<HotkeyState>('hotkey.get').then((h) => setHotkeyBindings(h.bindings)),
@@ -246,6 +266,8 @@ export function App() {
   const openAudioAdvanced = useCallback((focus?: string) => setAdvancedAudio({ focus }), []);
   const openHotkeys = useCallback(() => setDialog('hotkeys'), []);
   const openUpdate = useCallback(() => setDialog('update'), []);
+  const openChannelAdd = useCallback(() => setDialog('channelAdd'), []);
+  const openPreflight = useCallback(() => setDialog('preflight'), []);
   // Diagnostics (?shot=obsImport): open the OBS import dialog with its preview already made.
   const [obsAutoPreview, setObsAutoPreview] = useState(false);
   useEffect(() => {
@@ -257,6 +279,41 @@ export function App() {
     window.addEventListener('bs:devshot', on);
     return () => window.removeEventListener('bs:devshot', on);
   }, []);
+  // Phase 14 ---------------------------------------------------------------
+  const finishOnboarding = useCallback((value: 'done' | 'later') => {
+    setOnboarding(value);
+    void bridge.request('settings.set', { onboarding: value }).catch(() => undefined);
+  }, []);
+  const startGuideAfterDialogs = useCallback(() => {
+    if (!guideSeen.current) setGuidePending(true);
+  }, []);
+  const onWelcome = useCallback(
+    (c: WelcomeChoice) => {
+      if (c === 'wizard') {
+        setDialog('wizard');
+        return;
+      }
+      finishOnboarding(c === 'later' ? 'later' : 'done');
+      if (c === 'obs') setDialog('obsImport');
+      else setDialog(null);
+      if (c !== 'later') startGuideAfterDialogs();
+    },
+    [finishOnboarding, startGuideAfterDialogs],
+  );
+  const closeGuide = useCallback(() => {
+    setShowGuide(false);
+    setGuidePending(false);
+    guideSeen.current = true;
+    void bridge.request('settings.set', { guideSeen: true }).catch(() => undefined);
+  }, []);
+  const openGuide = useCallback(() => {
+    setDialog(null);
+    setGuidePending(false);
+    setShowGuide(true);
+  }, []);
+  // The guide starts once no dialog or modal is open any more.
+  const guideVisible = showGuide || (guidePending && dialog === null && !anyModal);
+
   const openDocks = useCallback((id?: string) => {
     setDockInitial(id);
     setDialog('docks');
@@ -288,8 +345,10 @@ export function App() {
       openDocks,
       openHotkeys,
       openUpdate,
+      openChannelAdd,
+      openPreflight,
     }),
-    [state, run, actions, overlayOpen, previewEnabled, openConfig, editSource, editTransform, openAudioAdvanced, openFilters, openDocks, openHotkeys, openUpdate],
+    [state, run, actions, overlayOpen, previewEnabled, openConfig, editSource, editTransform, openAudioAdvanced, openFilters, openDocks, openHotkeys, openUpdate, openChannelAdd, openPreflight],
   );
 
   // Phase 5.5: keyboard shortcut actions are existing commands. Local chords
@@ -411,6 +470,8 @@ export function App() {
             onDocks={() => openDocks()}
             onHotkeys={openHotkeys}
             onObsImport={() => setDialog('obsImport')}
+            onWizard={() => setDialog('wizard')}
+            onGuide={openGuide}
             onResetLayout={layout.reset}
             profiles={state.config?.items.profile ?? []}
             activeProfileId={state.config?.activeProfileId}
@@ -442,6 +503,23 @@ export function App() {
           {crash && dialog === null && <CrashNoticeDialog info={crash} onClose={() => setCrash(null)} />}
           {dialog === 'about' && <AboutDialog onClose={() => setDialog(null)} />}
           {dialog === 'config' && <ConfigManager initial={configInitial} onClose={() => setDialog(null)} onWorkspace={applyWorkspace} />}
+          {dialog === 'channelAdd' && <ChannelAddDialog onClose={() => setDialog(null)} defaults={channelDefaults} />}
+          {dialog === 'welcome' && <WelcomeDialog onChoose={onWelcome} />}
+          {dialog === 'wizard' && (
+            <SetupWizard
+              onClose={() => setDialog(onboarding === 'pending' ? 'welcome' : null)}
+              onDone={({ channel, openChannel }) => {
+                if (channel) {
+                  setChannelDefaults(channel);
+                  window.localStorage.setItem('ui.channelDefaults', JSON.stringify(channel));
+                }
+                if (onboarding === 'pending' || onboarding === 'later') finishOnboarding('done');
+                setDialog(openChannel ? 'channelAdd' : null);
+                startGuideAfterDialogs();
+              }}
+            />
+          )}
+          {dialog === 'preflight' && <PreflightDialog onClose={() => setDialog(null)} />}
           {dialog === 'docks' && <DockManager initial={dockInitial} onClose={() => setDialog(null)} />}
           {dialog === 'obsImport' && <ObsImportDialog autoPreview={obsAutoPreview} onClose={() => setDialog(null)} />}
           {dialog === 'hotkeys' && <HotkeyDialog onClose={() => setDialog(null)} onSaved={(h) => setHotkeyBindings(h.bindings)} />}
@@ -462,6 +540,7 @@ export function App() {
               <TestLayer slot="main" onHotkeys={setHotkeyBindings} />
             </Suspense>
           )}
+          {guideVisible && <FeatureGuide onClose={closeGuide} />}
           <CloseDialog />
           <ShutdownOverlay />
         </div>

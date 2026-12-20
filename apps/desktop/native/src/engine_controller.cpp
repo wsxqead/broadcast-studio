@@ -288,7 +288,8 @@ bool EngineController::apply(const ContentSpec &content, std::string &error)
 	encoders_.release_all(); // encoders belong to the old video pipeline
 	clear_content();
 	const bool video_changed = content.video.base_width != video_.base_width ||
-				   content.video.base_height != video_.base_height || content.video.fps != video_.fps;
+				   content.video.base_height != video_.base_height || content.video.fps != video_.fps ||
+				   content.video.output_width != video_.output_width || content.video.output_height != video_.output_height;
 	if (video_changed) {
 		if (runtime_.reset_video(content.video)) {
 			video_ = content.video;
@@ -649,6 +650,10 @@ obs_data_t *EngineController::output_json(OutputSession &s, bool advance_rate)
 	obs_data_set_int(o, "reconnects", st.reconnects);
 	obs_data_set_double(o, "lastStopMs", st.last_stop_ms);
 	obs_data_set_string(o, "lastError", st.last_error.c_str());
+	obs_data_set_int(o, "reconnectAttempt", st.reconnect_attempt); // Phase 13
+	obs_data_set_int(o, "retryMax", st.retry_max);
+	obs_data_set_int(o, "stopCode", st.stop_code);
+	obs_data_set_string(o, "errorKind", st.error_kind.c_str());
 	obs_data_set_string(o, "videoEncoder", st.video_encoder.c_str());
 	// Shared = more than one destination uses the encoder right now.
 	obs_data_set_bool(o, "videoShared", s.video_encoder() && encoders_.users_of(s.video_encoder()) > 1);

@@ -35,6 +35,9 @@ export interface AppContextValue {
   /** Keyboard shortcut settings (Phase 5.5). */
   openHotkeys: () => void;
   openUpdate: () => void;
+  /** Phase 13: platform-picker flow for a new channel, and the pre-broadcast check. */
+  openChannelAdd: () => void;
+  openPreflight: () => void;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

@@ -88,10 +88,14 @@
   --size-switch-h: 16px;
   --size-brand-mark: 20px;
   --size-sidebar: 240px;
-  --size-rail: 60px; /* channel rail (Phase 12) */
+  --size-rail: 56px; /* channel rail, left edge (Phase 14: 48-64px) */
+  --size-panel-scenes: 264px; /* bottom panel row defaults (Phase 14) */
+  --size-panel-sources: 260px;
+  --size-panel-controls: 300px;
+  --size-panel-mixer-min: 220px;
   --size-rail-icon: 32px;
   --size-rail-detail: 320px;
-  --size-bottom: 188px;
+  --size-bottom: 224px;
   --size-meter: 6px;
   --size-dot: 8px;
   --size-splitter: 8px;

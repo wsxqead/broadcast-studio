@@ -95,6 +95,8 @@ export const COMMANDS = [
   'hotkey.set',
   'platform.list',
   'preset.check',
+  'video.check',
+  'preflight.run',
   'studio.get',
   'studio.set',
   'studio.setPreview',
@@ -454,6 +456,11 @@ export interface OutputInfo {
   reconnects: number;
   lastStopMs: number;
   lastError: string;
+  /** Phase 13: reconnect progress and a coarse error class (libobs stop code). */
+  reconnectAttempt: number;
+  retryMax: number;
+  stopCode: number;
+  errorKind: string;
   videoEncoder: string;
   videoShared: boolean;
   audioShared: boolean;
@@ -632,9 +639,12 @@ export interface VideoEncoding {
   fpsDivisor: number;
   bitrateKbps: number;
   keyintSec: number;
+  /** Phase 13: 'own' = this destination keeps its own encoder instead of sharing. */
+  encoderMode?: 'shared' | 'own';
 }
 export interface ProfileDoc extends ConfigDoc {
-  video: { baseWidth: number; baseHeight: number; fps: number };
+  /** outputWidth/outputHeight absent = same as the canvas (Phase 13). */
+  video: { baseWidth: number; baseHeight: number; outputWidth?: number; outputHeight?: number; fps: number; aspectLock?: boolean };
   sceneCollectionId: string;
   outputs: { streamPresetId: string; enabled: boolean }[];
   recordingPresetId: string;
@@ -648,6 +658,14 @@ export interface PlatformInfo {
   source: string;
   checked: string;
   note: string;
+  /** Phase 13: only values read from an official page; 0 / '' = not verified. */
+  serverHint: string;
+  protocols: string;
+  maxFps: number;
+  maxHeight: number;
+  keyintRecSec: number;
+  audioMaxKbps: number;
+  account: 'none' | 'needs-app' | 'unknown';
 }
 export interface PresetFinding {
   level: 'error' | 'warn' | 'info';
@@ -725,6 +743,10 @@ export interface AppSettings {
   theme: string;
   /** '' = default folder (Phase 5.4). */
   recordingFolder?: string;
+  /** Phase 14: '' = existing user (no welcome), pending | later | done = first-run welcome state. */
+  onboarding?: '' | 'pending' | 'later' | 'done';
+  /** The feature guide was finished or skipped once. */
+  guideSeen?: boolean;
 }
 
 // ---- scenes and sources (Phase 5.2) ----
@@ -880,4 +902,41 @@ export interface HotkeyState {
   /** Per binding: ok, or taken (another program owns the global chord). */
   results: { status: 'ok' | 'taken' }[];
   registered: number;
+}
+
+/** Phase 13: resolution check (video.check) and pre-broadcast check (preflight.run). */
+export interface VideoCheckResult {
+  findings: PresetFinding[];
+  orientation: 'landscape' | 'portrait' | 'square';
+  ratio: string;
+}
+export interface PreflightTarget {
+  id: string;
+  name: string;
+  enabled: boolean;
+  adapter: string;
+  width: number;
+  height: number;
+  fps: number;
+  videoKbps: number;
+  audioKbps: number;
+  encoder: string;
+  ownEncoder: boolean;
+  hasKey: boolean;
+  findings: PresetFinding[];
+}
+export interface PreflightResult {
+  targets: PreflightTarget[];
+  general: PresetFinding[];
+  summary: {
+    enabled: number;
+    errors: number;
+    warnings: number;
+    estimatedKbps: number;
+    videoEncoders: number;
+    sharedEncoderGroups: number;
+    usesGpuEncoder: boolean;
+    usesCpuEncoder: boolean;
+    basis: 'settings';
+  };
 }

@@ -1,4 +1,6 @@
 import type { Messages } from './index';
+import { enP13 } from './p13';
+import { enP14 } from './p14';
 
 export const en: Messages = {
   'app.devBuild': 'development build',
@@ -841,4 +843,6 @@ export const en: Messages = {
   'editor.redoShort': 'Redo',
   'preview.size': '{w}×{h}',
   'rail.retry': 'Retry',
+  ...enP13,
+  ...enP14,
 };

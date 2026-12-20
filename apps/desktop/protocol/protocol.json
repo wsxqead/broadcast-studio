@@ -88,6 +88,8 @@
     "hotkey.set",
     "platform.list",
     "preset.check",
+    "video.check",
+    "preflight.run",
     "studio.get",
     "studio.set",
     "studio.setPreview",
@@ -219,7 +221,7 @@
     },
     "output.list": {
       "params": {},
-      "result": "{outputs:[{id,name,kind,session,state,stateElapsedS,uptimeS,bytesTotal,kbps,frames,droppedFrames,congestion,reconnects,lastStopMs,lastError,videoEncoder,videoShared,audioShared,server,profile}],recording?:{...output + path,format,folder,audioTracks,profile,encoderName}}",
+      "result": "{outputs:[{id,name,kind,session,state,stateElapsedS,uptimeS,bytesTotal,kbps,frames,droppedFrames,congestion,reconnects,lastStopMs,lastError,reconnectAttempt,retryMax,stopCode,errorKind,videoEncoder,videoShared,audioShared,server,profile}],recording?:{...output + path,format,folder,audioTracks,profile,encoderName}}",
       "notes": "engine_controller.cpp:683,906; id 'REC' is not a valid id for output.start/stop"
     },
     "output.start": {
@@ -267,17 +269,19 @@
     },
     "settings.get": {
       "params": {},
-      "result": "{language,theme,recordingFolder}",
+      "result": "{language,theme,recordingFolder,onboarding,guideSeen}",
       "notes": "config_service.cpp:1311"
     },
     "settings.set": {
       "params": {
         "language": "string?",
         "theme": "string?",
-        "recordingFolder": "string?"
+        "recordingFolder": "string?",
+        "onboarding": "string?",
+        "guideSeen": "bool?"
       },
       "result": "{}",
-      "notes": "config_service.cpp:1318; language in {ko,en}, theme in {dark,light}, recordingFolder ''=default else absolute path; all optional, none required (absent keys ignored)"
+      "notes": "config_service.cpp:1318; language in {ko,en}, theme in {dark,light}, onboarding in {pending,later,done} (Phase 14 first-run state), guideSeen bool, recordingFolder ''=default else absolute path; all optional, none required (absent keys ignored)"
     },
     "workspace.get": {
       "params": {},
@@ -305,8 +309,8 @@
         "data": "object?",
         "addToProfileId": "string?"
       },
-      "result": "{id}",
-      "notes": "config_service.cpp:1483; kind in {profile,sceneCollection,streamPreset,recordingPreset,audioPreset,workspace}; config_service.cpp:1404; no id param; data = fields for the kind (sanitize); addToProfileId only for kind streamPreset"
+      "result": "{id,addedToProfile?}",
+      "notes": "config_service.cpp:1483; addedToProfile (Phase 13) only when addToProfileId was given: false when the profile already holds 8 outputs; kind in {profile,sceneCollection,streamPreset,recordingPreset,audioPreset,workspace}; config_service.cpp:1404; no id param; data = fields for the kind (sanitize); addToProfileId only for kind streamPreset"
     },
     "config.update": {
       "params": {
@@ -789,7 +793,7 @@
     },
     "platform.list": {
       "params": {},
-      "result": "{platforms:[{id,name,verified,source,checked,note}]}",
+      "result": "{platforms:[{id,name,verified,source,checked,note,serverHint,protocols,maxFps,maxHeight,keyintRecSec,audioMaxKbps,account}]}",
       "notes": "config_service.cpp:1276, platform_adapters.cpp:89"
     },
     "preset.check": {
@@ -799,6 +803,23 @@
       },
       "result": "{findings:[{level,code,a?,b?}]}",
       "notes": "config_service.cpp:1282; id must be non-empty even for a draft; data = draft streamPreset doc (if present it is checked instead of the stored preset)"
+    },
+    "video.check": {
+      "params": {
+        "baseWidth": "int",
+        "baseHeight": "int",
+        "outputWidth": "int?",
+        "outputHeight": "int?",
+        "fps": "int?",
+        "encoder": "string?"
+      },
+      "result": "{findings:[{level,code,a?,b?}],orientation,ratio}",
+      "notes": "Phase 13, config_service.cpp video.check; read-only, video_rules.cpp"
+    },
+    "preflight.run": {
+      "params": {},
+      "result": "{targets:[{id,name,enabled,adapter,width,height,fps,videoKbps,audioKbps,encoder,ownEncoder,hasKey,findings:[{level,code,a?,b?}]}],general:[{level,code,a?,b?}],summary:{enabled,errors,warnings,estimatedKbps,videoEncoders,sharedEncoderGroups,usesGpuEncoder,usesCpuEncoder,basis}}",
+      "notes": "Phase 13, ConfigService::preflight; read-only, settings-based estimate (basis=settings), no network"
     },
     "studio.get": {
       "params": {},

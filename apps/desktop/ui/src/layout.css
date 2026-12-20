@@ -117,42 +117,27 @@
   vertical-align: middle;
 }
 
-/* Column/row sizes: design token defaults, overridden by the user's splitter
-   positions (--layout-* set inline by Workspace). min(..., vw/vh) keeps the
-   preview usable in small windows whatever was stored. */
+/* Workspace (Phase 14): channel rail on the left, preview on top, one row of
+   panels below (scenes | sources | mixer | broadcast controls). Sizes: design
+   token defaults, overridden by the user's splitter positions (--layout-* set
+   inline by Workspace). min(..., vh/cqw) keeps the preview usable in small
+   windows whatever was stored. */
 .layout {
-  --layout-left: var(--size-sidebar);
+  --layout-scenes: var(--size-panel-scenes);
+  --layout-sources: var(--size-panel-sources);
+  --layout-controls: var(--size-panel-controls);
   --layout-bottom: var(--size-bottom);
-  --layout-split: var(--layout-split-default);
   display: grid;
-  grid-template-columns:
-    min(var(--layout-left), 28cqw) var(--size-splitter) minmax(var(--size-preview-min-width), 1fr)
-    var(--size-rail);
-  grid-template-rows: minmax(0, 1fr) var(--size-splitter) min(var(--layout-bottom), 36vh);
+  grid-template-columns: var(--size-rail) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) var(--size-splitter) min(var(--layout-bottom), 44vh);
   grid-template-areas:
-    'left s1 preview rail'
-    'left s1 h1 rail'
-    'left s1 mixer rail';
+    'rail preview'
+    'rail h1'
+    'rail dock';
   padding: var(--space-2);
+  gap: 0 var(--space-2);
   min-height: 0;
   min-width: 0;
-}
-.area-left {
-  grid-area: left;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-.area-left > .area-scenes {
-  flex: var(--layout-split) 1 0;
-  min-height: var(--size-panel-min);
-}
-.area-left > .area-sources {
-  flex: calc(1 - var(--layout-split)) 1 0;
-  min-height: var(--size-panel-min);
-}
-.area-s1 {
-  grid-area: s1;
 }
 .area-h1 {
   grid-area: h1;
@@ -160,11 +145,82 @@
 .area-preview {
   grid-area: preview;
 }
-.area-mixer {
-  grid-area: mixer;
-}
 .area-rail {
   grid-area: rail;
+}
+.area-dock {
+  grid-area: dock;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.area-dock > .ui-panel {
+  min-width: var(--size-panel-min);
+}
+.area-dock > .area-scenes {
+  flex: 0 1 min(var(--layout-scenes), 28cqw);
+}
+.area-dock > .area-sources {
+  flex: 0 1 min(var(--layout-sources), 30cqw);
+}
+.area-dock > .area-mixer {
+  flex: 1 1 0;
+  min-width: var(--size-panel-mixer-min);
+}
+.area-dock > .area-controls {
+  flex: 0 0 min(var(--layout-controls), 34cqw);
+}
+.dock-splitter {
+  flex: none;
+}
+.dock-gap {
+  flex: none;
+  width: var(--size-splitter);
+}
+.controls__body {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+/* Broadcast controls inside the panel (Phase 14): two identical sections, status + time row, full-width button */
+.controls__tools {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+.area-controls .controls__body {
+  padding: var(--space-2) var(--space-3);
+}
+.area-controls .bcast {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-evenly;
+  gap: var(--space-2);
+  flex: 1;
+}
+.bcast__sec {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.bcast__sec + .bcast__sec {
+  padding-top: var(--space-2);
+  border-top: var(--border-width) solid var(--color-border);
+}
+.bcast__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: var(--size-control-sm);
+}
+.area-controls .bcast__status {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.bcast__btn {
+  width: 100%;
+  min-height: calc(var(--size-control) + var(--space-2));
+  font-size: var(--font-size-lg);
 }
 
 .nohost {
@@ -988,11 +1044,18 @@ textarea.ui-input {
   flex-direction: column;
   align-items: stretch;
   min-height: 0;
-  margin-left: var(--space-2);
   background: var(--color-surface);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
   overflow: hidden;
+}
+.rail__panels {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2) 0;
+  border-top: var(--border-width) solid var(--color-border);
 }
 .rail__head {
   display: flex;
@@ -1219,4 +1282,276 @@ textarea.ui-input {
 
 .mixer__channel .ui-iconbtn {
   color: var(--color-text);
+}
+
+/* ---- Phase 13: resolution editor, channel add flow, pre-broadcast check ---- */
+.res {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.res__ratios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.res__problem,
+.res__locked {
+  margin: 0;
+  color: var(--color-danger);
+}
+.video-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.video-fields h5 {
+  margin: var(--space-2) 0 0;
+}
+.platform-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--space-2);
+}
+.platform-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.platform-card:hover,
+.platform-card:focus-visible {
+  border-color: var(--color-accent);
+}
+.platform-card__name {
+  font-weight: 600;
+}
+.channel-add__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.preflight__stats {
+  grid-template-columns: repeat(3, 1fr);
+}
+.preflight__targets {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.preflight__targets > li {
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+/* Phase 13 test status box (test bundle only): non-modal so the real dialogs can be driven. */
+.p13-test {
+  position: fixed;
+  left: var(--space-2);
+  bottom: var(--space-2);
+  z-index: 9999;
+  max-width: 420px;
+  padding: var(--space-2);
+  background: var(--color-surface-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+/* ---- Phase 14: first-run welcome, setup wizard, feature guide, workspace rows ---- */
+.welcome {
+  width: min(560px, 92vw);
+}
+.welcome__options {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
+.welcome__option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.welcome__option:hover {
+  background: var(--color-surface-3);
+}
+.welcome__option:focus-visible {
+  outline: var(--border-width-focus, 2px) solid var(--color-accent);
+}
+.welcome__option.is-primary {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+.wiz__layout {
+  display: flex;
+  gap: var(--space-4);
+  min-height: 320px;
+}
+.wiz__steps {
+  flex: none;
+  width: 150px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+.wiz__steps li {
+  padding: var(--space-1) var(--space-2);
+  border-left: var(--space-1) solid var(--color-border);
+}
+.wiz__steps li.is-done {
+  border-left-color: var(--color-accent);
+}
+.wiz__steps li.is-current {
+  border-left-color: var(--color-accent);
+  color: var(--color-text);
+  font-weight: var(--font-weight-strong);
+  background: var(--color-surface-2);
+}
+.wiz__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.wiz__title,
+.wiz__body h4 {
+  margin: 0;
+}
+.wiz__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--space-2);
+}
+.wiz__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wiz__card.is-on,
+.wiz__chip.is-on {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+.wiz__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.wiz__chip {
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+.wiz__facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+}
+.wiz__facts dt {
+  color: var(--color-text-muted);
+}
+.wiz__facts dd {
+  margin: 0;
+}
+.wiz__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wiz__audio {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+}
+.wiz__review {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+/* feature guide: flat on purpose (it can lie over the native preview, docs/37 §9) */
+.guide-ring {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  border: 3px solid var(--color-accent);
+  border-radius: var(--radius-md);
+  box-sizing: border-box;
+}
+.guide-card {
+  position: fixed;
+  z-index: 61;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: var(--border-width) solid var(--color-accent);
+  border-radius: var(--radius-md);
+}
+.guide-card__head,
+.guide-card__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.guide-card__title {
+  font-size: var(--font-size-lg);
+}
+.guide-card__body {
+  margin: 0;
+}
+.guide-card__dots {
+  display: flex;
+  gap: var(--space-1);
+}
+.guide-card__dots span {
+  width: var(--size-dot);
+  height: var(--size-dot);
+  border-radius: 50%;
+  background: var(--color-border-strong);
+}
+.guide-card__dots span.is-on {
+  background: var(--color-accent);
 }

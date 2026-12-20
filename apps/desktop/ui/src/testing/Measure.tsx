@@ -60,7 +60,8 @@ export function Measure({ channels, studio, open, live, confirm, quitMs }: { cha
           rail: rect(document.querySelector('[data-testid=channel-rail]') ?? document.querySelector('.area-outputs')),
           controls: rect(document.querySelector('.area-controls')),
           mixer: rect(document.querySelector('.area-mixer')),
-          left: rect(document.querySelector('.area-left')),
+          scenes: rect(document.querySelector('.area-scenes')),
+          dock: rect(document.querySelector('.area-dock')),
           detail: rect(document.querySelector('[data-testid=channel-detail]')),
         };
         log(`MEASURE ${JSON.stringify(m)}`);

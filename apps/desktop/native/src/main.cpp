@@ -15,6 +15,7 @@
 #include "obs_import.hpp"
 #include "product.hpp"
 #include "protocol.hpp"
+#include "video_rules.hpp"
 #include "qt_support.hpp"
 #include "settings_store.hpp"
 #include "trusted_keys.hpp"
@@ -187,6 +188,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 			opt.browser = false;
 		else if (a == L"--qt")
 			opt.qt_app = true;
+		else if (a == L"--first-run")
+			opt.first_run = true;
+		else if (a == L"--dev-template")
+			opt.dev_template = true;
 		else if (a == L"--simulate-webview-failure" && has_value)
 			opt.simulate_webview_failure = _wtoi(args[++i].c_str()); // test only (mock): N>0 = N transient failures, -1 = runtime missing
 		else if (a == L"--simulate-ui-crash" && has_value)
@@ -236,6 +241,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	if (!selftest.empty()) {
 		int failures = protocol::self_test(utf8(selftest));
 		failures += SettingsStore::self_test(fs::temp_directory_path() / L"bs-settings-selftest");
+		failures += video_rules::self_test();
 		failures += credential_store::self_test();
 		failures += item_transform::self_test(); // editor geometry (Phase 5.3)
 		failures += audio_source::self_test();   // advanced audio JSON (Phase 5.4)

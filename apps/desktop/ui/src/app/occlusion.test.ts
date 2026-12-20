@@ -32,3 +32,10 @@ describe('layout prefs', () => {
     expect(sanitizeLayout('garbage')).toEqual({});
   });
 });
+
+describe('layout prefs (Phase 14 panel row)', () => {
+  it('keeps the new panel sizes and hide flags within their limits', () => {
+    expect(sanitizeLayout({ scenesW: 9999, sourcesW: 10, controlsW: 300, hideMixer: 1, hideScenes: 5 })).toEqual({ scenesW: 560, sourcesW: 160, controlsW: 300, hideMixer: 1, hideScenes: 1 });
+    expect(clampLayout('bottom', 1000)).toBe(480);
+  });
+});

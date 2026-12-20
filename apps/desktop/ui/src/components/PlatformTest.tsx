@@ -59,10 +59,10 @@ export function PlatformTest({ mode }: { mode: number }) {
     const scenario1 = async () => {
       const plat = (await req<{ platforms: PlatformInfo[] }>('platform.list')).platforms;
       const ids = plat.map((p) => p.id).join(',');
-      add('catalog: custom-rtmp, youtube, flextv, chzzk, soop', ids === 'custom-rtmp,youtube,flextv,chzzk,soop', ids);
-      add('only custom + youtube are marked verified', plat.filter((p) => p.verified).map((p) => p.id).join() === 'custom-rtmp,youtube');
+      add('catalog: custom-rtmp, youtube, twitch, flextv, chzzk, soop', ids === 'custom-rtmp,youtube,twitch,flextv,chzzk,soop', ids);
+      add('only custom + youtube + twitch are marked verified', plat.filter((p) => p.verified).map((p) => p.id).join() === 'custom-rtmp,youtube,twitch');
       add('verified entry carries source + date', !!plat.find((p) => p.id === 'youtube')?.source.startsWith('https://') && !!plat.find((p) => p.id === 'youtube')?.checked);
-      add('catalog holds no server addresses/keys', !JSON.stringify(plat).includes('rtmp://') && !JSON.stringify(plat).includes('rtmps://'));
+      add('catalog holds no server addresses/keys except an official hint on verified entries', plat.every((p) => (p.verified ? true : p.serverHint === '')) && !/rtmps?:\/\//.test(JSON.stringify(plat.map((p) => ({ ...p, serverHint: '' })))), plat.map((p) => p.serverHint).join('|'));
 
       let c = await list();
       const active = c.activeProfileId;
@@ -73,7 +73,7 @@ export function PlatformTest({ mode }: { mode: number }) {
       const yt = await create(active, 'P6 YouTube', 'youtube', 'rtmp://127.0.0.1:1936/live');
       c = await list();
       add('adapter youtube stored', (c.items.streamPreset.find((x) => x.id === yt) as StreamPresetDoc).service.adapter === 'youtube');
-      await refused('unknown adapter refused', 'config.update', { kind: 'streamPreset', id: yt, data: { service: { adapter: 'twitch' } } }, 'invalid');
+      await refused('unknown adapter refused', 'config.update', { kind: 'streamPreset', id: yt, data: { service: { adapter: 'bogus-platform' } } }, 'invalid');
       for (const bad of ['http://x/live', 'rtmp://', 'rtmp://u:p@127.0.0.1/live', 'rtmp://127.0.0.1/live?key=abc', 'rtmp://127.0.0.1/a b', 'rtmp://@/live', 'rtmps:///live', 'rtmp://127.0.0.1/live#k'])
         // eslint-disable-next-line no-await-in-loop
         await refused(`server refused: ${bad}`, 'config.update', { kind: 'streamPreset', id: yt, data: { service: { settings: { server: bad } } } }, 'invalid');

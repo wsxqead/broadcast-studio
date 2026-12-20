@@ -120,6 +120,13 @@ public:
 		bool audio_shared = false;
 		std::string video_encoder; // libobs encoder name, empty when idle
 		std::string last_error;
+		// Phase 13 (D-98): reconnect progress and a coarse error class. libobs only
+		// separates the cases below; "rejected" is NOT proof of a wrong key (the
+		// server also refuses while an old session of the same key is still open).
+		int reconnect_attempt = 0; // attempts made in the current outage (0 = none)
+		int retry_max = 0;         // configured limit (0 = automatic reconnect off)
+		int stop_code = 0;         // last libobs stop code (0 = none / success)
+		std::string error_kind;    // "" | bad_path | connect_failed | rejected | disconnected | encode_error | ...
 	};
 	Stats stats();
 	// One JSON object per destination (shape intended for a future UI).
@@ -157,6 +164,9 @@ private:
 	uint64_t last_stats_bytes_ = 0;
 	Clock::time_point last_stats_at_{};
 	int reconnects_ = 0;
+	int reconnect_attempt_ = 0;
+	int last_stop_code_ = 0;
+	std::string error_kind_;
 	double last_stop_ms_ = 0.0;
 	double last_connect_ms_ = 0.0;
 	std::string last_error_;

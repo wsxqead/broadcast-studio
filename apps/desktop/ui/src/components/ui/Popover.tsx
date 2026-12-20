@@ -19,8 +19,8 @@ export function Popover({
   onClose: () => void;
   label: string;
   children: ReactNode;
-  /** `left`: beside the nearest `[data-popover-edge]` ancestor (a side rail), top aligned to the anchor. */
-  placement?: 'below' | 'left';
+  /** `right`: same on the right side of a rail. `left`: beside the nearest `[data-popover-edge]` ancestor (a side rail), top aligned to the anchor. */
+  placement?: 'below' | 'left' | 'right';
   className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -29,6 +29,12 @@ export function Popover({
     if (!el || !anchor) return;
     const a = anchor.getBoundingClientRect();
     const r = el.getBoundingClientRect();
+    if (placement === 'right') {
+      const edge = anchor.closest<HTMLElement>('[data-popover-edge]')?.getBoundingClientRect() ?? a;
+      el.style.left = `${Math.min(window.innerWidth - r.width, edge.right + 4)}px`;
+      el.style.top = `${Math.max(0, Math.min(a.top, window.innerHeight - r.height - 4))}px`;
+      return;
+    }
     if (placement === 'left') {
       const edge = anchor.closest<HTMLElement>('[data-popover-edge]')?.getBoundingClientRect() ?? a;
       el.style.left = `${Math.max(0, edge.left - r.width - 4)}px`;

@@ -1,5 +1,6 @@
 #include "config_service.hpp"
 #include "url_redact.hpp"
+#include "video_rules.hpp"
 
 #include "credential_store.hpp"
 #include "host_log.hpp"
@@ -212,12 +213,20 @@ bool media_fields(obs_data_t *in, obs_data_t *out, protocol::Error &e, bool reco
 		OBSDataAutoRelease v = child(out, "video");
 		const bool enc_ok = recording ? str_one_of(vin, v, "encoder", {"nvenc", "hevc", "av1", "x264"}, e)
 					      : str_one_of(vin, v, "encoder", {"nvenc", "x264"}, e);
-		if (!enc_ok || !int_field(vin, v, "width", 256, 3840, true, e) || !int_field(vin, v, "height", 144, 2160, true, e) ||
+		if (!enc_ok || !int_field(vin, v, "width", video_rules::kOutputMinDim, video_rules::kMaxDim, true, e) ||
+		    !int_field(vin, v, "height", video_rules::kOutputMinDim, video_rules::kMaxDim, true, e) ||
 		    !int_field(vin, v, "fpsDivisor", 1, 4, false, e) || !int_field(vin, v, "bitrateKbps", 300, 50000, false, e) ||
 		    !int_field(vin, v, "keyintSec", 1, 10, false, e))
 			return false;
 		if (recording && (!str_one_of(vin, v, "rateControl", {"cbr", "vbr", "cqp"}, e) ||
 				  !int_field(vin, v, "cqLevel", 1, 51, false, e)))
+			return false;
+		if (has(v, "width") && has(v, "height") &&
+		    !video_rules::size_problem(num(v, "width", 0), num(v, "height", 0), false).empty()) {
+			fail(e, "invalid_params", "invalid", "size"); // over the pixel cap
+			return false;
+		}
+		if (!recording && !str_one_of(vin, v, "encoderMode", {"shared", "own"}, e))
 			return false;
 		// Only encoders this runtime registered (NVENC registers what the GPU can encode).
 		const std::string enc = str(v, "encoder");
@@ -279,6 +288,8 @@ EncoderProfile encoder_profile(obs_data_t *preset)
 	const std::string rc = str(v, "rateControl");
 	p.rate_control = rc == "vbr" || rc == "cqp" ? rc : "cbr";
 	p.cq_level = static_cast<int>(num(v, "cqLevel", 23));
+	if (str(v, "encoderMode") == "own") // Phase 13: independent encoder for this destination
+		p.own_tag = str(preset, "id");
 	p.audio_bitrate_kbps = static_cast<int>(num(a, "bitrateKbps", 160));
 	p.audio_track = static_cast<size_t>(std::clamp<long long>(num(a, "track", 1), 1, 6) - 1);
 	return p;
@@ -375,8 +386,14 @@ void ConfigService::load()
 		store_.save_app(app, err);
 	}
 	credential_store::configure(env_.credential_prefix, str(store_.app(), "credentialScope"));
-	if (store_.all("profile").empty())
-		create_dev_template();
+	if (store_.all("profile").empty()) {
+		// Phase 14: the Local A/B/C test template is for development and automated runs only; a
+		// new user gets an empty profile and the first-run welcome (onboarding = "pending").
+		if (env_.dev_template)
+			create_dev_template();
+		else
+			create_user_template(true);
+	}
 	has_secret_.clear();
 	for (const auto &[id, doc] : store_.all("streamPreset"))
 		if (credential_store::exists(id))
@@ -507,6 +524,55 @@ void ConfigService::create_dev_template()
 	}
 	store_.save_app(app, err);
 	host_log::info("settings: created the development test template (profile, scenes, Local A/B/C)");
+}
+
+void ConfigService::create_user_template(bool first_run)
+{
+	// Phase 14: what a new user starts with. No channel, no key, no capture device, no test pattern:
+	// one scene with a plain background, audio devices "disabled", MKV recording preset.
+	std::string err;
+	const std::string sc_id = SettingsStore::new_id();
+	{
+		OBSDataAutoRelease sc = new_document("sceneCollection");
+		obs_data_set_string(sc, "name", "내 장면");
+		obs_data_set_string(sc, "template", "user");
+		store_.save("sceneCollection", sc_id, sc, err);
+	}
+	const std::string rec_id = SettingsStore::new_id();
+	{
+		OBSDataAutoRelease r = new_document("recordingPreset");
+		obs_data_set_string(r, "name", "기본 녹화");
+		store_.save("recordingPreset", rec_id, r, err);
+	}
+	const std::string audio_id = SettingsStore::new_id();
+	{
+		OBSDataAutoRelease a = new_document("audioPreset");
+		obs_data_set_string(a, "name", "기본 오디오");
+		store_.save("audioPreset", audio_id, a, err);
+	}
+	const std::string profile_id = SettingsStore::new_id();
+	{
+		OBSDataAutoRelease p = new_document("profile");
+		obs_data_set_string(p, "name", "내 방송");
+		obs_data_set_string(p, "sceneCollectionId", sc_id.c_str());
+		obs_data_set_string(p, "recordingPresetId", rec_id.c_str());
+		obs_data_set_string(p, "audioPresetId", audio_id.c_str());
+		obs_data_set_string(p, "template", "user");
+		store_.save("profile", profile_id, p, err);
+	}
+	OBSDataAutoRelease app = deep_copy(store_.app());
+	obs_data_set_string(app, "lastProfileId", profile_id.c_str());
+	if (first_run)
+		obs_data_set_string(app, "onboarding", "pending");
+	if (store_.all("workspace").empty()) {
+		const std::string ws_id = SettingsStore::new_id();
+		OBSDataAutoRelease ws = new_document("workspace");
+		obs_data_set_string(ws, "name", "기본");
+		store_.save("workspace", ws_id, ws, err);
+		obs_data_set_string(app, "lastWorkspaceId", ws_id.c_str());
+	}
+	store_.save_app(app, err);
+	host_log::info("settings: created the new-user profile (one scene, no channels, no capture devices)");
 }
 
 obs_data_t *ConfigService::new_document(const std::string &kind) const
@@ -740,6 +806,10 @@ bool ConfigService::build_spec(obs_data_t *profile, ContentSpec &out, std::strin
 	OBSDataAutoRelease v = obs_data_get_obj(profile, "video");
 	out.video.base_width = out.video.output_width = static_cast<uint32_t>(num(v, "baseWidth", 1920));
 	out.video.base_height = out.video.output_height = static_cast<uint32_t>(num(v, "baseHeight", 1080));
+	if (has(v, "outputWidth") && has(v, "outputHeight")) { // Phase 13: output size separate from the canvas
+		out.video.output_width = static_cast<uint32_t>(num(v, "outputWidth", out.video.base_width));
+		out.video.output_height = static_cast<uint32_t>(num(v, "outputHeight", out.video.base_height));
+	}
 	out.video.fps = static_cast<uint32_t>(num(v, "fps", 60));
 	obs_data_t *sc = store_.get("sceneCollection", str(profile, "sceneCollectionId"));
 	obs_data_t *rec = store_.get("recordingPreset", str(profile, "recordingPresetId"));
@@ -775,7 +845,10 @@ bool ConfigService::active_spec(ContentSpec &out, std::string &error)
 		return true;
 	// The active profile lost a referenced file (e.g. quarantined): use a fresh template.
 	host_log::error("settings: active profile cannot be used (%s): creating a new test template", error.c_str());
-	create_dev_template();
+	if (env_.dev_template)
+		create_dev_template();
+	else
+		create_user_template(false); // recovery: no welcome screen again
 	error.clear();
 	return build_spec(store_.get("profile", active_profile_id()), out, error);
 }
@@ -950,9 +1023,26 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 		OBSDataAutoRelease vin = obs_data_get_obj(in, "video");
 		if (vin) {
 			OBSDataAutoRelease v = child(out, "video");
-			if (!int_field(vin, v, "baseWidth", 320, 3840, true, e) || !int_field(vin, v, "baseHeight", 240, 2160, true, e) ||
+			// outputWidth = outputHeight = 0 means "same as the canvas": the fields are removed.
+			const bool out_same = has(vin, "outputWidth") && has(vin, "outputHeight") && num(vin, "outputWidth", -1) == 0 &&
+					      num(vin, "outputHeight", -1) == 0;
+			if (out_same) {
+				obs_data_erase(v, "outputWidth");
+				obs_data_erase(v, "outputHeight");
+			}
+			if (!int_field(vin, v, "baseWidth", video_rules::kCanvasMinDim, video_rules::kMaxDim, true, e) ||
+			    !int_field(vin, v, "baseHeight", video_rules::kCanvasMinDim, video_rules::kMaxDim, true, e) ||
+			    !(out_same || (int_field(vin, v, "outputWidth", video_rules::kOutputMinDim, video_rules::kMaxDim, true, e) &&
+					   int_field(vin, v, "outputHeight", video_rules::kOutputMinDim, video_rules::kMaxDim, true, e))) ||
 			    !one_of(vin, v, "fps", {24, 25, 30, 50, 60}, e))
 				return false;
+			bool_field(vin, v, "aspectLock");
+			if (!video_rules::size_problem(num(v, "baseWidth", 1920), num(v, "baseHeight", 1080), true).empty() ||
+			    has(v, "outputWidth") != has(v, "outputHeight") ||
+			    (has(v, "outputWidth") && !video_rules::size_problem(num(v, "outputWidth", 0), num(v, "outputHeight", 0), false).empty())) {
+				fail(e, "invalid_params", "invalid", "size"); // pixel cap, or only one output side given
+				return false;
+			}
 			obs_data_set_obj(out, "video", v);
 		}
 		if (!ref("sceneCollectionId", "sceneCollection") || !ref("recordingPresetId", "recordingPreset") ||
@@ -1102,8 +1192,14 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 			OBSDataAutoRelease l = obs_data_create(); // replaced as a whole (missing = token default)
 			for (const auto &[k, lo, hi] : {std::tuple<const char *, double, double>{"left", 180, 480},
 							{"right", 300, 560},
-							{"bottom", 150, 420},
+							{"bottom", 150, 480},
 							{"split", 0.15, 0.85},
+							{"scenesW", 160, 560}, // Phase 14 bottom panel row
+							{"sourcesW", 160, 560},
+							{"controlsW", 220, 480},
+							{"hideScenes", 0, 1},
+							{"hideSources", 0, 1},
+							{"hideMixer", 0, 1},
 							{"dockLeft", 200, 900}, // Phase 5.5 browser dock columns
 							{"dockRight", 200, 900}})
 				if (has(lin, k)) {
@@ -1200,7 +1296,7 @@ void ConfigService::changed()
 
 bool ConfigService::is_config_command(const std::string &c)
 {
-	return c.rfind("config.", 0) == 0 || c == "platform.list" || c == "preset.check" || c.rfind("settings.", 0) == 0 || c.rfind("workspace.", 0) == 0 ||
+	return c.rfind("config.", 0) == 0 || c == "platform.list" || c == "preset.check" || c == "video.check" || c == "preflight.run" || c.rfind("settings.", 0) == 0 || c.rfind("workspace.", 0) == 0 ||
 	       c.rfind("secret.", 0) == 0 || c == "profile.apply" || c.rfind("obs.", 0) == 0;
 }
 
@@ -1256,6 +1352,125 @@ bool ConfigService::apply_active_change(const std::string &kind, const std::stri
 	return ok;
 }
 
+// Pre-broadcast check (Phase 13, D-97). Everything here is derived from saved
+// settings ("estimate"), never from a measurement or a network access. The UI
+// adds the measured values of running outputs next to it.
+bool ConfigService::preflight(OBSDataAutoRelease &result, protocol::Error &)
+{
+	obs_data_t *prof = store_.get("profile", active_profile_id());
+	OBSDataAutoRelease pv = obs_data_get_obj(prof, "video");
+	const int canvas_fps = static_cast<int>(num(pv, "fps", 60));
+	std::map<std::string, bool> en;
+	const auto ids = output_ids(prof, &en);
+
+	result = obs_data_create();
+	OBSDataArrayAutoRelease targets = obs_data_array_create();
+	std::map<std::string, std::vector<std::string>> by_key; // video encoder key -> destination ids
+	std::map<std::string, int> by_server;
+	long long est_kbps = 0;
+	int enabled_count = 0, errors = 0, warns = 0;
+	bool any_x264 = false, any_nvenc = false;
+
+	for (const auto &id : ids) {
+		obs_data_t *sp = store_.get("streamPreset", id);
+		if (!sp)
+			continue;
+		const bool on = en[id];
+		OBSDataAutoRelease t = obs_data_create();
+		obs_data_set_string(t, "id", id.c_str());
+		obs_data_set_string(t, "name", str(sp, "name").c_str());
+		obs_data_set_bool(t, "enabled", on);
+		OBSDataAutoRelease svc = obs_data_get_obj(sp, "service");
+		OBSDataAutoRelease ss = svc ? obs_data_get_obj(svc, "settings") : nullptr;
+		const std::string adapter = str(svc, "adapter").empty() ? "custom-rtmp" : str(svc, "adapter");
+		obs_data_set_string(t, "adapter", adapter.c_str());
+		const EncoderProfile ep = encoder_profile(sp);
+		const int fps = ep.fps_divisor ? canvas_fps / static_cast<int>(ep.fps_divisor) : canvas_fps;
+		obs_data_set_int(t, "width", ep.width);
+		obs_data_set_int(t, "height", ep.height);
+		obs_data_set_int(t, "fps", fps);
+		obs_data_set_int(t, "videoKbps", ep.video_bitrate_kbps);
+		obs_data_set_int(t, "audioKbps", ep.audio_bitrate_kbps);
+		obs_data_set_string(t, "encoder", ep.video_kind.c_str());
+		obs_data_set_bool(t, "ownEncoder", !ep.own_tag.empty());
+		obs_data_set_bool(t, "hasKey", has_secret_.count(id) > 0);
+		if (on) {
+			++enabled_count;
+			est_kbps += ep.video_bitrate_kbps + ep.audio_bitrate_kbps;
+			by_key[ep.video_key()].push_back(id);
+			++by_server[str(ss, "server")];
+			(ep.video_kind == "x264" ? any_x264 : any_nvenc) = true;
+		}
+		OBSDataArrayAutoRelease f = platform_adapters::check(sp, has_secret_.count(id) > 0, 0, canvas_fps);
+		// Encoder availability: only encoders this runtime registered can start.
+		if (on && obs_initialized() && !obs_get_encoder_codec(EncoderManager::video_encoder_id(ep.video_kind))) {
+			OBSDataAutoRelease fi = obs_data_create();
+			obs_data_set_string(fi, "level", "error");
+			obs_data_set_string(fi, "code", "encoder_unavailable");
+			obs_data_set_string(fi, "a", ep.video_kind.c_str());
+			obs_data_array_push_back(f, fi);
+		}
+		obs_data_set_array(t, "findings", f);
+		if (on)
+			for (size_t i = 0; i < obs_data_array_count(f); ++i) {
+				OBSDataAutoRelease fi = obs_data_array_item(f, i);
+				const std::string lv = str(fi, "level");
+				errors += lv == "error";
+				warns += lv == "warn";
+			}
+		obs_data_array_push_back(targets, t);
+	}
+	obs_data_set_array(result, "targets", targets);
+
+	// Settings-level findings (not tied to one target).
+	OBSDataArrayAutoRelease general = obs_data_array_create();
+	const auto gadd = [&](const char *level, const char *code, const std::string &a = "", const std::string &b = "") {
+		OBSDataAutoRelease fi = obs_data_create();
+		obs_data_set_string(fi, "level", level);
+		obs_data_set_string(fi, "code", code);
+		if (!a.empty())
+			obs_data_set_string(fi, "a", a.c_str());
+		if (!b.empty())
+			obs_data_set_string(fi, "b", b.c_str());
+		obs_data_array_push_back(general, fi);
+		warns += std::string(level) == "warn";
+		errors += std::string(level) == "error";
+	};
+	if (enabled_count == 0)
+		gadd("error", "no_targets");
+	for (const auto &[server, n] : by_server)
+		if (n > 1 && !server.empty())
+			gadd("warn", "dup_server", std::to_string(n)); // two targets to one address: usually a copy-paste mistake
+	const long long pw = num(pv, "baseWidth", 1920), ph = num(pv, "baseHeight", 1080);
+	const long long ow = has(pv, "outputWidth") ? num(pv, "outputWidth", pw) : 0;
+	const long long oh = has(pv, "outputHeight") ? num(pv, "outputHeight", ph) : 0;
+	{
+		OBSDataArrayAutoRelease vf = video_rules::check(pw, ph, ow, oh, canvas_fps, any_x264 && !any_nvenc ? "x264" : "nvenc");
+		for (size_t i = 0; i < obs_data_array_count(vf); ++i) {
+			OBSDataAutoRelease fi = obs_data_array_item(vf, i);
+			const std::string lv = str(fi, "level");
+			gadd(lv.c_str(), str(fi, "code").c_str(), str(fi, "a"), str(fi, "b"));
+		}
+	}
+	int groups_shared = 0;
+	for (const auto &[key, users] : by_key)
+		groups_shared += users.size() > 1;
+	obs_data_set_array(result, "general", general);
+
+	OBSDataAutoRelease sum = obs_data_create();
+	obs_data_set_int(sum, "enabled", enabled_count);
+	obs_data_set_int(sum, "errors", errors);
+	obs_data_set_int(sum, "warnings", warns);
+	obs_data_set_int(sum, "estimatedKbps", est_kbps); // settings-based, before protocol overhead
+	obs_data_set_int(sum, "videoEncoders", static_cast<long long>(by_key.size()));
+	obs_data_set_int(sum, "sharedEncoderGroups", groups_shared);
+	obs_data_set_bool(sum, "usesGpuEncoder", any_nvenc);
+	obs_data_set_bool(sum, "usesCpuEncoder", any_x264);
+	obs_data_set_string(sum, "basis", "settings"); // estimate, not a measurement
+	obs_data_set_obj(result, "summary", sum);
+	return true;
+}
+
 bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
 {
 	if (req.cmd.rfind("obs.", 0) == 0)
@@ -1308,17 +1523,38 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 		obs_data_set_array(result, "findings", f);
 		return true;
 	}
+	if (c == "video.check") { // Phase 13: read-only resolution / fps findings for a draft
+		int64_t bw = 0, bh = 0;
+		if (!protocol::get_int(p, "baseWidth", bw, err) || !protocol::get_int(p, "baseHeight", bh, err))
+			return false;
+		const long long ow = has(p, "outputWidth") ? num(p, "outputWidth", 0) : 0;
+		const long long oh = has(p, "outputHeight") ? num(p, "outputHeight", 0) : 0;
+		const long long fps = has(p, "fps") ? num(p, "fps", 60) : 60;
+		OBSDataArrayAutoRelease f = video_rules::check(bw, bh, ow, oh, fps, str(p, "encoder"));
+		result = obs_data_create();
+		obs_data_set_array(result, "findings", f);
+		obs_data_set_string(result, "orientation", video_rules::orientation(bw, bh));
+		obs_data_set_string(result, "ratio", video_rules::ratio_text(bw, bh).c_str());
+		return true;
+	}
+	if (c == "preflight.run") // Phase 13: read-only; settings-based estimates, no network access
+		return preflight(result, err);
 	if (c == "settings.get") {
 		result = obs_data_create();
 		obs_data_set_string(result, "language", str(store_.app(), "language").c_str());
 		obs_data_set_string(result, "theme", str(store_.app(), "theme").c_str());
 		obs_data_set_string(result, "recordingFolder", str(store_.app(), "recordingFolder").c_str());
+		// Phase 14: "" = existing user (nothing to show), pending | later | done = first-run welcome state.
+		obs_data_set_string(result, "onboarding", str(store_.app(), "onboarding").c_str());
+		obs_data_set_bool(result, "guideSeen", obs_data_get_bool(store_.app(), "guideSeen"));
 		return true;
 	}
 	if (c == "settings.set") {
 		OBSDataAutoRelease app = deep_copy(store_.app());
-		if (!str_one_of(p, app, "language", {"ko", "en"}, err) || !str_one_of(p, app, "theme", {"dark", "light"}, err))
+		if (!str_one_of(p, app, "language", {"ko", "en"}, err) || !str_one_of(p, app, "theme", {"dark", "light"}, err) ||
+		    !str_one_of(p, app, "onboarding", {"pending", "later", "done"}, err))
 			return false;
+		bool_field(p, app, "guideSeen");
 		// Recording folder (Phase 5.4): "" = the default folder, else an absolute
 		// path. A missing folder is created when a recording starts.
 		if (has(p, "recordingFolder")) {
@@ -1503,6 +1739,7 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 			return false;
 		// Duplicated stream presets start without a key (keys are never copied).
 		std::string add_to;
+		bool added = false; // Phase 13: the profile holds at most 8 outputs; a ninth is created but not listed
 		if (kind == "streamPreset" && obs_data_has_user_value(p, "addToProfileId") &&
 		    protocol::get_string(p, "addToProfileId", add_to, err)) {
 			obs_data_t *prof = store_.get("profile", add_to);
@@ -1518,12 +1755,17 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 				obs_data_set_string(o, "streamPresetId", new_id.c_str());
 				obs_data_set_bool(o, "enabled", true);
 				obs_data_array_push_back(outs, o);
-				if (obs_data_array_count(outs) <= 8 && save("profile", add_to, np, err) && add_to == active_profile_id())
-					apply_active_change("profile", add_to, before, err);
+				if (obs_data_array_count(outs) <= 8 && save("profile", add_to, np, err)) {
+					added = true;
+					if (add_to == active_profile_id())
+						apply_active_change("profile", add_to, before, err);
+				}
 			}
 		}
 		result = obs_data_create();
 		obs_data_set_string(result, "id", new_id.c_str());
+		if (!add_to.empty())
+			obs_data_set_bool(result, "addedToProfile", added);
 		changed();
 		return true;
 	}

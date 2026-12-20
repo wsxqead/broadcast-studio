@@ -12,6 +12,8 @@ import { IntegrationTest } from '../components/IntegrationTest';
 import { Measure } from './Measure';
 import { ObsImportTest } from '../components/ObsImportTest';
 import { OverlayTest } from '../components/OverlayTest';
+import { P13Test } from '../components/P13Test';
+import { P14Test } from '../components/P14Test';
 import { PlatformTest } from '../components/PlatformTest';
 import { ProfileTest } from '../components/ProfileTest';
 import { SceneTest } from '../components/SceneTest';
@@ -32,6 +34,8 @@ export const testFlags = {
   theme: query.get('theme') ?? '',
   configTest: n('configTest'),
   platformTest: n('platformTest'),
+  p13Test: n('p13Test'),
+  p14Test: n('p14Test'),
   sceneTest: n('sceneTest'),
   studioTest: n('studioTest'),
   obsImportTest: n('obsImportTest'),
@@ -81,6 +85,8 @@ export default function TestLayer({ slot, onHotkeys }: { slot: 'topbar' | 'main'
           <PlatformTest mode={f.platformTest} />
         </Dialog>
       )}
+      {f.p13Test > 0 && ready && state.config && <P13Test mode={f.p13Test} />}
+      {f.p14Test > 0 && ready && state.config && <P14Test mode={f.p14Test} />}
       {f.configTest > 0 && ready && state.config && (
         <Dialog title="configTest" actions={null}>
           <ConfigTest mode={f.configTest} />

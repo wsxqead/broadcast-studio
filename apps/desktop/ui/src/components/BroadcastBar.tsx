@@ -58,30 +58,29 @@ export function BroadcastBar() {
 
   return (
     <div className="bcast" role="group" aria-label={t('controls.title')}>
-      <span className="bcast__status" data-testid="bcast-status">
-        {onAir > 0 ? (
-          <Badge tone="live">{t('live.onAir', { live: onAir, total: b.total })}</Badge>
-        ) : (
-          <Badge>{t('live.idle')}</Badge>
-        )}
-        {phases.map((p) => p.n > 0 && (
-          <Badge key={p.key} tone={p.tone}>
-            {t(p.key, { n: p.n })}
-          </Badge>
-        ))}
-        <span className="mono bcast__time" title={t('live.elapsed')} data-testid="bcast-elapsed">
-          {onAir > 0 ? formatDuration(b.elapsedS) : '--:--:--'}
-        </span>
-      </span>
-      <span className="bcast__main">
+      <section className="bcast__sec" data-testid="bcast-section-live">
+        <div className="bcast__row">
+          <span className="bcast__status" data-testid="bcast-status">
+            {onAir > 0 ? <Badge tone="live">{t('live.onAir', { live: onAir, total: b.total })}</Badge> : <span className="small muted">{t('live.idle')}</span>}
+            {phases.map((p) => p.n > 0 && (
+              <Badge key={p.key} tone={p.tone}>
+                {t(p.key, { n: p.n })}
+              </Badge>
+            ))}
+          </span>
+          <span className="mono bcast__time" title={t('live.elapsed')} data-testid="bcast-elapsed">
+            {onAir > 0 ? formatDuration(b.elapsedS) : '--:--:--'}
+          </span>
+        </div>
         {b.active > 0 ? (
-          <Button variant="danger" icon="stop" disabled={disabled || pendingAll} onClick={(e) => onStopClick(e.currentTarget)} data-testid="bcast-stop">
+          <Button variant="danger" icon="stop" className="bcast__btn" disabled={disabled || pendingAll} onClick={(e) => onStopClick(e.currentTarget)} data-testid="bcast-stop">
             {t('live.stop')}
           </Button>
         ) : (
           <Button
             variant="primary"
             icon="play"
+            className="bcast__btn"
             title={b.total === 0 ? t('live.noOutputs') : undefined}
             disabled={disabled || pendingAll || b.total === 0 || b.stopping > 0}
             onClick={() => wrapAll(() => actions.outputStartAll())}
@@ -90,7 +89,7 @@ export function BroadcastBar() {
             {b.stopping > 0 ? t('live.stopWorking') : t('live.start')}
           </Button>
         )}
-      </span>
+      </section>
       {confirm && onAir > 0 && (
         <Popover anchor={confirm} label={t('live.confirmTitle')} onClose={() => setConfirm(null)}>
           <div className="bcast__confirm" data-testid="bcast-confirm">
@@ -114,29 +113,34 @@ export function BroadcastBar() {
           </div>
         </Popover>
       )}
-      <span className="bcast__sep" aria-hidden="true" />
-      <span className="bcast__rec">
+      <section className="bcast__sec" data-testid="bcast-section-rec">
+        <div className="bcast__row">
+          <span className="bcast__status">
+            {rec && rec.state !== 'Idle' && rec.state !== 'Streaming' ? (
+              <Badge tone={rec.state === 'Failed' ? 'danger' : 'info'}>
+                {rec.state === 'Stopping' ? t('rec.stopping') : rec.state === 'Failed' ? t('state.Failed') : t('rec.starting')}
+              </Badge>
+            ) : (
+              <span className="small muted">{recActive ? t('rec.recording') : t('rec.waiting')}</span>
+            )}
+            {(rec?.path || rec?.format || rec?.lastError) && (
+              <IconButton icon="info" label={t('rec.info')} small active={!!info} onClick={(e) => setInfo(info ? null : e.currentTarget)} data-testid="rec-info-button" />
+            )}
+          </span>
+          <span className="mono bcast__time" title={t('rec.elapsed')} data-testid="rec-elapsed">
+            {rec?.state === 'Streaming' ? formatDuration(rec.uptimeS) : '--:--:--'}
+          </span>
+        </div>
         {recActive ? (
-          <Button variant="danger" icon="stop" disabled={disabled || pendingRec || recStopping} onClick={() => wrapRec(() => actions.recordingStop())} data-testid="rec-stop">
+          <Button variant="danger" icon="stop" className="bcast__btn" disabled={disabled || pendingRec || recStopping} onClick={() => wrapRec(() => actions.recordingStop())} data-testid="rec-stop">
             {t('rec.stop')}
           </Button>
         ) : (
-          <Button icon="record" disabled={disabled || pendingRec} onClick={() => wrapRec(startRecording)} data-testid="rec-start">
+          <Button icon="record" className="bcast__btn" disabled={disabled || pendingRec} onClick={() => wrapRec(startRecording)} data-testid="rec-start">
             {t('rec.button')}
           </Button>
         )}
-        <span className="mono bcast__time" title={t('rec.elapsed')} data-testid="rec-elapsed">
-          {rec?.state === 'Streaming' ? formatDuration(rec.uptimeS) : '--:--:--'}
-        </span>
-        {rec && rec.state !== 'Idle' && rec.state !== 'Streaming' && (
-          <Badge tone={rec.state === 'Failed' ? 'danger' : 'info'}>
-            {rec.state === 'Stopping' ? t('rec.stopping') : rec.state === 'Failed' ? t('state.Failed') : t('rec.starting')}
-          </Badge>
-        )}
-        {(rec?.path || rec?.format || rec?.lastError) && (
-          <IconButton icon="info" label={t('rec.info')} small active={!!info} onClick={(e) => setInfo(info ? null : e.currentTarget)} data-testid="rec-info-button" />
-        )}
-      </span>
+      </section>
       {info && rec && (
         <Popover anchor={info} label={t('rec.info')} onClose={() => setInfo(null)}>
           <div className="bcast__info small" data-testid="rec-info">

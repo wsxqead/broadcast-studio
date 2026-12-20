@@ -26,7 +26,10 @@ public:
 		std::filesystem::path root;  // settings folder
 		std::string assets_dir;
 		std::string credential_prefix; // product name (+ " (dev)")
-		bool dev_build = true;         // first run creates the "개발 테스트" template
+		bool dev_build = true;
+		// First run creates the "개발 테스트" template (Local A/B/C) instead of the new-user profile. Only
+		// development and automated runs (own settings folder, --dev-template) set this (Phase 14).
+		bool dev_template = true;
 		std::filesystem::path obs_dir; // test only: OBS configuration folder to scan instead of %APPDATA%\obs-studio
 	};
 
@@ -53,6 +56,7 @@ public:
 	std::string profile_name(const std::string &id) const;
 	// Phase 6.2: OBS settings import (obs.scan / obs.preview / obs.import). Read-only on the OBS side, new items only on ours.
 	bool handle_obs(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
+	bool preflight(OBSDataAutoRelease &result, protocol::Error &err); // Phase 13
 
 	// Phase 5.5: browser docks of the active workspace (DockHost owns them at
 	// run time; this is their file) and the keyboard shortcuts (app settings).
@@ -77,6 +81,8 @@ private:
 	std::string unique_name(const std::string &kind, const std::string &wanted, const std::string &except_id = "") const;
 	obs_data_t *new_document(const std::string &kind) const; // defaults; caller releases
 	void create_dev_template();
+	void create_user_template(bool first_run); // Phase 14: one-scene profile for a new user
+	void create_user_template(); // Phase 14: empty profile for a new user
 	void save_content_state();
 	bool apply_active_change(const std::string &kind, const std::string &id, obs_data_t *before, protocol::Error &err);
 

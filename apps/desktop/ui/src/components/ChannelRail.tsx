@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useApp } from '../app/context';
-import { channelMonogram as monogram, formatDuration, formatKbps } from '../app/format';
+import { channelMonogram as monogram, formatBytes, formatDuration, formatKbps } from '../app/format';
 import { useT, type MessageKey } from '../i18n';
 import type { ConfigSnapshot, OutputInfo, PlatformInfo, ProfileDoc, SessionState, StreamPresetDoc } from '../protocol/types';
 import { usePlatforms } from './PlatformFields';
@@ -61,19 +61,45 @@ function ChannelDetail({ o, profile, anchor, platform, onClose }: { o: OutputInf
   const { run, actions, state, openConfig } = useApp();
   const t = useT();
   const [pending, wrap] = usePending();
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const hasKey = !!state.config?.secrets.some((s) => s.id === o.id);
   const inStartAll = profile?.outputs.find((x) => x.streamPresetId === o.id)?.enabled ?? true;
   const idle = o.state === 'Idle' || o.state === 'Failed';
+  // A preset still listed in the profile cannot be deleted (reference integrity): remove it there first.
+  const deleteChannel = async () => {
+    let ok = true;
+    if (profile?.outputs.some((x) => x.streamPresetId === o.id))
+      ok = await run('config.update', { kind: 'profile', id: profile.id, data: { outputs: profile.outputs.filter((x) => x.streamPresetId !== o.id) } });
+    if (ok) ok = await run('config.delete', { kind: 'streamPreset', id: o.id });
+    setConfirmDelete(false);
+    if (ok) onClose();
+  };
   const stopping = o.state === 'Stopping';
   return (
-    <Popover anchor={anchor} label={t('rail.detail', { name: o.name })} placement="left" className="rail-detail" onClose={onClose}>
+    <Popover anchor={anchor} label={t('rail.detail', { name: o.name })} placement="right" className="rail-detail" onClose={onClose}>
       <div data-testid="channel-detail">
         <div className="rail-detail__head">
           <span className="rail-tile__icon rail-tile__icon--sm" aria-hidden="true">
             {monogram(o.name)}
           </span>
           <span className="rail-detail__title">
-            <strong>{o.name}</strong>
+            {renaming !== null ? (
+              <span className="cfg-row">
+                <input type="text" value={renaming} autoFocus maxLength={48} data-testid="channel-rename-input" onChange={(e) => setRenaming(e.target.value)} />
+                <Button
+                  small
+                  variant="primary"
+                  disabled={pending || !renaming.trim()}
+                  data-testid="channel-rename-save"
+                  onClick={() => wrap(async () => { if (await run('config.rename', { kind: 'streamPreset', id: o.id, name: renaming.trim() })) setRenaming(null); })}
+                >
+                  {t('cfg.save')}
+                </Button>
+              </span>
+            ) : (
+              <strong>{o.name}</strong>
+            )}
             <span className="small muted mono rail-detail__sub">
               {platform} · {o.server} · {o.profile}
             </span>
@@ -103,6 +129,17 @@ function ChannelDetail({ o, profile, anchor, platform, onClose }: { o: OutputInf
             </Button>
           )}
         </div>
+        {o.state === 'Reconnecting' && (
+          <div className="small" data-testid="channel-reconnect">
+            {o.retryMax > 0 ? t('p13.rec.progress', { n: o.reconnectAttempt, max: o.retryMax }) : t('p13.rec.progressNoMax', { n: o.reconnectAttempt })}
+          </div>
+        )}
+        {o.state === 'Failed' && o.errorKind && (
+          <div className="output__error small" data-testid="channel-error-kind" data-kind={o.errorKind}>
+            {t(`p13.err.${o.errorKind}` as MessageKey)}
+            {o.errorKind === 'disconnected' && o.retryMax > 0 ? ` ${t('p13.err.exhausted', { max: o.retryMax })}` : ''}
+          </div>
+        )}
         {o.lastError && (
           <div className="output__error small">
             {t('outputs.lastError')}: {o.lastError}
@@ -122,6 +159,18 @@ function ChannelDetail({ o, profile, anchor, platform, onClose }: { o: OutputInf
             <dt>{t('outputs.reconnects')}</dt>
             <dd className="mono">{o.reconnects}</dd>
           </div>
+          <div>
+            <dt>{t('p13.ch.uptime')}</dt>
+            <dd className="mono">{formatDuration(o.uptimeS)}</dd>
+          </div>
+          <div>
+            <dt>{t('p13.ch.frames')}</dt>
+            <dd className="mono">{o.frames}</dd>
+          </div>
+          <div>
+            <dt>{t('p13.ch.sent')}</dt>
+            <dd className="mono">{formatBytes(o.bytesTotal)}</dd>
+          </div>
           <div className="rail-detail__wide">
             <dt>{t('outputs.encoder')}</dt>
             <dd className="mono">
@@ -140,6 +189,9 @@ function ChannelDetail({ o, profile, anchor, platform, onClose }: { o: OutputInf
           <Button small icon="edit" onClick={() => openConfig('streamPreset', o.id)}>
             {t('outputs.edit')}
           </Button>
+          <Button small icon="edit" disabled={!idle || renaming !== null} data-testid="channel-rename" onClick={() => setRenaming(o.name)}>
+            {t('cfg.rename')}
+          </Button>
           <Button
             small
             icon="trash"
@@ -151,7 +203,21 @@ function ChannelDetail({ o, profile, anchor, platform, onClose }: { o: OutputInf
           >
             {t('outputs.removeFromProfile')}
           </Button>
+          <Button small variant="danger" icon="trash" disabled={!idle || !!state.shutdown} data-testid="channel-delete" onClick={() => setConfirmDelete(true)}>
+            {t('cfg.delete')}
+          </Button>
         </div>
+        {confirmDelete && (
+          <div className="cfg-confirm small" data-testid="channel-delete-confirm">
+            <span>{t('p13.ch.deleteConfirm', { name: o.name })}</span>
+            <Button small variant="danger" data-testid="channel-delete-yes" onClick={() => void deleteChannel()}>
+              {t('cfg.delete')}
+            </Button>
+            <Button small onClick={() => setConfirmDelete(false)}>
+              {t('close.cancel')}
+            </Button>
+          </div>
+        )}
         {stopping && <p className="small muted rail-detail__note">{t('outputs.stoppingHint')}</p>}
       </div>
     </Popover>
@@ -163,8 +229,8 @@ function ChannelDetail({ o, profile, anchor, platform, onClose }: { o: OutputInf
  * (platform letter + state), details and controls on demand, and the add
  * button always at the bottom. Many channels scroll inside the rail.
  */
-export function ChannelRail() {
-  const { state, bridge, openConfig } = useApp();
+export function ChannelRail({ shown, onTogglePanel }: { shown: Record<'scenes' | 'sources' | 'mixer', boolean>; onTogglePanel: (key: 'scenes' | 'sources' | 'mixer') => void }) {
+  const { state, openChannelAdd } = useApp();
   const t = useT();
   const platforms = usePlatforms();
   const cfg = state.config;
@@ -178,14 +244,9 @@ export function ChannelRail() {
   };
   const ordered = [...state.outputOrder].sort((a, b) => rank(a) - rank(b));
   const live = ordered.filter((id) => ['Streaming', 'Reconnecting'].includes(state.outputs[id]?.state)).length;
-  const add = () =>
-    bridge
-      .request<{ id: string }>('config.create', { kind: 'streamPreset', addToProfileId: profile?.id ?? '' })
-      .then((r) => openConfig('streamPreset', r.id))
-      .catch(() => openConfig('streamPreset'));
   const current = open ? state.outputs[open.id] : undefined;
   return (
-    <aside className="area-rail rail" ref={railRef} data-popover-edge aria-label={t('rail.title')} data-testid="channel-rail">
+    <aside className="area-rail rail" data-guide="rail" ref={railRef} data-popover-edge aria-label={t('rail.title')} data-testid="channel-rail">
       <div className="rail__head" title={t('rail.count', { live, total: ordered.length })}>
         <Icon name="live" size={14} />
         <span className="mono small">
@@ -208,7 +269,25 @@ export function ChannelRail() {
         {ordered.length === 0 && <span className="small muted rail__empty">{t('rail.empty')}</span>}
       </div>
       <div className="rail__foot">
-        <IconButton icon="plus" label={t('rail.add')} variant="default" disabled={!profile || !!state.shutdown} onClick={() => void add()} data-testid="channel-add" />
+        <IconButton icon="plus" label={t('rail.add')} variant="default" disabled={!profile || !!state.shutdown} onClick={openChannelAdd} data-testid="channel-add" data-guide="channel-add" />
+      </div>
+      <div className="rail__panels" role="group" aria-label={t('rail.panels')} data-testid="rail-panels">
+        {(
+          [
+            ['scenes', 'scene'],
+            ['sources', 'source'],
+            ['mixer', 'speaker'],
+          ] as const
+        ).map(([key, icon]) => (
+          <IconButton
+            key={key}
+            icon={icon}
+            label={t(shown[key] ? 'rail.panelHide' : 'rail.panelShow', { name: t(`rail.panel.${key}` as MessageKey) })}
+            active={shown[key]}
+            onClick={() => onTogglePanel(key)}
+            data-testid={`panel-toggle-${key}`}
+          />
+        ))}
       </div>
       {open && current && (
         <ChannelDetail

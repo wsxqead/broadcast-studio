@@ -24,6 +24,7 @@ import { Tabs } from './ui/Tabs';
 import { RecordingFields, RecordingFolderField } from './RecordingSettings';
 import { AudioPresetFields } from './AudioDeviceSettings';
 import { PlatformSelect, PresetFindings } from './PlatformFields';
+import { ProfileVideoFields, ResolutionFields } from './VideoSettings';
 
 /**
  * Profiles & presets manager (Phase 5.1, docs/26). Every change goes to the
@@ -31,14 +32,6 @@ import { PlatformSelect, PresetFindings } from './PlatformFields';
  * snapshot (the UI never edits files). Refusals (e.g. on air) come back as
  * translated reasons.
  */
-const SIZES = [
-  [3840, 2160],
-  [2560, 1440],
-  [1920, 1080],
-  [1280, 720],
-  [854, 480],
-] as const;
-
 type Draft = Record<string, unknown>;
 // channels: global audio state the host saves itself (Phase 5.4), never sent back from a form.
 const META_KEYS = new Set(['id', 'schema', 'version', 'createdAt', 'updatedAt', 'template', 'channels']);
@@ -54,33 +47,13 @@ function Field({ label, children, hint }: { label: string; children: ReactNode; 
   );
 }
 
-function SizeSelect({ w, h, onChange }: { w: number; h: number; onChange: (w: number, h: number) => void }) {
-  const value = `${w}x${h}`;
-  const known = SIZES.some(([a, b]) => `${a}x${b}` === value);
-  return (
-    <select
-      value={value}
-      onChange={(e) => {
-        const [a, b] = e.target.value.split('x').map(Number);
-        onChange(a, b);
-      }}
-    >
-      {!known && <option value={value}>{value}</option>}
-      {SIZES.map(([a, b]) => (
-        <option key={`${a}x${b}`} value={`${a}x${b}`}>
-          {a}×{b}
-        </option>
-      ))}
-    </select>
-  );
-}
-
 function NumberInput({ value, onChange, min, max }: { value: number; onChange: (v: number) => void; min: number; max: number }) {
   return <input type="number" value={value} min={min} max={max} onChange={(e) => onChange(Number(e.target.value))} />;
 }
 
 function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: { bitrateKbps: number } }; set: (d: Draft) => void }) {
   const t = useT();
+  const [lock, setLock] = useState(true);
   const v = draft.video;
   const video = (patch: Partial<VideoEncoding>) => set({ ...draft, video: { ...v, ...patch } });
   return (
@@ -91,8 +64,16 @@ function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: 
           <option value="x264">x264 (CPU)</option>
         </select>
       </Field>
-      <Field label={t('cfg.outputSize')}>
-        <SizeSelect w={v.width} h={v.height} onChange={(width, height) => video({ width, height })} />
+      <div className="cfg-field">
+        <span className="cfg-field__label small muted">{t('cfg.outputSize')}</span>
+        <ResolutionFields id="dest" canvas={false} w={v.width} h={v.height} lock={lock} onLock={setLock} onChange={(width, height) => video({ width, height })} />
+        <span className="small muted">{t('p13.video.destHint')}</span>
+      </div>
+      <Field label={t('p13.encoder.mode')} hint={t('p13.encoder.modeHint')}>
+        <select value={v.encoderMode ?? 'shared'} data-testid="encoder-mode" onChange={(e) => video({ encoderMode: e.target.value as 'shared' | 'own' })}>
+          <option value="shared">{t('p13.encoder.shared')}</option>
+          <option value="own">{t('p13.encoder.own')}</option>
+        </select>
       </Field>
       <Field label={t('cfg.fpsDivisor')}>
         <select value={v.fpsDivisor} onChange={(e) => video({ fpsDivisor: Number(e.target.value) })}>
@@ -188,20 +169,7 @@ export function ConfigManager({
       return (
         <>
           <h4>{t('cfg.video')}</h4>
-          <div className="cfg-row">
-            <Field label={t('cfg.resolution')}>
-              <SizeSelect w={p.video.baseWidth} h={p.video.baseHeight} onChange={(baseWidth, baseHeight) => set({ ...doc, video: { ...p.video, baseWidth, baseHeight } })} />
-            </Field>
-            <Field label={t('cfg.fps')}>
-              <select value={p.video.fps} onChange={(e) => set({ ...doc, video: { ...p.video, fps: Number(e.target.value) } })}>
-                {[24, 25, 30, 50, 60].map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          </div>
+          <ProfileVideoFields video={p.video} locked={live} set={(video) => set({ ...doc, video })} />
           {(
             [
               ['sceneCollectionId', 'sceneCollection', 'cfg.sceneCollection'],

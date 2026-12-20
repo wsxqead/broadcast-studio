@@ -75,6 +75,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 add_executable(broadcast-studio-desktop WIN32
   src/main.cpp
   src/platform_adapters.cpp
+  src/video_rules.cpp
   src/config_service.cpp
   src/credential_store.cpp
   src/desktop_app.cpp

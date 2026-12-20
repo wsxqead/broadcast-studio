@@ -1,3 +1,5 @@
+import { koP13 } from './p13';
+import { koP14 } from './p14';
 // Korean (primary). Keys are shared with en.ts; the type check in index.ts
 // makes sure both languages have the same keys.
 export const ko = {
@@ -841,4 +843,6 @@ export const ko = {
   'editor.redoShort': '다시 실행',
   'preview.size': '{w}×{h}',
   'rail.retry': '다시 시도',
+  ...koP13,
+  ...koP14,
 } as const;

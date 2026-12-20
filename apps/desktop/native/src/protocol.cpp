@@ -37,7 +37,7 @@ const std::vector<std::string> &commands()
 		"dock.navigate",    "dock.setBounds",   "dock.clearData",    "dock.diag",       "workspace.switch",
 		"transition.list",  "transition.set",   "hotkey.get",        "hotkey.set",
 		// Phase 6: platform adapters
-		"platform.list",    "preset.check",
+		"platform.list",    "preset.check",    "video.check",     "preflight.run",
 		// Phase 6.1: studio mode
 		"studio.get",       "studio.set",       "studio.setPreview", "studio.transition",
 		// Phase 6.2: OBS settings import
