@@ -302,6 +302,10 @@
   padding: var(--space-1);
   z-index: 20;
 }
+.ui-menu__list--end {
+  left: auto;
+  right: 0;
+}
 .ui-menu__list--context {
   position: fixed;
   top: 0;

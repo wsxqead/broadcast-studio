@@ -371,3 +371,6 @@
 
 ### THIRD_PARTY_NOTICES
 - 함께 배포하는 외부 라이브러리(OBS, Qt, FFmpeg, Chromium 등)의 이름·버전·라이선스·원문을 모은 고지 파일. 웹 비유: `npm`의 `license-checker` 결과 + `LICENSE` 파일 모음. `licenses/third-party.json`과 `scripts/release/gen-notices.py`로 만든다(D-81).
+
+### 채널 레일 (channel rail)
+- 송출 채널을 폭 52px 열에 타일(이름 글자 + 상태)로 나열하고 상세는 클릭 시 팝오버로 여는 UI(Phase 12, D-93). 웹 비유: 사이드 아이콘 바 + 팝오버. 영상 위에 열리는 팝오버는 사각형을 등록해 네이티브 미리보기에서 잘라낸다.

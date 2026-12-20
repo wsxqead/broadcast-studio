@@ -1,38 +1,122 @@
+import { useState } from 'react';
 import { useApp } from '../app/context';
 import { PRODUCT_VERSION } from '../app/product';
 import { BrandMark } from '../brand/BrandMark';
 import { BRAND_NAME_EN, BRAND_NAME_KO } from '../brand/brand';
-import { useT } from '../i18n';
+import { useT, type Lang, type MessageKey } from '../i18n';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
+import { Checkbox, Field, Select } from './ui/Field';
+import { Tabs } from './ui/Tabs';
+import type { Theme } from './TopBar';
 
-export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const { state } = useApp();
+type SettingsTab = 'general' | 'video' | 'output' | 'audio' | 'tools' | 'system';
+const SETTINGS_TABS: readonly SettingsTab[] = ['general', 'video', 'output', 'audio', 'tools', 'system'];
+
+/**
+ * Settings hub (Phase 12): groups every setting by function. Values that have
+ * an editor (profile, channels, recording, audio devices, shortcuts, docks,
+ * OBS import) open it from here; nothing is edited twice.
+ */
+export function SettingsDialog({
+  onClose,
+  theme,
+  onTheme,
+  lang,
+  onLang,
+  onObsImport,
+}: {
+  onClose: () => void;
+  theme: Theme;
+  onTheme: (t: Theme) => void;
+  lang: Lang;
+  onLang: (l: Lang) => void;
+  onObsImport: () => void;
+}) {
+  const { state, openConfig, openHotkeys, openDocks, previewEnabled, setPreviewEnabled } = useApp();
   const t = useT();
+  const [tab, setTab] = useState<SettingsTab>('general');
   const v = state.video;
+  const profile = state.config?.items.profile.find((p) => p.id === state.config?.activeProfileId) as
+    | { recordingPresetId?: string; audioPresetId?: string }
+    | undefined;
+  const link = (label: string, onClick: () => void) => (
+    <div>
+      <Button onClick={onClick}>{label}</Button>
+    </div>
+  );
   return (
-    <Dialog title={t('settings.title')} actions={<Button onClick={onClose}>{t('settings.close')}</Button>}>
-      <p className="muted small">{t('settings.readonly')}</p>
-      <h4>{t('settings.video')}</h4>
-      <p className="mono small">{v ? `${v.baseWidth}×${v.baseHeight} @ ${v.fps} fps · ${state.capabilities?.videoEncoder ?? ''}` : '-'}</p>
-      <h4>{t('settings.outputs')}</h4>
-      <ul className="small mono">
-        {state.outputOrder.map((id) => {
-          const o = state.outputs[id];
-          return (
-            <li key={id}>
-              {o.name}: rtmp://{o.server}/live · {o.profile} · key: ••••••
-            </li>
-          );
-        })}
-      </ul>
-      <h4>{t('settings.recording')}</h4>
-      <p className="mono small">{state.recording?.path || '-'}</p>
-      <h4>{t('settings.runtime')}</h4>
-      <p className="mono small">
-        protocol v{state.info?.protocol} · {state.info?.mode} · browser source {state.capabilities?.browserSource ? 'on' : 'off'} · QApplication{' '}
-        {state.capabilities?.qtApplication ? 'on' : 'off'}
-      </p>
+    <Dialog title={t('settings.title')} className="settings" actions={<Button onClick={onClose}>{t('settings.close')}</Button>}>
+      <Tabs
+        idBase="settings"
+        label={t('settings.title')}
+        value={tab}
+        onChange={(id) => setTab(id as SettingsTab)}
+        items={SETTINGS_TABS.map((k) => ({ id: k, label: t(`settings.tab.${k}` as MessageKey) }))}
+      />
+      <div className="settings__panel" role="tabpanel" id="settings-panel" data-testid="settings-panel">
+        {tab === 'general' && (
+          <>
+            <Field label={t('settings.theme')}>
+              {(p) => (
+                <Select {...p} value={theme} onChange={(e) => onTheme(e.target.value as Theme)}>
+                  <option value="dark">{t('menu.theme.dark')}</option>
+                  <option value="light">{t('menu.theme.light')}</option>
+                </Select>
+              )}
+            </Field>
+            <Field label={t('settings.language')}>
+              {(p) => (
+                <Select {...p} value={lang} onChange={(e) => onLang(e.target.value as Lang)}>
+                  <option value="ko">{t('menu.lang.ko')}</option>
+                  <option value="en">{t('menu.lang.en')}</option>
+                </Select>
+              )}
+            </Field>
+            <Checkbox checked={previewEnabled} onChange={(e) => setPreviewEnabled(e.target.checked)} label={t('menu.preview')} />
+          </>
+        )}
+        {tab === 'video' && (
+          <>
+            <p className="mono small">{v ? `${v.baseWidth}×${v.baseHeight} @ ${v.fps} fps · ${state.capabilities?.videoEncoder ?? ''}` : '-'}</p>
+            <p className="small muted">{t('settings.videoHint')}</p>
+            {link(t('settings.openProfile'), () => openConfig('profile', state.config?.activeProfileId))}
+          </>
+        )}
+        {tab === 'output' && (
+          <>
+            <ul className="small mono">
+              {state.outputOrder.length === 0 && <li>{t('settings.noOutputs')}</li>}
+              {state.outputOrder.map((id) => {
+                const o = state.outputs[id];
+                return (
+                  <li key={id}>
+                    {o.name}: {o.server} · {o.profile} · key: ••••••
+                  </li>
+                );
+              })}
+            </ul>
+            {link(t('settings.openStream'), () => openConfig('streamPreset'))}
+            <p className="mono small">{state.recording?.path || '-'}</p>
+            {link(t('settings.openRecording'), () => openConfig('recordingPreset', profile?.recordingPresetId))}
+          </>
+        )}
+        {tab === 'audio' && link(t('settings.openAudio'), () => openConfig('audioPreset', profile?.audioPresetId))}
+        {tab === 'tools' && (
+          <>
+            {link(t('settings.openHotkeys'), openHotkeys)}
+            {link(t('settings.openDocks'), () => openDocks())}
+            {link(t('settings.openObs'), onObsImport)}
+            {link(t('settings.openManager'), () => openConfig('profile'))}
+          </>
+        )}
+        {tab === 'system' && (
+          <p className="mono small">
+            protocol v{state.info?.protocol} · {state.info?.mode} · browser source {state.capabilities?.browserSource ? 'on' : 'off'} · QApplication{' '}
+            {state.capabilities?.qtApplication ? 'on' : 'off'}
+          </p>
+        )}
+      </div>
     </Dialog>
   );
 }

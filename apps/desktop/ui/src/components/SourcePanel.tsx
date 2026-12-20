@@ -5,7 +5,7 @@ import type { SceneItem } from '../protocol/types';
 import { AddSourceDialog } from './AddSourceDialog';
 import { DEV_SHOT_EVENT } from '../app/devEvents';
 import { Badge } from './ui/Badge';
-import { Button } from './ui/Button';
+import { IconButton } from './ui/IconButton';
 import { ContextMenu, type MenuItem } from './ui/Menu';
 import { Panel } from './ui/Panel';
 import { ConfirmDialog, NameDialog } from './ui/Prompt';
@@ -80,39 +80,17 @@ export function SourcePanel() {
 
   const actions = (
     <span className="panel-tools">
-      <Button small title={t('sources.add')} aria-label={t('sources.add')} disabled={!ready} onClick={() => setDialog({ kind: 'add' })}>
-        +
-      </Button>
-      <Button
+      <IconButton icon="plus" label={t('sources.add')} small variant="default" disabled={!ready} onClick={() => setDialog({ kind: 'add' })} />
+      <IconButton icon="settings" label={t('sources.properties')} small disabled={!ready || !selected || selected.isScene} onClick={() => selected && editSource(selected.sourceId)} />
+      <IconButton icon="chevron-up" label={t('sources.moveUp')} small disabled={!ready || index <= 0} onClick={() => selected && move(selected, index - 1)} />
+      <IconButton
+        icon="chevron-down"
+        label={t('sources.moveDown')}
         small
-        title={t('sources.remove')}
-        aria-label={t('sources.remove')}
-        disabled={!ready || !selected}
-        onClick={() => selected && setDialog({ kind: 'remove', item: selected })}
-      >
-        −
-      </Button>
-      <Button
-        small
-        title={t('sources.properties')}
-        aria-label={t('sources.properties')}
-        disabled={!ready || !selected || selected.isScene}
-        onClick={() => selected && editSource(selected.sourceId)}
-      >
-        ⚙
-      </Button>
-      <Button small title={t('sources.moveUp')} aria-label={t('sources.moveUp')} disabled={!ready || index <= 0} onClick={() => selected && move(selected, index - 1)}>
-        ▲
-      </Button>
-      <Button
-        small
-        title={t('sources.moveDown')}
-        aria-label={t('sources.moveDown')}
         disabled={!ready || index < 0 || index >= items.length - 1}
         onClick={() => selected && move(selected, index + 1)}
-      >
-        ▼
-      </Button>
+      />
+      <IconButton icon="trash" label={t('sources.remove')} small disabled={!ready || !selected} onClick={() => selected && setDialog({ kind: 'remove', item: selected })} />
     </span>
   );
 
@@ -133,8 +111,8 @@ export function SourcePanel() {
             }}
           >
             <div className="source__text">
-              <div className="source__name">{it.name}</div>
-              <div className="source__type small muted">
+              <span className="source__name">{it.name}</span>
+              <span className="source__type small muted">
                 {it.isScene ? t('sources.nestedScene') : it.typeName}
                 {it.hasAudio && !it.isScene && (
                   <>
@@ -150,31 +128,28 @@ export function SourcePanel() {
                     </span>
                   </>
                 )}
-              </div>
+              </span>
             </div>
-            <Button
+            <IconButton
+              icon={it.locked ? 'lock' : 'unlock'}
+              label={`${it.locked ? t('sources.unlock') : t('sources.lock')} — ${t('sources.lockedHint')}`}
               small
-              aria-pressed={it.locked}
-              title={`${it.locked ? t('sources.unlock') : t('sources.lock')} — ${t('sources.lockedHint')}`}
-              aria-label={it.locked ? t('sources.unlock') : t('sources.lock')}
+              active={it.locked}
               onClick={(e) => {
                 e.stopPropagation();
                 void run('source.setLocked', { sceneId, itemId: it.itemId, locked: !it.locked });
               }}
-            >
-              {it.locked ? '🔒' : '🔓'}
-            </Button>
-            <Button
+            />
+            <IconButton
+              icon={it.visible ? 'eye' : 'eye-off'}
+              label={it.visible ? t('sources.hide') : t('sources.show')}
               small
-              aria-pressed={it.visible}
-              title={it.visible ? t('sources.hide') : t('sources.show')}
+              active={it.visible}
               onClick={(e) => {
                 e.stopPropagation();
                 void run('source.setVisible', { sceneId, itemId: it.itemId, visible: !it.visible });
               }}
-            >
-              {it.visible ? t('sources.visible') : t('sources.hidden')}
-            </Button>
+            />
           </li>
         ))}
       </ul>

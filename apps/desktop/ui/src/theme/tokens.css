@@ -87,9 +87,11 @@
   --size-switch-w: 30px;
   --size-switch-h: 16px;
   --size-brand-mark: 20px;
-  --size-sidebar: 260px;
-  --size-outputs: 380px;
-  --size-bottom: 240px;
+  --size-sidebar: 240px;
+  --size-rail: 60px; /* channel rail (Phase 12) */
+  --size-rail-icon: 32px;
+  --size-rail-detail: 320px;
+  --size-bottom: 188px;
   --size-meter: 6px;
   --size-dot: 8px;
   --size-splitter: 8px;

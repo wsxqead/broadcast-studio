@@ -66,7 +66,12 @@ export function Menu({
   items,
   open,
   onOpenChange,
+  title,
+  align = 'start',
 }: {
+  title?: string;
+  /** `end`: the list's right edge meets the trigger's (menus at the right end of a bar). */
+  align?: 'start' | 'end';
   label: ReactNode;
   items: MenuItem[];
   open: boolean;
@@ -78,11 +83,11 @@ export function Menu({
   useOcclusion(listRef, open); // keeps the list visible above the native preview
   return (
     <div className="ui-menu" ref={ref}>
-      <button type="button" className="ui-menu__trigger" aria-expanded={open} onClick={() => onOpenChange(!open)}>
+      <button type="button" className="ui-menu__trigger" title={title} aria-expanded={open} onClick={() => onOpenChange(!open)}>
         {label}
       </button>
       {open && (
-        <div className="ui-menu__list" role="menu" ref={listRef} data-testid="menu-list">
+        <div className={`ui-menu__list${align === 'end' ? ' ui-menu__list--end' : ''}`} role="menu" ref={listRef} data-testid="menu-list">
           <MenuList items={items} onClose={() => onOpenChange(false)} />
         </div>
       )}

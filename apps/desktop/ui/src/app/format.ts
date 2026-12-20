@@ -28,3 +28,11 @@ export function formatDb(db: number): string {
   if (!Number.isFinite(db) || db <= -96) return '-∞ dB';
   return `${db.toFixed(1)} dB`;
 }
+
+/** Up to two letters for a channel tile, from the channel's name (no third-party platform logos are bundled). */
+export function channelMonogram(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '?';
+  const letters = words.length > 1 ? [[...words[0]][0], [...words[1]][0]] : [...words[0]].slice(0, 2);
+  return letters.join('').toUpperCase();
+}

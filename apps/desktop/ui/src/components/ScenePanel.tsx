@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useApp } from '../app/context';
 import { useT } from '../i18n';
 import type { SceneInfo } from '../protocol/types';
-import { Button } from './ui/Button';
+import { IconButton } from './ui/IconButton';
 import { ContextMenu, type MenuItem } from './ui/Menu';
 import { Panel } from './ui/Panel';
 import { ConfirmDialog, NameDialog } from './ui/Prompt';
@@ -109,30 +109,22 @@ export function ScenePanel() {
 
   const panelTools = (
     <span className="panel-tools">
-      <Button small title={t('scenes.add')} aria-label={t('scenes.add')} disabled={!ready} onClick={() => setDialog({ kind: 'add' })}>
-        +
-      </Button>
-      <Button
+      <IconButton icon="plus" label={t('scenes.add')} small variant="default" disabled={!ready} onClick={() => setDialog({ kind: 'add' })} />
+      <IconButton icon="chevron-up" label={t('scenes.moveUp')} small disabled={!ready || !current || list[0]?.id === currentId} onClick={() => current && move(current, -1)} />
+      <IconButton
+        icon="chevron-down"
+        label={t('scenes.moveDown')}
         small
-        title={t('scenes.remove')}
-        aria-label={t('scenes.remove')}
-        disabled={!ready || !current || list.length <= 1}
-        onClick={() => current && setDialog({ kind: 'remove', scene: current })}
-      >
-        −
-      </Button>
-      <Button small title={t('scenes.moveUp')} aria-label={t('scenes.moveUp')} disabled={!ready || !current || list[0]?.id === currentId} onClick={() => current && move(current, -1)}>
-        ▲
-      </Button>
-      <Button
-        small
-        title={t('scenes.moveDown')}
-        aria-label={t('scenes.moveDown')}
         disabled={!ready || !current || list[list.length - 1]?.id === currentId}
         onClick={() => current && move(current, 1)}
-      >
-        ▼
-      </Button>
+      />
+      <IconButton
+        icon="trash"
+        label={t('scenes.remove')}
+        small
+        disabled={!ready || !current || list.length <= 1}
+        onClick={() => current && setDialog({ kind: 'remove', scene: current })}
+      />
     </span>
   );
 

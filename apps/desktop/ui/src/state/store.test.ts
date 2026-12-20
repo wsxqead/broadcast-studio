@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OutputInfo } from '../protocol/types';
-import { activeOutputCount, initialState, mergeOutput, reducer, replaceOutputs } from './store';
+import { activeOutputCount, broadcastSummary, initialState, mergeOutput, reducer, replaceOutputs } from './store';
 
 const out = (over: Partial<OutputInfo>): OutputInfo => ({
   id: 'A',
@@ -96,5 +96,28 @@ describe('studio mode state (Phase 6.1)', () => {
       data: { scenes, currentSceneId: 'a', sources: { sceneId: 'a', items: [] } },
     });
     expect(s.scenes?.studio).toBeUndefined();
+  });
+});
+
+describe('broadcastSummary (top bar controls, Phase 12)', () => {
+  const withOutputs = (list: OutputInfo[]) => reducer(initialState, { type: 'event', event: 'output.stats', data: { outputs: list } } as never);
+  it('is empty without outputs', () => {
+    const b = broadcastSummary(initialState);
+    expect(b).toMatchObject({ total: 0, active: 0, streaming: 0, elapsedS: 0 });
+  });
+  it('counts each phase and takes the longest uptime of outputs on air', () => {
+    const s = withOutputs([
+      out({ id: 'A', state: 'Streaming', uptimeS: 120 }),
+      out({ id: 'B', state: 'Reconnecting', uptimeS: 300 }),
+      out({ id: 'C', state: 'Connecting', uptimeS: 0 }),
+      out({ id: 'D', state: 'Stopping', uptimeS: 999 }),
+      out({ id: 'E', state: 'Failed' }),
+      out({ id: 'F', state: 'Idle' }),
+    ]);
+    const b = broadcastSummary(s);
+    expect(b).toMatchObject({ total: 6, streaming: 1, reconnecting: 1, connecting: 1, stopping: 1, failed: 1, active: 3, elapsedS: 300 });
+  });
+  it('does not count a stopping output as something stop would end', () => {
+    expect(broadcastSummary(withOutputs([out({ id: 'A', state: 'Stopping', uptimeS: 50 })])).active).toBe(0);
   });
 });

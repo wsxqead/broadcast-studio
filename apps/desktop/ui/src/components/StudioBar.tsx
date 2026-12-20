@@ -10,7 +10,7 @@ import { Tooltip } from './ui/Tooltip';
  * In studio mode the native preview window shows Preview (left) and Program
  * (right); the labels row matches its two halves.
  */
-export function StudioBar() {
+function useStudio() {
   const { state, actions } = useApp();
   const t = useT();
   const studio = state.scenes?.studio;
@@ -20,58 +20,62 @@ export function StudioBar() {
   const same = !!studio && studio.previewSceneId === studio.programSceneId;
   const names = (id?: string) => state.scenes?.scenes.find((s) => s.id === id)?.name ?? '';
   const sharedNames = studio?.shared.map((s) => s.name).join(', ') ?? '';
+  return { state, actions, t, studio, enabled, ready, transitioning, same, names, sharedNames };
+}
 
+
+/** Studio mode switch, transition button and swap option: sit in the preview header (Phase 12: no extra row). */
+export function StudioControls() {
+  const { actions, t, studio, enabled, ready, transitioning, same } = useStudio();
   return (
-    <div className="studio" data-testid="studio-bar">
-      <div className="studio__row">
-        <Tooltip text={t('studio.toggleHint')}>
-          <Button small aria-pressed={enabled} disabled={!ready} data-testid="studio-toggle" onClick={() => void actions.studioSetEnabled(!enabled)}>
-            {t('studio.toggle')}
-          </Button>
-        </Tooltip>
-        {enabled && (
-          <>
-            <Tooltip text={same ? t('reason.same_scene') : t('studio.transitionHint')}>
-              <Button
-                small
-                variant="primary"
-                disabled={!ready || transitioning || same}
-                data-testid="studio-transition"
-                onClick={() => void actions.studioTransition()}
-              >
-                {transitioning ? t('transition.running') : t('studio.transition')}
-              </Button>
-            </Tooltip>
-            <Tooltip text={t('studio.swapHint')}>
-              <label className="small studio__swap">
-                <input type="checkbox" checked={!!studio?.swap} disabled={!ready} onChange={(e) => void actions.studioSetSwap(e.target.checked)} />
-                {t('studio.swap')}
-              </label>
-            </Tooltip>
-          </>
-        )}
-      </div>
-      {enabled && studio && (
+    <span className="studio__row" data-testid="studio-bar">
+      <Tooltip text={t('studio.toggleHint')}>
+        <Button small aria-pressed={enabled} disabled={!ready} data-testid="studio-toggle" onClick={() => void actions.studioSetEnabled(!enabled)}>
+          {t('studio.toggle')}
+        </Button>
+      </Tooltip>
+      {enabled && (
         <>
-          <div className="studio__labels small">
-            <span className="studio__label studio__label--preview" data-testid="studio-preview-name">
-              {t('studio.preview')}: <strong>{names(studio.previewSceneId)}</strong>
-            </span>
-            <span className="studio__label studio__label--program" data-testid="studio-program-name">
-              {t('studio.program')}: <strong>{names(studio.programSceneId)}</strong>
-            </span>
-          </div>
-          {studio.live && (
-            <div className="studio__warn small" role="status" data-testid="studio-live">
-              {t('studio.live')}
-            </div>
-          )}
-          {!studio.live && studio.sharedCount > 0 && (
-            <div className="studio__warn small" role="status" data-testid="studio-shared">
-              {t('studio.shared', { n: studio.sharedCount, names: sharedNames + (studio.sharedCount > studio.shared.length ? '…' : '') })}
-            </div>
-          )}
+          <Tooltip text={same ? t('reason.same_scene') : t('studio.transitionHint')}>
+            <Button small variant="primary" disabled={!ready || transitioning || same} data-testid="studio-transition" onClick={() => void actions.studioTransition()}>
+              {transitioning ? t('transition.running') : t('studio.transition')}
+            </Button>
+          </Tooltip>
+          <Tooltip text={t('studio.swapHint')}>
+            <label className="small studio__swap">
+              <input type="checkbox" checked={!!studio?.swap} disabled={!ready} onChange={(e) => void actions.studioSetSwap(e.target.checked)} />
+              {t('studio.swap')}
+            </label>
+          </Tooltip>
         </>
+      )}
+    </span>
+  );
+}
+
+/** Preview / Program names above the two halves of the native preview, and the warnings about shared edits. */
+export function StudioStatus() {
+  const { t, studio, enabled, names, sharedNames } = useStudio();
+  if (!enabled || !studio) return null;
+  return (
+    <div className="studio" data-testid="studio-status">
+      <div className="studio__labels small">
+        <span className="studio__label studio__label--preview" data-testid="studio-preview-name">
+          <span className="studio__tag studio__tag--preview">{t('studio.previewTag')}</span> <strong>{names(studio.previewSceneId)}</strong>
+        </span>
+        <span className="studio__label studio__label--program" data-testid="studio-program-name">
+          <span className="studio__tag studio__tag--program">{t('studio.programTag')}</span> <strong>{names(studio.programSceneId)}</strong>
+        </span>
+      </div>
+      {studio.live && (
+        <div className="studio__warn small" role="status" data-testid="studio-live">
+          {t('studio.live')}
+        </div>
+      )}
+      {!studio.live && studio.sharedCount > 0 && (
+        <div className="studio__warn small" role="status" data-testid="studio-shared">
+          {t('studio.shared', { n: studio.sharedCount, names: sharedNames + (studio.sharedCount > studio.shared.length ? '…' : '') })}
+        </div>
       )}
     </div>
   );

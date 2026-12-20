@@ -4,8 +4,10 @@ import { clipRects, PREVIEW_POINTER_DOWN, useOcclusions } from '../app/occlusion
 import { useT } from '../i18n';
 import { TRANSFORM_ACTIONS, type TransformAction } from '../protocol/types';
 import { Button } from './ui/Button';
+import { Icon } from './ui/Icon';
+import { IconButton } from './ui/IconButton';
 import { ContextMenu, type MenuItem } from './ui/Menu';
-import { StudioBar } from './StudioBar';
+import { StudioControls, StudioStatus } from './StudioBar';
 import { Panel } from './ui/Panel';
 import { Tooltip } from './ui/Tooltip';
 
@@ -132,38 +134,51 @@ export function PreviewArea() {
       <Button small aria-pressed={!!ed?.snap} title={t('editor.snapHint')} disabled={!ready} onClick={() => void run('editor.set', { snap: !ed?.snap })}>
         {t('editor.snap')}
       </Button>
-      <Button
+      <IconButton
+        icon="undo"
         small
-        aria-label={t('editor.undo')}
-        title={ed?.canUndo ? t('editor.undoWhat', { d: opLabel(ed.undoLabel) }) : t('editor.undo')}
+        label={ed?.canUndo ? t('editor.undoWhat', { d: opLabel(ed.undoLabel) }) : t('editor.undo')}
         disabled={!ready || !ed?.canUndo}
         onClick={() => void run('editor.undo')}
-      >
-        ↶
-      </Button>
-      <Button
+      />
+      <IconButton
+        icon="redo"
         small
-        aria-label={t('editor.redo')}
-        title={ed?.canRedo ? t('editor.redoWhat', { d: opLabel(ed.redoLabel) }) : t('editor.redo')}
+        label={ed?.canRedo ? t('editor.redoWhat', { d: opLabel(ed.redoLabel) }) : t('editor.redo')}
         disabled={!ready || !ed?.canRedo}
         onClick={() => void run('editor.redo')}
-      >
-        ↷
-      </Button>
+      />
       <Tooltip text={t('editor.help')}>
         <span className="small editor-tools__selection" data-testid="editor-selection">
-          {selected ? `${t('editor.selected', { name: selected.name })}${selected.locked ? ` 🔒 ${t('sources.locked')}` : ''}` : t('editor.none')}
+          {selected ? (
+            <>
+              {t('editor.selected', { name: selected.name })}
+              {selected.locked && (
+                <>
+                  {' '}
+                  <Icon name="lock" size={12} label={t('sources.locked')} />
+                </>
+              )}
+            </>
+          ) : (
+            t('editor.none')
+          )}
         </span>
       </Tooltip>
     </span>
   );
   return (
     <Panel
-      title={t('preview.title')}
+      title={
+        <span className="preview-head">
+          {t('preview.title')}
+          <StudioControls />
+        </span>
+      }
       className="area-preview"
       bodyClassName="preview__body"
       actions={
-        <span className="editor-tools">
+        <span className="preview-actions">
           {editorTools}
           <Tooltip text={t('preview.infoHint')}>
             <span className="small muted mono">
@@ -174,7 +189,7 @@ export function PreviewArea() {
         </span>
       }
     >
-      <StudioBar />
+      <StudioStatus />
       <div
         ref={ref}
         className="preview__slot"

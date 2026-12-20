@@ -2,7 +2,10 @@ import { useState, type ReactNode } from 'react';
 import { PRODUCT_VERSION } from '../app/product';
 import { BrandLockup } from '../brand/BrandMark';
 import { useT, type Lang } from '../i18n';
+import { Icon } from './ui/Icon';
 import type { ConfigDoc, DockInfo } from '../protocol/types';
+import { BroadcastBar } from './BroadcastBar';
+import { IconButton } from './ui/IconButton';
 import { Menu } from './ui/Menu';
 
 export type Theme = 'dark' | 'light';
@@ -53,8 +56,8 @@ export function TopBar(props: {
           open={open === 'file'}
           onOpenChange={setter('file')}
           items={[
-            { label: t('cfg.open'), onSelect: props.onConfig },
             { label: t('menu.settings'), onSelect: props.onSettings },
+            { label: t('cfg.open'), onSelect: props.onConfig },
             { label: t('menu.hotkeys'), onSelect: props.onHotkeys },
             { label: t('menu.obsImport'), onSelect: props.onObsImport, separator: true },
             { label: t('menu.quit'), onSelect: props.onQuit, separator: true },
@@ -77,6 +80,9 @@ export function TopBar(props: {
         />
         <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.update'), onSelect: props.onUpdate }, { label: t('menu.about'), onSelect: props.onAbout, separator: true }]} />
       </nav>
+      <span className="topbar__spacer" />
+      <BroadcastBar />
+      <span className="topbar__spacer" />
       {props.children}
       <div className="profile-switch">
         <span className="small muted">{t('profile.label')}</span>
@@ -94,6 +100,28 @@ export function TopBar(props: {
             { label: t('cfg.open'), separator: true, onSelect: props.onConfig },
           ]}
         />
+      </div>
+      <div className="topbar__tools">
+        <IconButton
+          icon={props.previewEnabled ? 'eye' : 'eye-off'}
+          label={t('tools.preview')}
+          active={props.previewEnabled}
+          onClick={() => props.onPreview(!props.previewEnabled)}
+          data-testid="tool-preview"
+        />
+        <Menu
+          label={<Icon name="panel" size={16} label={t('tools.docks')} />}
+          title={t('tools.docks')}
+          align="end"
+          open={open === 'docks'}
+          onOpenChange={setter('docks')}
+          items={[
+            ...props.docks.map((d) => ({ label: d.name, checked: d.visible, onSelect: () => props.onDock(d.id, !d.visible) })),
+            { label: t('menu.docks'), separator: props.docks.length > 0, onSelect: props.onDocks },
+          ]}
+        />
+        <IconButton icon={props.theme === 'dark' ? 'sun' : 'moon'} label={t('tools.theme')} onClick={() => props.onTheme(props.theme === 'dark' ? 'light' : 'dark')} data-testid="tool-theme" />
+        <IconButton icon="settings" label={t('tools.settings')} onClick={props.onSettings} data-testid="tool-settings" />
       </div>
     </header>
   );

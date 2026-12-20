@@ -253,3 +253,47 @@ export function activeOutputCount(state: AppState): number {
     return s === 'Streaming' || s === 'Reconnecting' || s === 'Connecting' || s === 'Starting';
   }).length;
 }
+
+/** Counts of the outputs by phase, for the always-visible broadcast controls (Phase 12). Derived only from engine state. */
+export interface BroadcastSummary {
+  total: number;
+  streaming: number;
+  connecting: number;
+  reconnecting: number;
+  stopping: number;
+  failed: number;
+  /** Outputs a "stop" would end: connecting, streaming or reconnecting. */
+  active: number;
+  /** Longest uptime among the outputs that are on air (the engine has no separate broadcast clock). */
+  elapsedS: number;
+}
+
+export function broadcastSummary(state: AppState): BroadcastSummary {
+  const r: BroadcastSummary = { total: state.outputOrder.length, streaming: 0, connecting: 0, reconnecting: 0, stopping: 0, failed: 0, active: 0, elapsedS: 0 };
+  for (const id of state.outputOrder) {
+    const o = state.outputs[id];
+    if (!o) continue;
+    switch (o.state) {
+      case 'Streaming':
+        r.streaming += 1;
+        r.elapsedS = Math.max(r.elapsedS, o.uptimeS);
+        break;
+      case 'Starting':
+      case 'Connecting':
+        r.connecting += 1;
+        break;
+      case 'Reconnecting':
+        r.reconnecting += 1;
+        r.elapsedS = Math.max(r.elapsedS, o.uptimeS);
+        break;
+      case 'Stopping':
+        r.stopping += 1;
+        break;
+      case 'Failed':
+        r.failed += 1;
+        break;
+    }
+  }
+  r.active = r.streaming + r.connecting + r.reconnecting;
+  return r;
+}

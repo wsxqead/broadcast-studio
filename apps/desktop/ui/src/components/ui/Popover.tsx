@@ -11,12 +11,17 @@ export function Popover({
   onClose,
   label,
   children,
+  placement = 'below',
+  className = '',
 }: {
   /** Element the popover hangs from (its rectangle is read when it opens). */
   anchor: HTMLElement | null;
   onClose: () => void;
   label: string;
   children: ReactNode;
+  /** `left`: beside the nearest `[data-popover-edge]` ancestor (a side rail), top aligned to the anchor. */
+  placement?: 'below' | 'left';
+  className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -24,10 +29,16 @@ export function Popover({
     if (!el || !anchor) return;
     const a = anchor.getBoundingClientRect();
     const r = el.getBoundingClientRect();
+    if (placement === 'left') {
+      const edge = anchor.closest<HTMLElement>('[data-popover-edge]')?.getBoundingClientRect() ?? a;
+      el.style.left = `${Math.max(0, edge.left - r.width - 4)}px`;
+      el.style.top = `${Math.max(0, Math.min(a.top, window.innerHeight - r.height - 4))}px`;
+      return;
+    }
     el.style.left = `${Math.max(0, Math.min(a.left, window.innerWidth - r.width))}px`;
     const below = a.bottom + 2;
     el.style.top = `${below + r.height > window.innerHeight ? Math.max(0, a.top - r.height - 2) : below}px`;
-  }, [anchor]);
+  }, [anchor, placement]);
   useOcclusion(ref, true);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -49,7 +60,7 @@ export function Popover({
     };
   }, [anchor, onClose]);
   return (
-    <div className="ui-popover" role="dialog" aria-label={label} ref={ref} data-testid="popover">
+    <div className={`ui-popover${className ? ` ${className}` : ''}`} role="dialog" aria-label={label} ref={ref} data-testid="popover">
       {children}
     </div>
   );

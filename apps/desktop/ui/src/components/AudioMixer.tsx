@@ -6,6 +6,7 @@ import type { AudioChannel } from '../protocol/types';
 import { useLevel } from '../state/levels';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
+import { IconButton } from './ui/IconButton';
 import { ContextMenu, type MenuItem } from './ui/Menu';
 import { Meter } from './ui/Meter';
 import { Panel } from './ui/Panel';
@@ -47,7 +48,7 @@ function Channel({ ch, onMenu }: { ch: AudioChannel; onMenu: (ch: AudioChannel, 
   const value = draft ?? engineDb;
   const name = channelLabel(t, ch);
   return (
-    <div className="mixer__channel" data-channel={ch.id}>
+    <div className={`mixer__channel${ch.muted ? ' mixer__channel--muted' : ''}`} data-channel={ch.id}>
       <div className="mixer__head">
         <span className="mixer__name" title={ch.device?.name || ch.name}>
           {name}
@@ -58,47 +59,47 @@ function Channel({ ch, onMenu }: { ch: AudioChannel; onMenu: (ch: AudioChannel, 
           </Badge>
         )}
         {!ch.active && !ch.role && <Badge>{t('audio.inactive')}</Badge>}
-        {ch.muted && <Badge tone="danger">{t('audio.muted')}</Badge>}
         {ch.monitoring && <Badge tone="info">{t('audio.monitoringOn')}</Badge>}
         {ch.filters > 0 && <Badge>{t('audio.filterCount', { n: ch.filters })}</Badge>}
-        <span className="grow" />
-        <span className="small mono muted">{formatDb(ch.volumeDb)}</span>
-        <button
-          type="button"
-          className="mixer__more"
-          aria-label={t('audio.menu', { name })}
-          title={t('audio.menu', { name })}
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            onMenu(ch, r.left, r.bottom);
-          }}
-        >
-          ⋮
-        </button>
       </div>
-      <Meter magnitudeDb={level.magnitudeL} peakDb={level.peakL} label={`${name} L`} />
-      <Meter magnitudeDb={level.magnitudeR} peakDb={level.peakR} label={`${name} R`} />
-      <div className="mixer__controls">
-        <input
-          className="ui-slider"
-          type="range"
-          min={SLIDER_MIN_DB}
-          max={0}
-          step={0.5}
-          value={value}
-          aria-label={`${name} ${t('audio.volume')}`}
-          onChange={(e) => {
-            const db = Number(e.target.value);
-            setDraft(db);
-            send(db);
-          }}
-          onPointerUp={() => setDraft(null)}
-          onBlur={() => setDraft(null)}
-        />
-        <Button small variant={ch.muted ? 'danger' : 'default'} onClick={() => void actions.audioSetMuted(ch.id, !ch.muted)}>
-          {ch.muted ? t('audio.unmute') : t('audio.mute')}
-        </Button>
+      <div className="mixer__meters">
+        <Meter magnitudeDb={level.magnitudeL} peakDb={level.peakL} label={`${name} L`} />
+        <Meter magnitudeDb={level.magnitudeR} peakDb={level.peakR} label={`${name} R`} />
       </div>
+      <input
+        className="ui-slider mixer__slider"
+        type="range"
+        min={SLIDER_MIN_DB}
+        max={0}
+        step={0.5}
+        value={value}
+        aria-label={`${name} ${t('audio.volume')}`}
+        onChange={(e) => {
+          const db = Number(e.target.value);
+          setDraft(db);
+          send(db);
+        }}
+        onPointerUp={() => setDraft(null)}
+        onBlur={() => setDraft(null)}
+      />
+      <span className="small mono muted mixer__db">{formatDb(ch.volumeDb)}</span>
+      <IconButton
+        icon={ch.muted ? 'speaker-off' : 'speaker'}
+        label={ch.muted ? t('audio.unmute') : t('audio.mute')}
+        small
+        variant={ch.muted ? 'danger' : 'ghost'}
+        active={ch.muted}
+        onClick={() => void actions.audioSetMuted(ch.id, !ch.muted)}
+      />
+      <IconButton
+        icon="more"
+        label={t('audio.menu', { name })}
+        small
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          onMenu(ch, r.left, r.bottom);
+        }}
+      />
     </div>
   );
 }

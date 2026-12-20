@@ -431,11 +431,13 @@ export function App() {
               onPref={layout.update}
               docks={state.docks?.docks ?? []}
               onManage={openDocks}
-              workspace={<Workspace prefs={layout.prefs} onPref={layout.update} onOpenSettings={() => setDialog('settings')} />}
+              workspace={<Workspace prefs={layout.prefs} onPref={layout.update} />}
             />
           )}
           <StatusBar />
-          {dialog === 'settings' && <SettingsDialog onClose={() => setDialog(null)} />}
+          {dialog === 'settings' && (
+            <SettingsDialog onClose={() => setDialog(null)} theme={theme} onTheme={setTheme} lang={lang} onLang={setLang} onObsImport={() => setDialog('obsImport')} />
+          )}
           {dialog === 'update' && <UpdateDialog onClose={() => setDialog(null)} />}
           {crash && dialog === null && <CrashNoticeDialog info={crash} onClose={() => setCrash(null)} />}
           {dialog === 'about' && <AboutDialog onClose={() => setDialog(null)} />}

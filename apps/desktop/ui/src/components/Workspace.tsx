@@ -2,8 +2,7 @@ import { type CSSProperties } from 'react';
 import { type LayoutKey, type LayoutPrefs } from '../app/layoutPrefs';
 import { useT } from '../i18n';
 import { AudioMixer } from './AudioMixer';
-import { ControlBar } from './ControlBar';
-import { OutputPanel } from './OutputPanel';
+import { ChannelRail } from './ChannelRail';
 import { PreviewArea } from './PreviewArea';
 import { ScenePanel } from './ScenePanel';
 import { SourcePanel } from './SourcePanel';
@@ -16,24 +15,22 @@ function measure(handle: HTMLElement, selector: string, axis: 'width' | 'height'
 }
 
 /**
- * Development layout (Cycle 1): scenes/sources | preview/mixer | outputs/controls,
- * with splitters. Sizes come from the design tokens unless the user dragged
+ * Workspace (Phase 12): scenes/sources | preview over mixer | compact channel
+ * rail, with splitters. Broadcast and recording controls live in the top bar. Sizes come from the design tokens unless the user dragged
  * a splitter (LayoutPrefs). Layout only: no engine or state logic here.
  */
 export function Workspace({
   prefs,
   onPref,
-  onOpenSettings,
 }: {
   prefs: LayoutPrefs;
   onPref: (key: LayoutKey, value: number | undefined) => void;
-  onOpenSettings: () => void;
 }) {
   const t = useT();
 
   // A drag starts from the panel's current size: start ± distance.
   const px =
-    (key: 'left' | 'right' | 'bottom', selector: string, axis: 'width' | 'height', sign: 1 | -1): DragStart =>
+    (key: 'left' | 'bottom', selector: string, axis: 'width' | 'height', sign: 1 | -1): DragStart =>
     (handle) => {
       const start = measure(handle, selector, axis);
       return (d) => onPref(key, start + sign * d);
@@ -46,7 +43,6 @@ export function Workspace({
 
   const style = {
     ...(prefs.left !== undefined && { '--layout-left': `${prefs.left}px` }),
-    ...(prefs.right !== undefined && { '--layout-right': `${prefs.right}px` }),
     ...(prefs.bottom !== undefined && { '--layout-bottom': `${prefs.bottom}px` }),
     ...(prefs.split !== undefined && { '--layout-split': prefs.split }),
   } as CSSProperties;
@@ -67,18 +63,9 @@ export function Workspace({
         onReset={() => onPref('left', undefined)}
       />
       <PreviewArea />
-      <Splitter
-        orientation="vertical"
-        label={t('layout.resizeRight')}
-        className="area-s2"
-        onDragStart={px('right', '.area-outputs', 'width', -1)}
-        onReset={() => onPref('right', undefined)}
-      />
-      <OutputPanel />
       <Splitter orientation="horizontal" label={t('layout.resizeBottom')} className="area-h1" {...bottom} />
-      <Splitter orientation="horizontal" label={t('layout.resizeBottom')} className="area-h2" {...bottom} />
       <AudioMixer />
-      <ControlBar onOpenSettings={onOpenSettings} />
+      <ChannelRail />
     </main>
   );
 }

@@ -9,6 +9,7 @@ import { DevShot } from '../components/DevShot';
 import { DockTest } from '../components/DockTest';
 import { EditorTest } from '../components/EditorTest';
 import { IntegrationTest } from '../components/IntegrationTest';
+import { Measure } from './Measure';
 import { ObsImportTest } from '../components/ObsImportTest';
 import { OverlayTest } from '../components/OverlayTest';
 import { PlatformTest } from '../components/PlatformTest';
@@ -41,6 +42,12 @@ export const testFlags = {
   integrationMinutes: Number(query.get('minutes') ?? 60),
   profileTest: n('profileTest'),
   devShot: query.get('shot') ?? '',
+  measure: query.has('measure') ? Number(query.get('measure')) : -1,
+  studio: query.get('studio') === '1',
+  open: query.get('open') === '1',
+  live: query.get('live') === '1',
+  confirm: query.get('confirm') === '1',
+  quitMs: n('quit'),
 };
 
 /** ?theme=light|dark: forces the theme for screenshots (re-asserted when the app applies the stored one). */
@@ -87,6 +94,7 @@ export default function TestLayer({ slot, onHotkeys }: { slot: 'topbar' | 'main'
       {f.integrationTest > 0 && ready && <IntegrationTest mode={f.integrationTest} minutes={f.integrationMinutes} />}
       {f.profileTest > 0 && ready && <ProfileTest mode={f.profileTest} />}
       {f.devShot && <DevShot shot={f.devShot} />}
+      {f.measure >= 0 && <Measure channels={f.measure} studio={f.studio} open={f.open} live={f.live} confirm={f.confirm} quitMs={f.quitMs} />}
     </>
   );
 }

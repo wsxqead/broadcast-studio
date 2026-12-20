@@ -13,6 +13,9 @@ param(
 	[Parameter(Mandatory)] [string] $Out,      # PNG path
 	[Parameter(Mandatory)] [string] $Settings, # settings folder (test copy)
 	[int] $WaitMs = 6000,
+	[int] $DevPort = 5173,       # dev server port (a second server can serve a baseline copy)
+	[int] $ClientWidth = 0,      # >0: resize OUR main window so its client area is this many CSS px (Phase 12 layout checks)
+	[int] $ClientHeight = 0,
 	[string] $Query = '',        # extra URL query, e.g. '&obsDir=...'
 	[string[]] $ExtraArgs = @()  # extra app arguments, e.g. --obs-config-dir <synthetic folder>
 )
@@ -30,6 +33,9 @@ public static class BsWin {
 	[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 	[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
 	[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+	[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int h2, uint flags);
+	[DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+	[DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
 	[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
 	[DllImport("user32.dll")] public static extern IntPtr PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
 	[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -63,7 +69,7 @@ function Save-Window([IntPtr] $h, [string] $path) {
 $exe = Join-Path $Preview 'runtime\bin\64bit\broadcast-studio-desktop.exe'
 $log = [IO.Path]::ChangeExtension($Out, '.log')
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
-$appArgs = @('--qt', '--dev-url', "http://127.0.0.1:5173/?shot=$Shot$Query", '--settings-dir', $Settings, '--log', $log) + $ExtraArgs
+$appArgs = @('--qt', '--dev-url', "http://127.0.0.1:$DevPort/?shot=$Shot$Query", '--settings-dir', $Settings, '--log', $log) + $ExtraArgs
 $p = Start-Process -FilePath $exe -ArgumentList $appArgs -WorkingDirectory (Split-Path $exe) -PassThru
 try {
 	$main = $null
@@ -72,6 +78,18 @@ try {
 		$main = [BsWin]::Windows([uint32]$p.Id, 'BroadcastStudioMainWindow') | Select-Object -First 1
 	}
 	if (-not $main) { throw "main window of pid $($p.Id) not found: stopping (no capture)" }
+	if ($ClientWidth -gt 0 -and $ClientHeight -gt 0) {
+		# Only the window of the process this script started (PID + class checked above).
+		$scale = [BsWin]::GetDpiForWindow($main) / 96.0
+		$wantW = [int]($ClientWidth * $scale); $wantH = [int]($ClientHeight * $scale)
+		$flags = 0x0002 -bor 0x0004 -bor 0x0010 # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+		[void][BsWin]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, $wantW, $wantH, $flags)
+		$o = New-Object BsWin+RECT; $c = New-Object BsWin+RECT
+		[void][BsWin]::GetWindowRect($main, [ref] $o); [void][BsWin]::GetClientRect($main, [ref] $c)
+		$dw = ($o.Right - $o.Left) - $c.Right; $dh = ($o.Bottom - $o.Top) - $c.Bottom
+		[void][BsWin]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, $wantW + $dw, $wantH + $dh, $flags)
+		"window resized to client ${ClientWidth}x${ClientHeight} css px (dpi scale $scale)"
+	}
 	Start-Sleep -Milliseconds $WaitMs
 	if ($Shot -in 'fileDialog', 'export') {
 		$dlg = $null
@@ -95,4 +113,4 @@ try {
 		if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force }
 	}
 }
-Select-String -Path $log -Pattern 'DEVSHOT|bnum_allocs=' | ForEach-Object { $_.Line -replace '^\d+ \[HOST\] ', '' }
+Select-String -Path $log -Pattern 'DEVSHOT|MEASURE|bnum_allocs=' | ForEach-Object { $_.Line -replace '^\d+ \[HOST\] ', '' }

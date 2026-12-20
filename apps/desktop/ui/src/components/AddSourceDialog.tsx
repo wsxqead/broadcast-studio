@@ -12,6 +12,15 @@ const CAPTURE: readonly SourceCategory[] = ['display', 'window', 'game', 'camera
 // Phase 5.4: sources that capture a real device's or program's sound.
 const AUDIO_DEVICE: readonly SourceCategory[] = ['audioInput', 'audioOutput'];
 
+/** Picker groups (Phase 12): by what the user wants to show, not by libobs plugin. */
+const GROUPS: { id: 'capture' | 'media' | 'web' | 'audio' | 'other'; categories: readonly SourceCategory[] }[] = [
+  { id: 'capture', categories: ['display', 'window', 'game', 'camera'] },
+  { id: 'media', categories: ['image', 'media', 'text', 'color'] },
+  { id: 'web', categories: ['browser'] },
+  { id: 'audio', categories: ['audioInput', 'audioOutput', 'audioProcess'] },
+  { id: 'other', categories: ['scene'] },
+];
+
 export function typeLabel(t: (k: MessageKey) => string, type: Pick<SourceType, 'category' | 'name'>): string {
   const key = `srcType.${type.category}` as MessageKey;
   const text = t(key);
@@ -48,6 +57,7 @@ export function AddSourceDialog({
   const [busy, setBusy] = useState(false);
   const [devices, setDevices] = useState<AudioDevices | null>(null);
   const [device, setDevice] = useState('default');
+  const [query, setQuery] = useState('');
 
   useEffect(() => {
     void Promise.all([
@@ -128,24 +138,45 @@ export function AddSourceDialog({
     >
       {!type ? (
         <>
-          <p className="small muted">{t('addSource.chooseType')}</p>
-          <div className="type-grid" data-testid="type-grid">
-            {types.map((ty) => {
-              const disabled = !ty.available || ty.deferred;
+          <input
+            className="ui-input add-source__search"
+            type="search"
+            autoFocus
+            value={query}
+            placeholder={t('addSource.search')}
+            aria-label={t('addSource.search')}
+            data-testid="type-search"
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <div className="add-source__groups" data-testid="type-grid">
+            {GROUPS.map((g) => {
+              const list = types.filter((ty) => g.categories.includes(ty.category) && typeLabel(t, ty).toLowerCase().includes(query.trim().toLowerCase()));
+              if (list.length === 0) return null;
               return (
-                <button
-                  key={ty.category}
-                  type="button"
-                  className="type-grid__item"
-                  disabled={disabled}
-                  onClick={() => choose(ty)}
-                  data-category={ty.category}
-                >
-                  <span>{typeLabel(t, ty)}</span>
-                  {disabled && <span className="small muted">{ty.deferred ? t('addSource.deferred') : t('addSource.unavailable')}</span>}
-                </button>
+                <section key={g.id} className="add-source__group">
+                  <h5 className="add-source__group-title">{t(`addSource.cat.${g.id}`)}</h5>
+                  <div className="type-grid">
+                    {list.map((ty) => {
+                      const disabled = !ty.available || ty.deferred;
+                      return (
+                        <button
+                          key={ty.category}
+                          type="button"
+                          className="type-grid__item"
+                          disabled={disabled}
+                          onClick={() => choose(ty)}
+                          data-category={ty.category}
+                        >
+                          <span>{typeLabel(t, ty)}</span>
+                          {disabled && <span className="small muted">{ty.deferred ? t('addSource.deferred') : t('addSource.unavailable')}</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
               );
             })}
+            {types.length > 0 && !types.some((ty) => typeLabel(t, ty).toLowerCase().includes(query.trim().toLowerCase())) && <p className="small muted">{t('sources.noMatch')}</p>}
           </div>
         </>
       ) : (
