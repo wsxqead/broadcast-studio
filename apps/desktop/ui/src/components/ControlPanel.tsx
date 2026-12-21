@@ -13,7 +13,7 @@ import { Panel } from './ui/Panel';
  */
 export function ControlPanel() {
   const t = useT();
-  const { openPreflight, openConfig } = useApp();
+  const { openPreflight, openConfig, openRecordings } = useApp();
   return (
     <Panel
       title={t('controls.title')}
@@ -22,6 +22,7 @@ export function ControlPanel() {
       actions={
         <span className="controls__tools">
           <IconButton icon="check" label={t('p13.pre.open')} small onClick={openPreflight} data-testid="bcast-preflight" />
+          <IconButton icon="folder" label={t('rec.files.open')} small onClick={openRecordings} data-testid="rec-files-open" />
           <IconButton icon="settings" label={t('controls.settings')} small onClick={() => openConfig('profile')} data-testid="controls-settings" />
         </span>
       }

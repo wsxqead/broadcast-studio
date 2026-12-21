@@ -72,6 +72,10 @@
     "filter.remove",
     "filter.update",
     "recording.check",
+    "recording.list",
+    "recording.open",
+    "recording.reveal",
+    "recording.openFolder",
     "dock.list",
     "dock.create",
     "dock.update",
@@ -683,6 +687,30 @@
       },
       "result": "{folder,absolute,exists,writable,freeBytes,totalBytes,isDefault,defaultFolder}",
       "notes": "engine_controller.cpp:860,1405; folder defaults to the configured recording folder; max 1024"
+    },
+    "recording.list": {
+      "params": {},
+      "result": "{folder,exists,more,items:[{name,size,modifiedMs,active}]}",
+      "notes": "engine_controller.cpp handle_recording_files (Phase 16); recording folder only (no UI path), mp4/mkv/mov, newest first, max 30; active = file being written"
+    },
+    "recording.open": {
+      "params": {
+        "name": "string"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp handle_recording_files; bare file name inside the recording folder (max 260, video extensions only); not_found rec_file_missing|name when moved/deleted; rejected rec_file_active|name while being written; default player via ShellExecute"
+    },
+    "recording.reveal": {
+      "params": {
+        "name": "string"
+      },
+      "result": "{}",
+      "notes": "engine_controller.cpp handle_recording_files; same name rules as recording.open; selects the file in Explorer (allowed while it is being written)"
+    },
+    "recording.openFolder": {
+      "params": {},
+      "result": "{}",
+      "notes": "engine_controller.cpp handle_recording_files; opens the configured recording folder in Explorer; not_found rec_folder_missing|folder when absent"
     },
     "dock.list": {
       "params": {},

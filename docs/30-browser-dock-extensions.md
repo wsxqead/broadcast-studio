@@ -292,3 +292,68 @@
 
 **검증**: 모의·단위 — vitest 16파일 136통과(신규 4건 포함), `tsc`·eslint 0. 실제 앱(제품 빌드 `desktop-preview`, 개발 서버 UI로 `?shot=docks`) — 대화상자 안내·용도·주소 입력 화면 확인(스크린샷), 제품 빌드 일반 실행·정상 종료 `RESULT ok bnum_allocs=0`.
 **미검증/Cycle 3 이관**: 실제 외부 사이트·채팅·로그인, 실제 로드 실패 시 화면(코드·문구만, 로컬 실패 주소로 `dockTest` 재실행은 안 함), 다중 모니터·고DPI, 사람 직접 조작. 독 페이지 로딩 중 전용 표시는 기존 헤더 배지·중지 버튼 그대로(네이티브 창 위 오버레이 금지, D-90·91).
+
+## 11. Phase 16 — 녹화 파일 관리, 가상 카메라·리플레이 버퍼 검토 (2026-12-21, D-111·D-112)
+
+### 11.1 녹화 파일 관리 (구현·검증 완료, D-111)
+
+**기존 재사용(확인된 사실)**: 녹화 폴더 설정·점검(`recording.check`, `RecordingFolderField`)·파일명 패턴·형식(mp4/mkv/mov)·녹화 정보 팝오버(`rec.path`)·`recording.stateChanged`는 그대로 쓴다. 엔진·녹화 출력·파일 저장 구조는 **변경 없음**.
+
+| 항목 | 내용 |
+|---|---|
+| 진입점 | 방송·녹화 제어 패널 머리의 폴더 아이콘(보조 아이콘, 메인 화면에 큰 버튼 없음) → "녹화 파일" 대화상자(`RecordingFilesDialog`). 패널 독립 창에서도 같은 대화상자 |
+| 목록 | 호스트가 **설정된 녹화 폴더**만 훑어(하위 폴더 제외) 영상 파일(mp4·mkv·mov)을 최근 수정순 최대 30개: 파일명·일시(수정 시각)·크기. 30개 초과 시 안내 |
+| 녹화 중/완료 구분 | 녹화 세션이 Idle·Failed가 아닌 동안 그 파일은 `active`("녹화 중" 배지, 크기 3초마다 갱신). **열기는 비활성**(쓰는 중인 파일), 위치 보기는 허용 |
+| 동작 | 열기(기본 재생 프로그램, `ShellExecute open`) / 위치 보기(탐색기 `/select`) / 폴더 열기 / 새로고침. 파일 삭제·이동·이름 변경·변환 **없음**(읽기 전용) |
+| 완료 결과 | 녹화가 끝나면(Active→Idle) 알림에 파일명과 크기를 표시(디스크에서 다시 읽은 값). 실패(Failed)는 기존 오류 표시 |
+| 예외 | 파일이 이동·삭제됨 → `rec_file_missing`(목록 새로고침 + 안내), 쓰는 중 열기 → `rec_file_active`, 폴더 없음 → 안내 문구(녹화 시작 시 만들어짐), 재생 프로그램 없음 → `rec_open_failed` |
+| 보안 | 명령은 **파일 이름만** 받는다(`recording.open/reveal` `name`). 호스트가 경로 구분자·드라이브·`..`·특수 문자·비영상 확장자를 거부하고 녹화 폴더 안에서 다시 해석·존재 확인. 임의 경로·URL을 열 수 없다 |
+| 코드 | `engine_controller.cpp handle_recording_files`, `protocol.cpp`·`protocol.json`(`recording.list/open/reveal/openFolder` + contracts), `types.ts`, `RecordingFilesDialog.tsx`, `ControlPanel.tsx`, `BroadcastBar.tsx`(완료 알림), `i18n/p16.ts`, `layout.css`, `App.tsx`·`context.ts`(`openRecordings`) |
+
+**검증(실제 빌드·실제 실행, 이번 변경 범위만)**
+- 모의·단위: `tsc`·eslint 0, vitest 16파일 136통과(`protocol.test.ts`가 새 명령 계약·UI 호출부 대조), 호스트 `--selftest` 0 failure.
+- 실제 앱(제품 빌드 `desktop-preview`, 개발 서버 UI `?p16Test=1|2`): **17/17 통과** — 시드 파일(영상 2 + txt 1) 목록·정렬·txt 제외, 경로 침범(`..\`, `/`, 드라이브 경로, 비영상, 빈 이름) 거부, 없는 파일 `rec_file_missing`, **실제 짧은 녹화(약 2.5초, 로컬 폴더, 서버·키 없음)** 중 활성 파일 1개·파일명 일치·열기 거부·대화상자 "녹화 중" 표시·열기 비활성, 정지 후 완료 파일 크기 > 0(2.35 MB)·활성 없음. 종료 `RESULT ok bnum_allocs=0`(첫 실행 16/17은 빈 이름 거부 메시지를 시험이 잘못 기대한 시험 결함이어서 시험을 고쳤고 고친 뒤 `?p16Test=2` 17/17). 기존 녹화 시작·정지·파일 생성 기본 동작 영향 없음(같은 시험이 통과).
+- **미검증(자동화하지 않음)**: `열기`·`위치 보기`·`폴더 열기`의 성공 경로(사용자의 재생 프로그램·탐색기를 띄우는 동작이라 자동 시험에서 호출하지 않음 — **사용자 직접 클릭 확인 필요**), 파일이 실제로 이동·삭제된 뒤의 새로고침 화면(오류 경로는 존재하지 않는 이름으로 시험), 네트워크 드라이브·매우 긴 경로·수천 개 파일 폴더, 고DPI·다중 모니터.
+- 시험 도구: `ui/src/components/P16Test.tsx`(`?p16Test=1`, 2 = 스크린샷), `shot.py`에 `P16SHOT` 마커 추가. 실행: `run-ui-test.sh p16Test 1 <workdir>`(시드 파일을 `<workdir>/recordings`에 미리 둔다).
+
+### 11.2 가상 카메라 기술 검토 (분석만, 구현·설치·등록 없음, D-112)
+
+기준: OBS 33.0.3 소스(`I:\references\obs-studio`, 읽기 전용), 이 PC의 OBS 빌드 설정·스테이징 폴더. **시스템에 등록·드라이버 설치·레지스트리 변경·관리자 실행은 하지 않았다.**
+
+| 질문 | 결과 | 근거(확인된 사실) |
+|---|---|---|
+| 기존 OBS 구현 재사용 | **가능(소스 수준)** | `plugins/win-dshow/virtualcam.c`가 출력 `virtualcam_output`(플래그 `OBS_OUTPUT_VIDEO`, raw video 소비, NV12 변환 `obs_output_set_video_conversion`) 등록. 프런트엔드는 `obs_output_create` → `obs_output_set_media(obs_get_video(), obs_get_audio())` → `obs_output_start`만 호출(`frontend/utility/BasicOutputHandler.cpp:250~`). 우리 허용 목록에 `win-dshow` 있음(로그). 이 PC의 OBS 빌드는 `ENABLE_VIRTUALCAM=ON`·`VIRTUALCAM_GUID` 설정, 스테이징에 `core/win-dshow/data/obs-virtualcam-module32/64.dll` 존재. **런타임에 `virtualcam_output` 형식이 실제 등록되는지는 미확인**(소스상 `VIRTUALCAM_AVAILABLE` 조건) |
+| 별도 모듈·Windows 등록 | **필요(DirectShow 필터 DLL 32·64비트)** | `virtualcam-module`(`obs-virtualcam-module32/64.dll`)의 `DllRegisterServer`가 `HKEY_CLASSES_ROOT\CLSID`에 COM 서버를 쓰고 `IFilterMapper2`로 "OBS Virtual Camera" 장치로 등록. 영상은 공유 메모리(파일 매핑 이름 **`OBSVirtualCamVideo`**, `shared-memory-queue.c:5`)로 필터에 전달, 해상도·간격은 `%APPDATA%\obs-virtualcam.txt`로 전달 |
+| 관리자 권한·설치 프로그램 | **관리자 필요(OBS 방식 기준)** | OBS의 `virtualcam-install.bat`는 `net session`으로 관리자 확인 후 `regsvr32 /i`. HKCR 쓰기는 `HKLM\Software\Classes`로 간다(Microsoft 문서의 일반 동작, 이 PC에서 실험하지 않음). **현재 설치 프로그램은 사용자 단위(`RequestExecutionLevel user`, D-76)** → 가상 카메라는 일반 설치 흐름에 넣을 수 없고, **선택 기능으로 별도 승격(UAC) 단계**가 필요. 제거 시 등록 해제 필수 |
+| Program 화면 출력 | **가능·자연스러움** | OBS 기본값이 `ProgramView` = `obs_get_video()`(캔버스). 우리 송출·녹화도 캔버스만 읽고 Program = 채널 0 전환 소스(D-72)이므로 구조가 같다. 스튜디오 모드에서도 Program이 나간다. 별도 인코더 없음(raw 소비) |
+| 송출·녹화 동시 사용 | **원리상 가능** | 인코더를 쓰지 않는 raw 소비자라 공유 인코더·대상별 직렬 작업 스레드 규칙(D-25~D-30)과 충돌하지 않는다. 추가 비용: NV12 변환 + 프레임 CPU 복사(1080p NV12 ≈ 3.1 MB/프레임, 60fps ≈ 187 MB/s, **계산한 추정치**). NVENC 텍스처 경로만 쓸 때는 없던 읽기 경로가 생기는 점은 **미측정** |
+| 라이선스·배포 | **주의 필요** | 모듈은 OBS(GPL-2.0-or-later, [04](04-license-analysis.md)) 코드. 이미 libobs 기반이라 GPL 공개 전제는 같으나 **DLL을 배포·등록하는 것은 별도 설치 구성요소**. `VIRTUALCAM_GUID`는 OBS 저장소 프리셋의 고정값(`CMakePresets.json:172`)이라 **그대로 쓰면 OBS와 같은 장치 CLSID·이름("OBS Virtual Camera")·공유 메모리 이름을 쓰게 되어** OBS가 설치된 PC에서 서로 등록을 덮어쓰고 동시 실행 시 충돌한다(소스에서 확인, 실제 충돌 재현은 안 함). 타 제품 이름·상표 사용 금지(CLAUDE §5)에 따라 **자체 GUID·장치 이름·매핑 이름으로 모듈을 직접 빌드**해야 하며 OBS 모듈 바이너리를 그대로 배포하지 않는다 |
+| 구현 난이도·범위 | **중~상** | 호스트 출력 1개 + 시작/정지 명령·UI는 작음(난이도 하). 어려움은 ① 자체 GUID 모듈 빌드·서명 ② 관리자 등록·제거·업데이트 시 DLL 교체(사용 중인 앱이 DLL을 잡고 있음) ③ 설치 프로그램(per-user)과의 모순 ④ 대상 앱 호환(Zoom·Teams·브라우저·UWP) 실측 |
+
+**대안(설계 제안, 미검증)**: Windows 11의 Media Foundation 가상 카메라(`MFCreateVirtualCamera`)는 사용자 범위 등록이 가능한 것으로 알려져 있으나 **공식 문서를 이번에 다시 확인하지 않았고** 최소 OS 요구·프레임 전달 방식(별도 프로세스/미디어 소스 구현)은 추가 조사가 필요하다. 구현량이 커서 Cycle 3 초입에 소규모 PoC로 비교 후 결정한다.
+
+**Cycle 3 구현 권장 방향**
+1. 먼저 **OBS 방식(DirectShow DLL)을 선택 기능으로** 구현한다: 자체 GUID·장치 이름·매핑 이름으로 모듈 빌드, 제품 설치 프로그램에 "가상 카메라 설치(관리자 필요)" 선택 단계(UAC 승격 도우미, 설치 목록에 기록, 제거 시 `regsvr32 /u`), 앱은 등록 여부만 읽어 상태를 표시하고 **앱이 스스로 승격하거나 등록하지 않는다**.
+2. 출력은 `core/output`의 raw 소비 출력으로 추가(Program = 캔버스, 해상도는 캔버스 출력 크기), UI는 방송·녹화 제어의 보조 토글. 송출·녹화 정지와 독립.
+3. 비교 PoC로 Media Foundation 가상 카메라(사용자 범위) 가능성을 확인하고, 되면 관리자 요구가 없는 쪽을 우선 채택.
+4. Cycle 3 검증: 신규 PC에서 등록·제거, 32/64비트 앱(Zoom·Teams·Chrome·OBS 동시 설치), 방송·녹화 동시 사용 CPU·GPU 부하, 해상도·FPS 변경 중 동작, 앱 비정상 종료 시 카메라 잔상, 업데이트 시 DLL 교체.
+
+### 11.3 리플레이 버퍼 기술 검토 (분석만, 엔진 변경은 Cycle 3 별도 승인, D-112)
+
+| 질문 | 결과 | 근거(확인된 사실, OBS 33.0.3 소스) |
+|---|---|---|
+| libobs 리플레이 버퍼 활용 | **가능** | `plugins/obs-ffmpeg/obs-ffmpeg-mux.c:1250` 출력 `replay_buffer`(플래그 `OBS_OUTPUT_AV \| OBS_OUTPUT_ENCODED \| OBS_OUTPUT_MULTI_TRACK \| OBS_OUTPUT_CAN_PAUSE`). 설정 `max_time_sec`(기본 15)·`max_size_mb`(기본 500)·저장 폴더·형식·파일명 접미. 프로시저 `save`·`get_last_replay`, 신호 `saving`/`saved`. 사용 예: `frontend/utility/AdvancedOutput.cpp:88~` |
+| 동작 원리 | | 인코더가 만든 **압축 패킷**을 메모리 덱에 쌓고 오래된 것부터 버린다(키프레임 3개 미만이면 버리지 않음, `replay_buffer_purge`). `save`를 호출하면 현재 패킷을 재정렬해 별도 muxer 스레드가 파일로 쓴다. 저장 길이 ≈ 버퍼 시간이고 시작점은 키프레임 경계(키프레임 간격만큼 오차) |
+| 인코더 공유 | **가능(설계상)** | 입력이 인코딩된 패킷이라 기존 녹화·송출과 같은 인코더 인스턴스에 출력만 하나 더 붙이면 추가 인코딩이 없다. 현재 `EncoderManager`가 프로필 기준으로 인코더를 공유·참조 계산(`users_of`)하므로 맞는 구조. **인코더가 이미 동작 중일 때 새 출력 부착의 키프레임 대기 동작은 소스 추가 확인·실측 필요(미검증)** |
+| 버퍼 시간·메모리 | **추정치** | 메모리 ≈ (영상+음성 kbps)/8 × 초. 6 Mbps → 30초 ≈ 23 MB, 120초 ≈ 90 MB / 20 Mbps → 120초 ≈ 300 MB, 300초 ≈ 750 MB. 기본 `max_size_mb`=500 상한이 먼저 걸린다. 실측 전 수치 |
+| 방송 중 즉시 저장 | **가능** | `save` 호출이 메인 흐름을 막지 않고 muxer 스레드가 쓴다. 저장 중 재호출은 소스상 대기/무시 동작이므로 UI는 "저장 중" 상태를 보여야 한다 |
+| 저장 경로·파일명 | **설계 제안** | 기존 녹화 폴더 재사용, 접두사 구분 `replay-%Y%m%d-%H%M%S`(같은 이름 충돌 시 ` (2)` 규칙 재사용). 이번에 만든 "녹화 파일" 목록이 같은 확장자를 이미 표시하므로 별도 화면 없이 목록에 나타난다(접두사로 구분 표시 가능) |
+| 단축키 | **설계 제안** | Phase 5.5 전역 단축키(사용자가 켠 것만 등록, 종료 시 해제, D-66)에 `replay.save` 액션 추가. 로컬 UI 버튼과 같은 명령 |
+| 다중 송출·녹화 동시 | **원리상 문제 없음, 중단 순서 주의** | 인코더를 공유하므로 추가 인코딩 없음. 단 ① 버퍼가 켜진 동안 인코더가 계속 동작해야 하므로 **방송·녹화가 없을 때 켜면 인코더 상시 부하(GPU/CPU)**가 생긴다 → 옵트인과 경고 필요 ② 인코더 해제는 마지막 사용자 정지 시이므로 버퍼도 정지 규칙(작업 스레드에서 `obs_output_stop`, 세대 번호, D-25~D-30·D-18~D-22)을 따라야 한다 ③ 저장 중(muxer 스레드) 종료·정지 시 대기 필요(소스 확인 필요) |
+| 구현 난이도·범위 | **중** | `core/output`에 대상 종류 `replay` 추가(기존 `OutputSession` 직렬 작업 스레드·세대 번호 재사용), `EncoderManager` 공유 경로 재사용, 명령 `replay.start/stop/save`·이벤트, 설정(시간·메모리 상한, 녹화 프리셋에 포함 여부), UI 보조 토글·저장 버튼·단축키. 영향 범위: core/output, engine_controller, protocol, 녹화 프리셋 스키마, 단축키, 종료·업데이트 거부 규칙 |
+
+**Cycle 3 구현 권장 방향**
+1. 녹화 프리셋의 인코더(독립 또는 송출 프리셋 공유)를 그대로 따르는 **옵트인 기능**으로 구현: 버퍼 시간 5~120초(기본 30초)와 메모리 상한(기본 500 MB)을 두고, 설정 화면에 예상 메모리(위 공식, "추정")를 표시.
+2. 상태 모델은 기존 `OutputSession`(Idle/Starting/…/Stopping/Failed) 재사용, 저장은 `replay.save` 명령 + 전역 단축키 + 제어 패널 보조 버튼, 저장 결과는 알림 + "녹화 파일" 목록.
+3. 방송·녹화가 없을 때 켜는 경우의 인코더 상시 부하를 사용자에게 알리고(측정값이 아니라 설정 기반 안내), 방송·녹화 시작에 맞춰 자동으로 켜는 선택지를 우선 제공.
+4. Cycle 3 검증: 실제 GPU 인코딩으로 버퍼 상시 운영 CPU/GPU/메모리 곡선, 다중 송출 3개 + 녹화 + 버퍼 동시, 저장 지연·키프레임 경계 오차, 저장 중 종료·정지·디스크 부족, 키프레임 간격별 길이, 인코더 이미 동작 중 부착 동작.

@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
 import { formatBytes, formatDuration } from '../app/format';
 import { useLang, useT, type MessageKey } from '../i18n';
+import type { RecordingFiles } from '../protocol/types';
 import { broadcastSummary } from '../state/store';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
@@ -31,6 +32,34 @@ export function BroadcastBar() {
   const recActive = !!rec && rec.state !== 'Idle' && rec.state !== 'Failed';
   const recStopping = rec?.state === 'Stopping';
   const recPreset = (state.config?.items.profile.find((p) => p.id === state.config?.activeProfileId) as { recordingPresetId?: string } | undefined)?.recordingPresetId;
+
+  // Phase 16: when a recording ends, say which file it made and how big it is (read back from disk).
+  const wasActive = useRef(false);
+  const lastPath = useRef('');
+  useEffect(() => {
+    if (rec?.path) lastPath.current = rec.path;
+    if (recActive) {
+      wasActive.current = true;
+      return;
+    }
+    if (!wasActive.current || rec?.state === 'Stopping') return;
+    wasActive.current = false;
+    if (rec?.state === 'Failed') return; // the error is already shown
+    const name = lastPath.current.split(/[\\/]/).pop() ?? '';
+    if (!name) return;
+    void bridge
+      .request<RecordingFiles>('recording.list')
+      .then((r) => r.items.find((f) => f.name === name))
+      .catch(() => undefined)
+      .then((f) =>
+        dispatch({
+          type: 'notice',
+          level: 'info',
+          text: f ? t('rec.files.done', { name, size: formatBytes(f.size) }) : t('rec.files.doneNoSize', { name }),
+          at: Date.now(),
+        }),
+      );
+  }, [recActive, rec?.state, rec?.path, bridge, dispatch, t]);
 
   // Phase 5.4: the host checks folder, free space and format first; refusals are translated.
   const startRecording = () =>

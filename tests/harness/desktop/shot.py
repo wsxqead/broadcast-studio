@@ -9,7 +9,7 @@ Window screenshots of OUR app only (CLAUDE.md §13), Python/ctypes, no PowerShel
 Starts the exe (PID known), finds ITS main window (class BroadcastStudioMainWindow, PID
 checked), captures it with PrintWindow (no screen copy). Without --markers: one capture
 after --wait-ms as <out-dir>/main.png, then WM_CLOSE (wParam 1) to our window.
-With --markers: the app log is watched for lines "P14SHOT <name>" / "P15SHOT <name>" and a capture
+With --markers: the app log is watched for lines "P14SHOT <name>" / "P15SHOT <name>" / "P16SHOT <name>" and a capture
 <out-dir>/<name>.png is made for each; the run ends when the app exits (autoQuit scenario).
 Only the processes started here are touched (the app and, with --servers, three localhost MediaMTX
 servers from <preview>/servers/srv0..2). --purge removes the fake test keys of THIS settings scope.
@@ -145,7 +145,7 @@ def main():
                 except OSError:
                     continue
                 for ln in lines[seen:]:
-                    tag = "P14SHOT " if "P14SHOT " in ln else "P15SHOT " if "P15SHOT " in ln else ""
+                    tag = "P14SHOT " if "P14SHOT " in ln else "P15SHOT " if "P15SHOT " in ln else "P16SHOT " if "P16SHOT " in ln else ""
                     if tag:
                         name = ln.split(tag, 1)[1].split()[0]
                         time.sleep(0.4)

@@ -8,6 +8,7 @@ import { FeatureGuide } from './components/FeatureGuide';
 import { SetupWizard, type ChannelDefaults } from './components/SetupWizard';
 import { WelcomeDialog, type WelcomeChoice } from './components/WelcomeDialog';
 import { ConfigManager } from './components/ConfigManager';
+import { RecordingFilesDialog } from './components/RecordingFilesDialog';
 import { PreflightDialog } from './components/PreflightDialog';
 import { AboutDialog, CloseDialog, SettingsDialog, ShutdownOverlay } from './components/Dialogs';
 import { StatusBar } from './components/StatusBar';
@@ -105,7 +106,7 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
   const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
-  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'welcome' | 'wizard' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
   // Phase 14: first-run state (host onboarding), the feature guide and the wizard's channel defaults.
   const [onboarding, setOnboarding] = useState<AppSettings['onboarding']>('');
   const guideSeen = useRef(false);
@@ -309,6 +310,7 @@ export function App() {
   const openUpdate = useCallback(() => setDialog('update'), []);
   const openChannelAdd = useCallback(() => setDialog('channelAdd'), []);
   const openPreflight = useCallback(() => setDialog('preflight'), []);
+  const openRecordings = useCallback(() => setDialog('recordings'), []);
   // Diagnostics (?shot=obsImport): open the OBS import dialog with its preview already made.
   const [obsAutoPreview, setObsAutoPreview] = useState(false);
   useEffect(() => {
@@ -486,8 +488,9 @@ export function App() {
       openUpdate,
       openChannelAdd,
       openPreflight,
+      openRecordings,
     }),
-    [state, run, actions, overlayOpen, previewEnabled, openConfig, editSource, editTransform, openAudioAdvanced, openFilters, openDocks, openHotkeys, openUpdate, openChannelAdd, openPreflight],
+    [state, run, actions, overlayOpen, previewEnabled, openConfig, editSource, editTransform, openAudioAdvanced, openFilters, openDocks, openHotkeys, openUpdate, openChannelAdd, openPreflight, openRecordings],
   );
 
   // Phase 5.5: keyboard shortcut actions are existing commands. Local chords
@@ -663,6 +666,7 @@ export function App() {
             />
           )}
           {dialog === 'preflight' && <PreflightDialog onClose={() => setDialog(null)} />}
+          {dialog === 'recordings' && <RecordingFilesDialog onClose={() => setDialog(null)} />}
           {dialog === 'docks' && <DockManager initial={dockInitial} onClose={() => setDialog(null)} />}
           {dialog === 'obsImport' && <ObsImportDialog autoPreview={obsAutoPreview} onClose={() => setDialog(null)} />}
           {dialog === 'hotkeys' && <HotkeyDialog onClose={() => setDialog(null)} onSaved={(h) => setHotkeyBindings(h.bindings)} />}

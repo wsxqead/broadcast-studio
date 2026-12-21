@@ -135,6 +135,7 @@ private:
 	bool handle_studio_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
 	void sync_studio_view();
 	bool start_recording(OBSDataAutoRelease &result, protocol::Error &error);
+	bool handle_recording_files(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error); // Phase 16
 	obs_source_t *audio_target(const std::string &id) const; // global channel or catalog source (borrowed)
 	obs_data_t *channel_json(const AudioChannelInfo &c) const;
 	obs_data_t *devices_json() const;

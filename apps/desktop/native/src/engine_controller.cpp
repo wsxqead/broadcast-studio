@@ -5,11 +5,14 @@
 #include "source_properties.hpp"
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <obs.h>
 #include <util/platform.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cwctype>
 #include <cmath>
 #include <cstring>
 #include <ctime>
@@ -871,6 +874,8 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		obs_data_set_string(result, "defaultFolder", config_.recordings_dir.c_str());
 		return true;
 	}
+	if (c == "recording.list" || c == "recording.open" || c == "recording.reveal" || c == "recording.openFolder")
+		return handle_recording_files(req, result, err);
 	if (c == "audio.devices" || c == "audio.setAdvanced")
 		return handle_audio_command(req, result, err);
 	if (c.rfind("filter.", 0) == 0)
@@ -1517,6 +1522,135 @@ bool EngineController::start_recording(OBSDataAutoRelease &result, protocol::Err
 	obs_data_set_int(result, "freeBytes", free_bytes);
 	obs_data_set_bool(result, "lowDisk", free_bytes >= 0 && free_bytes < kLowFree);
 	emit_state_changes();
+	return true;
+}
+
+// ---------------------------------------------------------------- Phase 16: recording files
+
+namespace {
+
+bool is_video_name(const std::filesystem::path &p)
+{
+	std::wstring e = p.extension().wstring();
+	for (auto &ch : e)
+		ch = static_cast<wchar_t>(std::towlower(ch));
+	return e == L".mp4" || e == L".mkv" || e == L".mov";
+}
+
+} // namespace
+
+// Recent recordings of the recording folder and "open / show in Explorer".
+// Read-only toward the files: nothing is deleted, moved or converted. The UI
+// sends only a bare file name; the host resolves it inside the recording folder
+// (no separators, no drive, video extensions only) and checks it again.
+bool EngineController::handle_recording_files(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	const std::string &c = req.cmd;
+	const std::string folder = recording_folder();
+	const std::filesystem::path dir = upath(folder);
+	std::error_code ec;
+	const bool dir_ok = !folder.empty() && dir.is_absolute() && std::filesystem::is_directory(dir, ec);
+
+	// The file being written right now (any state but Idle/Failed). Its name only.
+	std::filesystem::path active;
+	if (OutputSession *rec = recording_.session("REC")) {
+		if (rec->state() != SessionState::Idle && rec->state() != SessionState::Failed && !rec->destination().record_path.empty())
+			active = upath(rec->destination().record_path).filename();
+	}
+
+	if (c == "recording.list") {
+		struct Row {
+			std::string name;
+			long long size, mtime_ms;
+			bool active;
+		};
+		std::vector<Row> rows;
+		if (dir_ok) {
+			for (std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+			     !ec && it != end; it.increment(ec)) {
+				std::error_code e2;
+				if (!it->is_regular_file(e2) || !is_video_name(it->path()))
+					continue;
+				const auto ft = it->last_write_time(e2);
+				const auto size = it->file_size(e2);
+				if (e2)
+					continue;
+				const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+					std::chrono::clock_cast<std::chrono::system_clock>(ft).time_since_epoch());
+				const std::u8string n = it->path().filename().u8string();
+				rows.push_back({std::string(n.begin(), n.end()), static_cast<long long>(size), static_cast<long long>(ms.count()),
+						!active.empty() && it->path().filename() == active});
+			}
+		}
+		std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.mtime_ms > b.mtime_ms; });
+		constexpr size_t kMaxRows = 30;
+		const bool more = rows.size() > kMaxRows;
+		if (more)
+			rows.resize(kMaxRows);
+		result = obs_data_create();
+		obs_data_set_string(result, "folder", folder.c_str());
+		obs_data_set_bool(result, "exists", dir_ok);
+		obs_data_set_bool(result, "more", more);
+		OBSDataArrayAutoRelease arr = obs_data_array_create();
+		for (const auto &r : rows) {
+			OBSDataAutoRelease o = obs_data_create();
+			obs_data_set_string(o, "name", r.name.c_str());
+			obs_data_set_int(o, "size", r.size);
+			obs_data_set_int(o, "modifiedMs", r.mtime_ms);
+			obs_data_set_bool(o, "active", r.active);
+			obs_data_array_push_back(arr, o);
+		}
+		obs_data_set_array(result, "items", arr);
+		return true;
+	}
+
+	if (!dir_ok) {
+		err = {"not_found", "rec_folder_missing|" + folder};
+		return false;
+	}
+	if (c == "recording.openFolder") {
+		ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+		result = obs_data_create();
+		return true;
+	}
+
+	std::string name;
+	if (!protocol::get_string(req.params, "name", name, err, 260))
+		return false;
+	const std::filesystem::path file = upath(name);
+	const bool bare = !name.empty() && file.filename() == file && !file.has_root_name() && !file.has_root_directory() &&
+			  name.find_first_of("\\/:*?\"<>|") == std::string::npos && name != "." && name != ".." && is_video_name(file);
+	if (!bare) {
+		err = {"invalid_params", "invalid|name"};
+		return false;
+	}
+	const std::filesystem::path full = dir / file;
+	if (!std::filesystem::is_regular_file(full, ec)) {
+		err = {"not_found", "rec_file_missing|" + name}; // moved or deleted since the list was made
+		return false;
+	}
+	const bool is_active = !active.empty() && file == active;
+	if (c == "recording.open") {
+		if (is_active) {
+			err = {"rejected", "rec_file_active|" + name}; // still being written: playing it would lock or truncate it
+			return false;
+		}
+		const auto r = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", full.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+		if (r <= 32) {
+			err = {"rejected", "rec_open_failed|" + std::to_string(static_cast<long long>(r))}; // e.g. no associated player
+			return false;
+		}
+	} else { // recording.reveal: select the file in Explorer (also while it is being written)
+		std::filesystem::path pref = full;
+		pref.make_preferred();
+		const std::wstring args = L"/select,\"" + pref.wstring() + L"\"";
+		const auto r = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL));
+		if (r <= 32) {
+			err = {"rejected", "rec_open_failed|" + std::to_string(static_cast<long long>(r))};
+			return false;
+		}
+	}
+	result = obs_data_create();
 	return true;
 }
 

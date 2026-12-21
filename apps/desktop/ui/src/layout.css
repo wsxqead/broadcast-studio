@@ -1107,6 +1107,21 @@ textarea.ui-input {
   overflow-wrap: anywhere;
 }
 
+/* recording files dialog (Phase 16): a flat list, no animation */
+.rec-files__path {
+  overflow-wrap: anywhere;
+}
+.rec-files__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 50vh;
+  overflow: auto;
+}
+.rec-files__name {
+  overflow-wrap: anywhere;
+}
+
 /* channel rail (Phase 12): fixed narrow column, details on demand */
 .rail {
   display: flex;

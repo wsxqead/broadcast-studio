@@ -38,6 +38,8 @@ export interface AppContextValue {
   /** Phase 13: platform-picker flow for a new channel, and the pre-broadcast check. */
   openChannelAdd: () => void;
   openPreflight: () => void;
+  /** Phase 16: recent recordings (open file / show in Explorer / open folder). */
+  openRecordings: () => void;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

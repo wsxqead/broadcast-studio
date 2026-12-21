@@ -78,6 +78,11 @@ export const COMMANDS = [
   'filter.remove',
   'filter.update',
   'recording.check',
+  // Phase 16: recording files
+  'recording.list',
+  'recording.open',
+  'recording.reveal',
+  'recording.openFolder',
   // Phase 5.5: browser docks, workspaces, transitions, keyboard shortcuts
   'dock.list',
   'dock.create',
@@ -435,6 +440,21 @@ export interface FolderCheck {
   totalBytes: number;
   isDefault?: boolean;
   defaultFolder?: string;
+}
+
+/** recording.list result (Phase 16): video files of the recording folder, newest first. */
+export interface RecordingFile {
+  name: string;
+  size: number;
+  modifiedMs: number;
+  /** Being written right now. */
+  active: boolean;
+}
+export interface RecordingFiles {
+  folder: string;
+  exists: boolean;
+  more: boolean;
+  items: RecordingFile[];
 }
 
 export interface AudioLevel {

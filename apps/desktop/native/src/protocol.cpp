@@ -32,6 +32,8 @@ const std::vector<std::string> &commands()
 		// Phase 5.4: audio devices, advanced audio, filters, recording folder check
 		"audio.devices",    "audio.setAdvanced", "filter.list",      "filter.add",      "filter.remove",
 		"filter.update",    "recording.check",
+		// Phase 16: recording files
+		"recording.list",   "recording.open",   "recording.reveal",  "recording.openFolder",
 		// Phase 5.5: browser docks, workspaces, scene transitions, keyboard shortcuts
 		"dock.list",        "dock.create",      "dock.update",       "dock.remove",     "dock.duplicate",
 		"dock.navigate",    "dock.setBounds",   "dock.clearData",    "dock.diag",       "workspace.switch",
