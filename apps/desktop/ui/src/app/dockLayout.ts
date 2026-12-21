@@ -348,7 +348,20 @@ export function activateTab(l: DockLayout, p: PanelId): DockLayout {
 export function hidePanel(l: DockLayout, p: PanelId): DockLayout {
   if (isHidden(l, p)) return l;
   const homes = { ...l.homes };
-  const hint = homeOf(l, p);
+  let hint = homeOf(l, p);
+  if (hint && hint.zone !== 'tab') {
+    // A panel hidden earlier that waits at the same spot (same neighbour, same side) was already
+    // there when this one sat further out: this one comes back next to it, so the old order holds.
+    const same = l.hidden.filter((q) => {
+      const h = l.homes[q];
+      return h && h.near === hint!.near && h.zone === hint!.zone;
+    });
+    if (same.length > 0) {
+      const own: HomeCandidate = { near: hint.near, zone: hint.zone };
+      const cands: HomeCandidate[] = [...same.map((q) => ({ near: q, zone: hint!.zone })), own, ...(hint.alt ?? [])];
+      hint = { ...cands[0], alt: cands.slice(1, 7) };
+    }
+  }
   if (hint) homes[p] = hint;
   return { ...finish(l, removePanel(l.root, p)), hidden: [...l.hidden, p], floats: l.floats.filter((f) => f.panel !== p), homes };
 }

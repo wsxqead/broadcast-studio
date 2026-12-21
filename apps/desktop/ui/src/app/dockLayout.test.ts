@@ -121,10 +121,12 @@ describe('hide, show, detach', () => {
       for (const p of order) l = showPanel(l, p);
       expect(panelsOf(l.root)).toEqual(['channels', 'preview', 'scenes', 'sources', 'mixer', 'controls']);
     }
-    // hidden sources then mixer: coming back mixer first, then sources, is exact too
-    let l = hidePanel(hidePanel(defaultLayout(), 'sources'), 'mixer');
-    l = showPanel(showPanel(l, 'mixer'), 'sources');
-    expect(panelsOf(l.root)).toEqual(['channels', 'preview', 'scenes', 'sources', 'mixer', 'controls']);
+    // hidden sources then mixer: every order of coming back is exact
+    for (const order of [['mixer', 'sources'], ['sources', 'mixer']] as const) {
+      let l = hidePanel(hidePanel(defaultLayout(), 'sources'), 'mixer');
+      for (const p of order) l = showPanel(l, p);
+      expect(panelsOf(l.root)).toEqual(['channels', 'preview', 'scenes', 'sources', 'mixer', 'controls']);
+    }
   });
 
   it('shows the browser docks as a tab of the mixer by default', () => {
