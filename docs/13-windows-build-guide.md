@@ -208,3 +208,70 @@ py -I I:\test-media\harness\make_templates.py I:/test-media/harness/config-templ
 | OBS 녹화 `bad output path` | INI에서 `\t` 등 이스케이프 | 경로를 `/`로 |
 | `hello.exe` 이름만으로 실행 안 됨 | `NoDefaultCurrentDirectoryInExePath=1` | `.\hello.exe` |
 | 스크립트에서 OBS 멈춤 | tick 스레드에서 UI 대기 API(`obs_frontend_set_current_scene`) 호출 | libobs API(`obs_transition_start`) 사용 |
+
+## 9. 새 PC(다른 Windows PC) 개발 환경 구성 가이드 (Phase 18, D-114)
+
+> **상태: 절차 문서화만 했다. 다른 PC에서 실제로 실행·검증하지 않았다**(2026-12-21 작성, 집 PC에서 확인 가능한 범위만 점검). 새 PC에서 처음 따라 할 때 막히는 곳은 이 절에 되돌려 적는다. 개요·Cycle 3 계획: [43](43-phase18-cycle2-closure-cycle3-plan.md).
+
+### 9.1 원칙
+
+- **경로**: ASCII만, 공백 없음, OneDrive 밖. 드라이브 문자는 자유. 권장 배치는 `<D>:\projects\broadcast-studio`(저장소), `<D>:\devtools`, `<D>:\references`, `<D>:\build`, `<D>:\caches`, `<D>:\test-media` (이 배치면 `scripts/local.env` 없이도 스크립트가 경로를 찾는다. 다른 배치면 아래 9.4).
+- 개발 도구는 **시스템 PATH에 넣지 않고** 전체 경로로 실행한다(CLAUDE.md §8). 관리자 권한이 필요한 것은 VS Build Tools와 WebView2 Runtime뿐이다.
+- **저장소에 개인 경로·인증정보를 쓰지 않는다**: 아래 3개 파일은 git 제외 대상이다 — `CMakeUserPresets.json`, `tests/harness/local.env.ps1`, `scripts/local.env`.
+- 이 절의 버전은 집 PC에서 **확인한 값**이다. 새 PC에서 다른 버전을 쓰면 OBS 빌드와 어긋날 수 있으므로 같은 버전을 쓰고, 바꾸면 결과를 기록한다.
+
+### 9.2 필요한 것 (집 PC 실측)
+
+| 항목 | 버전·위치(집 PC) | 용도 | 확보 방법 |
+|---|---|---|---|
+| Git | (설치본) | 저장소 | 기존 |
+| Visual Studio Build Tools | 18.12, MSVC **14.44.35207(v143)** + 14.52(v145), ATL, `I:\devtools\VS\18\BuildTools` | 컴파일 | §1-1 (관리자 승인, 수 GB) |
+| Windows SDK | 10.0.26100.0 (C:에 고정, 약 1.7 GB) | 헤더·라이브러리 | §1-1에 포함 |
+| CMake | 4.4.4 portable, `devtools\cmake-4.4.4` | 빌드 생성 | §1-2 |
+| OBS 33.0.3 소스 | `references\obs-studio` (commit `f2aa9ce6`), `.deps` 포함 약 3.3 GB | libobs 소스·**Qt 6·CEF 등 의존성(`.deps`)** | §2 (clone + 첫 configure 때 약 650 MB 다운로드) |
+| OBS 33.0.3 빌드 | `build\obs-studio-33.0.3`, 약 8 GB(제품 빌드 포함) | libobs·런타임 | §3~4 (약 8분, RAM 16 GB 기준 병렬 2) |
+| WebView2 SDK | NuGet `Microsoft.Web.WebView2` **1.0.4370.26** 풀어 둔 폴더, `devtools\webview2-sdk\1.0.4370.26` | UI 호스트 | NuGet 공식 패키지 다운로드(약 10 MB, 해시 확인) |
+| WebView2 **Runtime** | Evergreen (Windows 11 기본 포함이 일반적 — **새 PC 확인 필요**) | 실행 시 UI | 없으면 Microsoft 공식 설치 |
+| Node.js / npm | v24.0.0 / 11.3.0 (집 PC는 nvm 사용) | UI 빌드·시험, 웹사이트(Node 20+) | 같은 메이저 권장 |
+| Python | 3.13.0, 실행은 `py`(Store의 `python` 별칭은 쓰지 않음) | 릴리스·시험 스크립트 | 확인만 |
+| NSIS | 3.11 portable, `devtools\nsis-3.11` | 설치 프로그램(WP5에서 필요) | 공식 zip |
+| MediaMTX | v1.22.1 portable | 로컬 송출 시험 서버(127.0.0.1만) | §6 |
+| FFmpeg·ffprobe | n9.1 LGPL 빌드 | 녹화 검증 | §6~7 |
+| 디스크 | 집 PC I: 실측 합계 약 **24 GB**(devtools 5.5, references 3.3, build 8.5, caches 1.9, test-media 5.0) + C: 약 2 GB | | **새 PC 권장 여유 30 GB 이상 [추정]**. test-media는 새 PC에서 처음부터 쌓이므로 작게 시작 |
+
+대용량 다운로드·도구 설치는 **용량·위치를 먼저 보고하고 승인 후** 진행한다(CLAUDE.md §8).
+
+### 9.3 순서
+
+1. **사전 점검(읽기 전용)**: 드라이브·여유 공간, 기존 설치(VS·Node·Python·Git·WebView2 Runtime) 확인, 저장소 위치 결정, 모니터 수·배율·GPU·드라이버 버전 기록(WP0 기준선). 이미 설치된 것은 바꾸지 않는다.
+2. 저장소 clone → 위치 `<D>:\projects\broadcast-studio`.
+3. §1(VS Build Tools, CMake), §2(OBS 소스), §3~4(OBS 빌드)를 이 문서 순서로. 경로의 `I:`를 새 드라이브로 바꾼다.
+4. WebView2 SDK 폴더 준비, `apps/desktop/ui`에서 `npm ci`.
+5. `CMakeUserPresets.example.json`을 `CMakeUserPresets.json`으로 복사해 4개 경로(`OBS_SOURCE_DIR`, `OBS_BUILD_DIR`, `BS_WEBVIEW2_SDK`, `BS_QT_PREFIX`)와 `binaryDir`를 고친다. `BS_QT_PREFIX`는 `<OBS 소스>\.deps\obs-deps-qt6-<날짜>-x64`이며 **날짜는 `.deps` 안의 실제 폴더 이름**을 확인해 적는다.
+6. `tests/harness/local.env.example.ps1` → `local.env.ps1` (OBS rundir·MediaMTX·FFmpeg·테스트 루트). PowerShell 시험 스크립트용.
+7. 필요하면 `scripts/local.env.example` → `scripts/local.env` (9.4).
+8. 호스트 빌드: `<cmake> --preset local` 후 `<cmake> --build --preset local --target broadcast-studio-desktop bs-release-tool --parallel 4`.
+9. UI 빌드: `cd apps/desktop/ui && npm run build`.
+10. **desktop-preview 생성**: `scripts\stage-desktop.ps1 -Dest <BS_PREVIEW 폴더>` (UI 빌드 포함, `-SkipUiBuild` 가능). 런타임은 OBS 빌드의 NTFS **하드 링크**라서 OBS 빌드와 같은 볼륨이어야 하고, 다른 볼륨이면 `-Copy`(용량 증가). PowerShell 실행 정책이 막으면 우회하지 말고 소유자에게 알린다. 더블클릭 실행은 `scripts\desktop\Launch.cmd`, 위치는 환경 변수 `BS_PREVIEW`. 자세한 내용은 `scripts/desktop/README.md`.
+11. 기준선: `bash scripts/desktop/tools/build-and-selftest.sh`(빌드+`--selftest` 요약), `cd apps/desktop/ui && npm test`(대문자 드라이브 경로에서), 웹사이트 `cd apps/website && node build.mjs && node check.mjs`.
+12. 결과(통과·실패·소요 시간·경로 차이)를 WP0 기록으로 남긴다.
+
+### 9.4 `scripts/local.env` — Python·Git Bash 스크립트의 경로 (선택)
+
+`scripts/devenv.py`가 `환경변수 → scripts/local.env → 기본값` 순으로 경로를 정한다. 확인: `py -I scripts/devenv.py` (해석된 값 표시, 비밀 없음). 기본값은 9.1의 권장 배치(`<드라이브>\devtools` 등)를 따르고 `binaryDir`는 `CMakeUserPresets.json`의 `local` 프리셋에서 읽는다.
+
+| 키 | 의미 |
+|---|---|
+| `BS_DEVTOOLS` | cmake-*, nsis-*, VS가 있는 폴더 |
+| `BS_BUILD_DIR` | CMake binary dir |
+| `BS_CMAKE`, `BS_MAKENSIS`, `BS_VS_CRT_GLOB` | 도구 경로(없으면 `BS_DEVTOOLS`에서 찾음) |
+| `BS_PREVIEW`, `BS_EXE_DIR`, `BS_INSTALLER_DIR`, `BS_SIGNING_DIR`, `BS_TEST_ROOT` | 산출물·시험 위치 |
+
+### 9.5 집 PC ↔ 새 PC 차이에서 조심할 것
+
+- 빌드 산출물·`.pdb`·설치본·테스트 녹화(`test-media`)는 **복사하지 않고** 새 PC에서 다시 만든다(경로가 박혀 있을 수 있음).
+- 개발 서명 키(`<빌드>\signing`)는 새 PC에서 새로 만든다. 자격 증명 관리자(스트림 키 등)는 PC별이며 옮겨지지 않는다 — 시험에는 가짜 키.
+- 설정·작업 공간은 `%APPDATA%`에 PC별로 생긴다. 시험은 `--settings-dir`·`--data-dir`로 격리한다.
+- 모니터 수·배율이 다르므로 패널 창 위치·미리보기 좌표 관련 시험 결과는 PC별로 기록한다.
+- 새 PC의 보안 소프트웨어가 `bs-*.exe`·MediaMTX를 차단할 수 있다(**미확인**). 차단 시 예외 등록은 소유자 승인 사항.
+- 이 절차를 따르다 생긴 문제는 §8 표에 추가한다.

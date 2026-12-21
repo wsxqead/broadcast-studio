@@ -1,6 +1,6 @@
 """Phase 7 install / update / uninstall / crash runner (Git Bash / Python, no PowerShell).
 
-ISOLATION: everything happens under --work (default I:\\test-media\\p7). Installs use /NOINTEGRATION (no registry entries, no
+ISOLATION: everything happens under --work (default <BS_TEST_ROOT>\\p7). Installs use /NOINTEGRATION (no registry entries, no
 shortcuts), apps run with --data-dir <work>\\data (never %APPDATA%\\<product>), the feed server binds 127.0.0.1 only. The real
 OBS folder is not read; nothing is installed system-wide. Only processes started here are ended (Popen handles).
 Needs: two installers built by scripts/release/build-package.py (A = 0.1.0-dev, B = 0.1.1-dev) in --installers.
@@ -16,8 +16,11 @@ except Exception:
 import sys, argparse, ctypes, glob, hashlib, json, os, re, shutil, subprocess, time, urllib.request
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--installers", default="I:/build/broadcast-studio/installer")
-ap.add_argument("--work", default="I:/test-media/p7")
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO, "scripts"))
+import devenv  # PC-specific paths (environment -> scripts/local.env -> defaults)
+ap.add_argument("--installers", default=devenv.require("BS_INSTALLER_DIR"))
+ap.add_argument("--work", default=devenv.require("BS_TEST_ROOT") + "/p7")
 ap.add_argument("--only", default="")
 ap.add_argument("--keep", action="store_true")
 args = ap.parse_args()
@@ -26,8 +29,8 @@ WORK = os.path.abspath(args.work)
 INST = os.path.join(WORK, "Broadcast Studio")        # install folder (last component = product folder name)
 DATA = os.path.join(WORK, "data")
 FEED = os.path.join(WORK, "feed")
-TOOL = "I:/build/broadcast-studio/apps/desktop/native/RelWithDebInfo/bs-release-tool.exe"
-KEY = "I:/build/broadcast-studio/signing/dev-update.key"
+TOOL = devenv.require("BS_EXE_DIR") + "/bs-release-tool.exe"
+KEY = devenv.require("BS_SIGNING_DIR") + "/dev-update.key"
 SETUP = {v: glob.glob(os.path.join(args.installers, f"*-{v}-setup.exe"))[0] for v in ("0.1.0-dev", "0.1.1-dev")}
 EXE = os.path.join(INST, "runtime", "bin", "64bit", "broadcast-studio-desktop.exe")
 UNINST_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\broadcast-studio-dev"
@@ -157,7 +160,7 @@ if ctypes.windll.kernel32.OpenMutexW(0x100000, 0, "Local\\BroadcastStudioDesktop
 
 obs_dir = os.path.join(os.environ.get("APPDATA", ""), "obs-studio")
 obs_before = sha_tree(obs_dir)
-preview_rt = "I:/build/broadcast-studio/desktop-preview/runtime/bin/64bit"
+preview_rt = devenv.require("BS_PREVIEW") + "/runtime/bin/64bit"
 dev_before = sorted((f, os.path.getsize(os.path.join(preview_rt, f))) for f in os.listdir(preview_rt))
 smenu = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", "Broadcast Studio.lnk")
 smenu_before = os.path.exists(smenu)

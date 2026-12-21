@@ -30,6 +30,8 @@ desktop.ini
 
 # 하네스 개인 경로 설정 (local.env.example.ps1을 복사해 사용)
 tests/harness/local.env.ps1
+# Python/Git Bash 스크립트용 PC별 경로 (scripts/local.env.example을 복사해 사용, 선택)
+scripts/local.env
 
 # 테스트 산출물 (생성 자산·실행 결과는 BS_TEST_ROOT에 쓰지만 실수로 저장소에 생길 때 대비)
 *.wav

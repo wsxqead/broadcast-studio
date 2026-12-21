@@ -11,8 +11,10 @@ Name, publisher, folder names and version come from apps/desktop/product.json (s
 import argparse, glob, hashlib, json, os, shutil, subprocess, sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-MAKENSIS = os.environ.get("BS_MAKENSIS", "I:/devtools/nsis-3.11/makensis.exe")
-VS_CRT_GLOB = "I:/devtools/VS/*/BuildTools/VC/Redist/MSVC/*/x64/Microsoft.VC143.CRT"
+sys.path.insert(0, os.path.join(REPO, "scripts"))
+import devenv  # PC-specific paths (environment -> scripts/local.env -> defaults)
+MAKENSIS = devenv.require("BS_MAKENSIS")
+VS_CRT_GLOB = devenv.require("BS_VS_CRT_GLOB")
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--out", required=True)
@@ -28,8 +30,8 @@ dev = "-dev" in version
 data_name = prod["name"] + (" (dev)" if dev else "")
 out = os.path.abspath(args.out)
 pkg = os.path.join(out, f"package-{version}")
-preview = os.environ.get("BS_PREVIEW", "I:/build/broadcast-studio/desktop-preview")
-exe = args.exe or "I:/build/broadcast-studio/apps/desktop/native/RelWithDebInfo/broadcast-studio-desktop.exe"
+preview = devenv.require("BS_PREVIEW")
+exe = args.exe or devenv.require("BS_EXE_DIR") + "/broadcast-studio-desktop.exe"
 presets = json.load(open(os.path.join(REPO, "CMakeUserPresets.json"), encoding="utf-8"))["configurePresets"][0]["cacheVariables"]
 val = lambda k: presets[k]["value"]
 for need in (exe, os.path.join(preview, "runtime", "bin", "64bit"), MAKENSIS, os.path.join(REPO, "apps/desktop/ui/dist/index.html")):

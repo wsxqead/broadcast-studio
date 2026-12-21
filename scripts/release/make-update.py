@@ -22,8 +22,11 @@ ap.add_argument("--channel", default="")
 ap.add_argument("--issued-at", default="")
 ap.add_argument("--expires-at", default="")
 ap.add_argument("--keyset", type=int, default=1)
-ap.add_argument("--tool", default="I:/build/broadcast-studio/apps/desktop/native/RelWithDebInfo/bs-release-tool.exe")
+ap.add_argument("--tool", default=None, help="default: <BS_EXE_DIR>/bs-release-tool.exe")
 a = ap.parse_args()
+sys.path.insert(0, os.path.join(REPO, "scripts"))
+import devenv
+a.tool = a.tool or devenv.require("BS_EXE_DIR") + "/bs-release-tool.exe"
 prod = json.load(open(os.path.join(REPO, "apps/desktop/product.json"), encoding="utf-8"))
 now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
 iso = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")
