@@ -1,0 +1,4 @@
+{
+  "_comment": "Public releases, newest first. Empty until a real release is published. Entry: {version, date (YYYY-MM-DD), file, sizeBytes, sha256, notes:{ko:[...],en:[...]}}. The changelog and download pages read this file at build time.",
+  "releases": []
+}

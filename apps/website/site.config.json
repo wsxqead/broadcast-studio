@@ -1,0 +1,7 @@
+{
+  "_comment": "Fill these when a real release exists. Nothing here is invented: an empty downloadUrl keeps the download button disabled and shows 'not released yet'. Do not put a domain here until it exists.",
+  "downloadUrl": "",
+  "releaseNotesUrl": "",
+  "sourceUrl": "",
+  "contact": ""
+}
