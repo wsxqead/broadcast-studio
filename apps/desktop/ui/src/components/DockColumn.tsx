@@ -2,6 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useApp } from '../app/context';
 import { clipRects, useOcclusions } from '../app/occlusion';
 import { dockSlots, subscribeDockSlots, useDockSlot, useDockSlotsVersion } from '../app/dockSlots';
+import { dockErrorFix } from '../app/dockUrl';
 import { useT, type MessageKey } from '../i18n';
 import type { DockInfo, DockSide } from '../protocol/types';
 import { Badge } from './ui/Badge';
@@ -61,8 +62,12 @@ function DockFrame({ dock, grow, onManage }: { dock: DockInfo; grow: number; onM
       {broken && (
         <div className="dock__error small" role="status">
           {t(`docks.error.${dock.error.startsWith('http_') ? 'http' : dock.error || 'error'}` as MessageKey, { d: dock.httpStatus })}{' '}
+          <span className="muted">{t(`p16.fix.${dockErrorFix(dock.error)}` as MessageKey)}</span>{' '}
           <Button small onClick={() => nav('reload')}>
             {t('docks.retry')}
+          </Button>{' '}
+          <Button small onClick={() => onManage(dock.id)}>
+            {t('p16.edit')}
           </Button>
         </div>
       )}

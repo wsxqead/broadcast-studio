@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
+import { dockErrorFix, dockUrlWarnings, normalizeDockUrl, urlOrigin } from '../app/dockUrl';
 import { useLang, useT, type MessageKey } from '../i18n';
 import type { DockHiddenPolicy, DockInfo, DockList, DockSide, DockStorage } from '../protocol/types';
 import { Badge } from './ui/Badge';
@@ -23,6 +24,10 @@ interface Form {
   placement: Placement;
   muted: boolean;
 }
+
+type Preset = 'custom' | 'chat' | 'admin' | 'helper';
+// Phase 16: a purpose fills only the name and placement (never an address: unverified platform URLs are not shipped).
+const PRESET_PLACEMENT: Record<Exclude<Preset, 'custom'>, Placement> = { chat: 'right', admin: 'float', helper: 'right' };
 
 const emptyForm: Form = { name: '', url: 'https://', storage: 'shared', hiddenPolicy: 'keep', placement: 'right', muted: true };
 
@@ -59,6 +64,8 @@ export function DockManager({ initial, onClose }: { initial?: string; onClose: (
   const [msg, setMsg] = useState<{ level: 'error' | 'info'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<'remove' | 'clear' | null>(null);
+  const [reveal, setReveal] = useState(false);
+  const [fixed, setFixed] = useState(false);
 
   // Another dock (or "new"): its values in the form. `list`: a fresher list from a command result.
   const choose = (id: string | 'new', list: readonly DockInfo[] = docks) => {
@@ -66,6 +73,21 @@ export function DockManager({ initial, onClose }: { initial?: string; onClose: (
     const d = list.find((x) => x.id === id);
     setForm(d ? formOf(d) : emptyForm);
     setConfirm(null);
+    setReveal(false);
+    setFixed(false);
+  };
+  const applyPreset = (p: Preset) => {
+    if (p === 'custom') return;
+    setForm((f) => ({ ...f, name: f.name.trim() === '' ? t(`p16.preset.${p}` as MessageKey) : f.name, placement: PRESET_PLACEMENT[p] }));
+  };
+  // An existing dock's address stays hidden until asked for (it can hold a secret); a new one is typed in the open.
+  const maskUrl = selected !== 'new' && !reveal;
+  const tidyUrl = () => {
+    const n = normalizeDockUrl(form.url);
+    if (n !== form.url) {
+      setForm((f) => ({ ...f, url: n }));
+      setFixed(true);
+    }
   };
 
   const call = async <T,>(cmd: 'dock.create' | 'dock.update' | 'dock.remove' | 'dock.duplicate' | 'dock.clearData', params: Record<string, unknown>) => {
@@ -82,14 +104,16 @@ export function DockManager({ initial, onClose }: { initial?: string; onClose: (
     }
   };
 
-  const urlOk = dockUrlValid(form.url);
+  const urlOk = dockUrlValid(normalizeDockUrl(form.url));
+  const warnings = urlOk ? dockUrlWarnings(normalizeDockUrl(form.url)) : [];
+  const origin = urlOk ? urlOrigin(normalizeDockUrl(form.url)) : '';
   const nameOk = form.name.trim().length > 0 && form.name.trim().length <= 64;
   const save = async () => {
     if (selected === 'new') {
-      const r = await call<DockList & { id: string }>('dock.create', paramsOf(form));
+      const r = await call<DockList & { id: string }>('dock.create', paramsOf({ ...form, url: normalizeDockUrl(form.url) }));
       if (r) choose(r.id, r.docks);
     } else if (current) {
-      const r = await call('dock.update', { id: current.id, ...paramsOf(form) });
+      const r = await call('dock.update', { id: current.id, ...paramsOf({ ...form, url: normalizeDockUrl(form.url) }) });
       if (r) setMsg({ level: 'info', text: t('docks.saved') });
     }
   };
@@ -133,15 +157,67 @@ export function DockManager({ initial, onClose }: { initial?: string; onClose: (
             </div>
           </div>
           <div className="cfg-form">
+            <div className="p16-guide" data-testid="dock-purpose-guide">
+              <p className="small">
+                <strong>{t('p16.guide.title')}</strong>
+              </p>
+              <p className="small muted">{t('p16.guide.dock')}</p>
+              <p className="small muted">{t('p16.guide.source')}</p>
+            </div>
+            {selected === 'new' && (
+              <>
+                <label className="cfg-field">
+                  <span className="cfg-field__label small muted">{t('p16.preset.label')}</span>
+                  <select value="custom" data-testid="dock-preset" onChange={(e) => applyPreset(e.target.value as Preset)}>
+                    <option value="custom">{t('p16.preset.custom')}</option>
+                    <option value="chat">{t('p16.preset.chat')}</option>
+                    <option value="admin">{t('p16.preset.admin')}</option>
+                    <option value="helper">{t('p16.preset.helper')}</option>
+                  </select>
+                </label>
+                <p className="small muted">{t('p16.preset.hint')}</p>
+              </>
+            )}
             <label className="cfg-field">
               <span className="cfg-field__label small muted">{t('docks.name')}</span>
               <input type="text" value={form.name} maxLength={64} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             </label>
             <label className="cfg-field">
               <span className="cfg-field__label small muted">{t('docks.url')}</span>
-              <input type="text" value={form.url} maxLength={2048} spellCheck={false} onChange={(e) => setForm({ ...form, url: e.target.value })} />
+              <input
+                type={maskUrl ? 'password' : 'text'}
+                value={form.url}
+                maxLength={2048}
+                spellCheck={false}
+                autoComplete="off"
+                data-testid="dock-url"
+                onChange={(e) => {
+                  setFixed(false);
+                  setForm({ ...form, url: e.target.value });
+                }}
+                onBlur={tidyUrl}
+              />
             </label>
+            {selected !== 'new' && (
+              <div className="cfg-actions">
+                <Button small onClick={() => setReveal(!reveal)}>
+                  {reveal ? t('p16.url.hide') : t('p16.url.show')}
+                </Button>
+              </div>
+            )}
+            {maskUrl && <p className="small muted">{t('p16.url.masked')}</p>}
+            {fixed && <p className="small muted">{t('p16.url.fixed')}</p>}
             {!urlOk && <p className="small warning">{t('docks.urlHint')}</p>}
+            {origin && (
+              <p className="small muted" data-testid="dock-origin">
+                {t('p16.url.origin')}: {origin}
+              </p>
+            )}
+            {warnings.map((w) => (
+              <p key={w} className="small warning">
+                {t(`p16.warn.${w}` as MessageKey)}
+              </p>
+            ))}
             <label className="cfg-field">
               <span className="cfg-field__label small muted">{t('docks.placement')}</span>
               <select value={form.placement} onChange={(e) => setForm({ ...form, placement: e.target.value as Placement })}>
@@ -224,6 +300,14 @@ export function DockManager({ initial, onClose }: { initial?: string; onClose: (
                 {current.error && ` (${current.error})`}
                 {current.blocked && ` · ${t('docks.lastBlocked')}: ${t(`docks.blocked.${current.blocked}` as MessageKey)} ×${current.blockedCount}`}
                 {current.audioPlaying && ` · ${current.muted ? t('docks.audioMuted') : t('docks.audioPlaying')}`}
+              </p>
+            )}
+            {current && (current.status === 'failed' || current.status === 'crashed') && (
+              <p className="small warning" data-testid="dock-fix">
+                {t(`p16.fix.${dockErrorFix(current.error)}` as MessageKey)}{' '}
+                <Button small onClick={() => void bridge.request('dock.navigate', { id: current.id, action: 'reload' }).catch(() => undefined)}>
+                  {t('p16.reloadNow')}
+                </Button>
               </p>
             )}
           </div>

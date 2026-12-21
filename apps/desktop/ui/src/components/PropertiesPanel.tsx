@@ -431,6 +431,7 @@ export function PropertiesPanel({
     <div className="props-panel" ref={ref} role="dialog" aria-label={t('props.title', { name: desc?.name ?? '' })} data-testid="properties-panel">
       <div className="props-panel__title">{t('props.title', { name: desc?.name ?? '…' })}</div>
       <div className="props-panel__body">
+        {desc?.type === 'browser_source' && <p className="small muted">{t('p16.props.urlSecret')}</p>}
         {gone ? (
           <p className="small muted">{t('props.gone')}</p>
         ) : !desc ? (

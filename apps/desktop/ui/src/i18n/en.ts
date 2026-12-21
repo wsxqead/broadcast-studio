@@ -2,6 +2,7 @@ import type { Messages } from './index';
 import { enP13 } from './p13';
 import { enP14 } from './p14';
 import { enP15 } from './p15';
+import { enP16 } from './p16';
 
 export const en: Messages = {
   'app.devBuild': 'development build',
@@ -847,4 +848,5 @@ export const en: Messages = {
   ...enP13,
   ...enP14,
   ...enP15,
+  ...enP16,
 };

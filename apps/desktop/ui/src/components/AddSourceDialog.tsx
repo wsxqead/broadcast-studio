@@ -182,6 +182,11 @@ export function AddSourceDialog({
       ) : (
         <div className="add-source__form">
           <h4>{typeLabel(t, type)}</h4>
+          {type.category === 'browser' && (
+            <p className="small muted" data-testid="browser-source-hint">
+              {t('p16.source.hint')}
+            </p>
+          )}
           {type.category !== 'scene' && (
             <label className="radio-row">
               <input type="radio" checked={mode === 'new'} onChange={() => setMode('new')} />

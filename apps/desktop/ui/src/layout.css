@@ -1655,6 +1655,7 @@ textarea.ui-input {
 .dock__error {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
   color: var(--color-danger);
@@ -1690,4 +1691,15 @@ textarea.ui-input {
 .hotkey-table select,
 .hotkey-table td {
   vertical-align: middle;
+}
+
+/* Phase 16: purpose guide in the browser dock dialog (neutral, no motion). */
+.p16-guide {
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+}
+.p16-guide p {
+  margin: 0 0 var(--space-1);
 }
