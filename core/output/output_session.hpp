@@ -33,6 +33,18 @@ struct Destination {
 	// mov (hybrid, mov_output) | fragmented_mp4 | fragmented_mov (ffmpeg muxer).
 	std::string record_format = "mp4";
 	std::vector<size_t> extra_audio_tracks; // mixer indices besides profile.audio_track (recording only)
+	// WP2: automatic file splitting (0 = that limit is off) and remux to MP4 afterwards.
+	bool split = false;
+	int split_minutes = 0;
+	int split_mb = 0;
+	bool auto_remux = false;
+	std::string split_pattern; // strftime name of the following files; set with record_path
+	// kind "replay": the last `replay_seconds` are kept in memory and written on request.
+	int replay_seconds = 20;
+	int replay_mb = 512;
+	// kind "rtmp": stream delay (0 = off). preserve: keep the delayed part over a reconnect.
+	int delay_sec = 0;
+	bool delay_preserve = true;
 };
 
 // libobs output id and muxer settings of a recording format, the file
@@ -82,8 +94,18 @@ public:
 	OutputSession &operator=(const OutputSession &) = delete;
 
 	bool start();
+	// WP2 recording controls (main thread). False = not possible right now.
+	bool set_paused(bool paused);
+	bool paused() const;
+	bool can_pause() const; // running, and no encoder shared with another output
+	bool split_now();       // closes the current file and continues in a new one
+	bool save_replay();
+	// Files written by the current or last recording session, oldest first.
+	const std::vector<std::string> &files() const { return files_; }
+	const std::string &last_replay() const { return last_replay_; }
+	uint64_t replays_saved() const { return replays_saved_; }
 	// Recording sessions: file for the next start. Only while settled.
-	bool set_record_path(const std::string &path);
+	bool set_record_path(const std::string &path, const std::string &split_pattern = {});
 	bool stop();
 	void handle(const EngineEvent &event);
 	void watchdog(Clock::time_point now);
@@ -150,6 +172,10 @@ private:
 	SessionState state_ = SessionState::Idle;
 	bool stop_requested_ = false;
 	bool stop_returned_ = false;
+	bool delay_forced_ = false; // second stop of a delayed stream: drop what is still waiting
+	std::vector<std::string> files_;
+	std::string last_replay_;
+	uint64_t replays_saved_ = 0;
 	bool releasing_ = false;
 	bool video_shared_ = false;
 	bool audio_shared_ = false;

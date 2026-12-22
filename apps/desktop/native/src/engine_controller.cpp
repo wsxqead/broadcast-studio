@@ -105,7 +105,7 @@ bool EngineController::start(const EngineConfig &config, const ContentSpec &cont
 	for (const auto &d : content.outputs)
 		streams_.add(d);
 	output_blocked_ = content.output_blocked;
-	recording_.add(content.recording);
+	add_recording_sessions(content.recording);
 	recording_pattern_ = content.recording_pattern;
 	seen_.clear();
 	for (const auto &id : streams_.ids())
@@ -288,6 +288,7 @@ bool EngineController::apply(const ContentSpec &content, std::string &error)
 			return false;
 		}
 	recording_.remove_now("REC");
+	replay_.remove_now("REPLAY");
 	encoders_.release_all(); // encoders belong to the old video pipeline
 	clear_content();
 	const bool video_changed = content.video.base_width != video_.base_width ||
@@ -307,7 +308,7 @@ bool EngineController::apply(const ContentSpec &content, std::string &error)
 	for (const auto &d : content.outputs)
 		streams_.add(d);
 	output_blocked_ = content.output_blocked;
-	recording_.add(content.recording);
+	add_recording_sessions(content.recording);
 	recording_pattern_ = content.recording_pattern;
 	seen_.clear();
 	for (const auto &id : streams_.ids())
@@ -354,13 +355,16 @@ bool EngineController::remove_output(const std::string &id, std::string &error)
 
 bool EngineController::set_recording(const Destination &d, const std::string &pattern, std::string &error)
 {
-	if (recording_.has("REC") && !recording_.remove_now("REC")) {
+	if ((replay_.has("REPLAY") && !replay_.settled("REPLAY")) ||
+	    (recording_.has("REC") && !recording_.remove_now("REC"))) {
 		error = "recording is running: stop it first";
 		return false;
 	}
-	recording_.add(d);
+	replay_.remove_now("REPLAY");
+	add_recording_sessions(d);
 	recording_pattern_ = pattern;
 	seen_["REC"] = {};
+	seen_["REPLAY"] = {};
 	emit_output_list();
 	return true;
 }
@@ -385,7 +389,8 @@ bool EngineController::mutates_collection(const std::string &cmd)
 					    "source.setProperties", "source.setTransform", "source.transformAction",
 					    "editor.undo",      "editor.redo",       "audio.setAdvanced", "filter.add",
 					    "filter.remove",    "filter.update",     "transition.set",
-					    "studio.set",       "studio.setPreview", "studio.transition"};
+					    "studio.set",       "studio.setPreview", "studio.transition",
+					    "transition.setProperties"};
 	return std::find(std::begin(kCmds), std::end(kCmds), cmd) != std::end(kCmds);
 }
 
@@ -662,7 +667,15 @@ obs_data_t *EngineController::output_json(OutputSession &s, bool advance_rate)
 	obs_data_set_bool(o, "videoShared", s.video_encoder() && encoders_.users_of(s.video_encoder()) > 1);
 	obs_data_set_bool(o, "audioShared", s.audio_encoder() && encoders_.users_of(s.audio_encoder()) > 1);
 	const auto &d = s.destination();
-	if (d.kind == "record") {
+	if (d.kind == "replay") {
+		obs_data_set_int(o, "seconds", d.replay_seconds);
+		obs_data_set_string(o, "lastReplay", s.last_replay().c_str());
+		obs_data_set_int(o, "saved", static_cast<long long>(s.replays_saved()));
+	} else if (d.kind == "record") {
+		obs_data_set_bool(o, "paused", s.paused());
+		obs_data_set_bool(o, "canPause", s.can_pause());
+		obs_data_set_bool(o, "split", d.split);
+		obs_data_set_int(o, "fileCount", static_cast<long long>(s.files().size()));
 		obs_data_set_string(o, "path", d.record_path.c_str());
 		obs_data_set_string(o, "format", d.record_format.c_str());
 		obs_data_set_string(o, "folder", recording_folder().c_str());
@@ -679,6 +692,7 @@ obs_data_t *EngineController::output_json(OutputSession &s, bool advance_rate)
 		obs_data_set_string(o, "encoderName", enc ? enc : p.video_kind.c_str());
 	} else {
 		obs_data_set_string(o, "server", server_label(d.server).c_str());
+		obs_data_set_int(o, "delaySec", d.delay_sec);
 		const auto &p = d.profile;
 		std::ostringstream desc;
 		desc << p.width << "x" << p.height << " " << (video_.fps / std::max(1u, p.fps_divisor)) << "fps " << p.video_bitrate_kbps
@@ -698,6 +712,10 @@ obs_data_t *EngineController::outputs_json(bool advance_rate)
 	if (auto *rec = recording_.session("REC")) {
 		OBSDataAutoRelease r = output_json(*rec, advance_rate);
 		obs_data_set_obj(d, "recording", r);
+	}
+	if (auto *replay = replay_.session("REPLAY")) {
+		OBSDataAutoRelease r = output_json(*replay, advance_rate);
+		obs_data_set_obj(d, "replay", r);
 	}
 	return d;
 }
@@ -865,6 +883,9 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 	}
 	if (c == "recording.start")
 		return start_recording(result, err);
+	if (c == "recording.pause" || c == "recording.resume" || c == "recording.split" || c == "recording.remux" ||
+	    c == "replay.start" || c == "replay.stop" || c == "replay.save")
+		return handle_recording_control(req, result, err);
 	if (c == "recording.check") {
 		std::string folder = recording_folder();
 		if (obs_data_has_user_value(p, "folder") && !protocol::get_string(p, "folder", folder, err, 1024))
@@ -884,6 +905,31 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		result = transition_json();
 		return true;
 	}
+	if (c == "transition.getProperties" || c == "transition.setProperties") {
+		obs_source_t *t = scenes_.transition_source();
+		if (!t) {
+			err = {"rejected", "not_ready|"};
+			return false;
+		}
+		if (c == "transition.setProperties") {
+			if (scenes_.transition_running()) {
+				err = {"rejected", "transitioning|"};
+				return false;
+			}
+			OBSDataAutoRelease changes;
+			if (!protocol::get_object(p, "settings", changes, err) ||
+			    !source_properties::apply(t, changes, err.code, err.message))
+				return false;
+		}
+		result = source_properties::describe(t);
+		obs_data_set_string(result, "sourceId", "");
+		const char *display = obs_source_get_display_name(obs_source_get_id(t));
+		obs_data_set_string(result, "name", display ? display : obs_source_get_id(t));
+		obs_data_set_string(result, "type", obs_source_get_id(t));
+		return true;
+	}
+	if (c == "source.media" || c == "source.mediaControl")
+		return handle_media_command(req, result, err);
 	if (c == "transition.set") {
 		std::string type = scenes_.transition_type();
 		int64_t ms = scenes_.transition_duration();
@@ -932,7 +978,10 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		}
 		const bool ok = c == "output.start" ? streams_.start(id) : streams_.stop(id);
 		if (!ok) {
-			err = {"rejected", std::string("output is ") + state_name(s->state())};
+			// Idle/Failed with the worker still releasing the last session: say so.
+			const bool finishing = c == "output.start" && !s->settled() &&
+					       (s->state() == SessionState::Idle || s->state() == SessionState::Failed);
+			err = {"rejected", finishing ? std::string("out_busy|") : std::string("output is ") + state_name(s->state())};
 			return false;
 		}
 		result = obs_data_create();
@@ -970,6 +1019,63 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 
 // Phase 5.2: scene and source management. Every change is read back from
 // libobs and announced with scene.changed (scenes + program scene items).
+// WP2: playback of sources that can be controlled (media files, slideshow).
+bool EngineController::handle_media_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	std::string id;
+	if (!protocol::get_string(req.params, "sourceId", id, err))
+		return false;
+	obs_source_t *src = audio_target(id);
+	if (!src) {
+		err = {"not_found", "not_found|source"};
+		return false;
+	}
+	const bool controllable = (obs_source_get_output_flags(src) & OBS_SOURCE_CONTROLLABLE_MEDIA) != 0;
+	if (req.cmd == "source.mediaControl") {
+		std::string action;
+		if (!protocol::get_string(req.params, "action", action, err, 16))
+			return false;
+		if (!controllable) {
+			err = {"rejected", "not_applicable|"};
+			return false;
+		}
+		const obs_media_state state = obs_source_media_get_state(src);
+		if (action == "playPause") {
+			if (state == OBS_MEDIA_STATE_PLAYING || state == OBS_MEDIA_STATE_PAUSED)
+				obs_source_media_play_pause(src, state == OBS_MEDIA_STATE_PLAYING);
+			else
+				obs_source_media_restart(src);
+		} else if (action == "restart") {
+			obs_source_media_restart(src);
+		} else if (action == "stop") {
+			obs_source_media_stop(src);
+		} else if (action == "next") {
+			obs_source_media_next(src);
+		} else if (action == "previous") {
+			obs_source_media_previous(src);
+		} else if (action == "seek") {
+			long long ms = 0;
+			if (!protocol::get_int(req.params, "timeMs", ms, err) || ms < 0) {
+				err = {"invalid_params", "invalid|timeMs"};
+				return false;
+			}
+			obs_source_media_set_time(src, ms);
+		} else {
+			err = {"invalid_params", "invalid|action"};
+			return false;
+		}
+	}
+	// libobs applies a media action on the next video tick: the state here may still be the previous one.
+	static const char *const kStates[] = {"none", "playing", "opening", "buffering", "paused", "stopped", "ended", "error"};
+	const int state = controllable ? static_cast<int>(obs_source_media_get_state(src)) : 0;
+	result = obs_data_create();
+	obs_data_set_bool(result, "controllable", controllable);
+	obs_data_set_string(result, "state", state >= 0 && state < 8 ? kStates[state] : "none");
+	obs_data_set_int(result, "timeMs", controllable ? obs_source_media_get_time(src) : 0);
+	obs_data_set_int(result, "durationMs", controllable ? obs_source_media_get_duration(src) : 0);
+	return true;
+}
+
 bool EngineController::handle_scene_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
 {
 	const std::string &c = req.cmd;
@@ -1450,24 +1556,14 @@ obs_data_t *EngineController::check_folder(const std::string &folder)
 	return d;
 }
 
-bool EngineController::start_recording(OBSDataAutoRelease &result, protocol::Error &err)
+namespace {
+bool is_video_name(const std::filesystem::path &p);
+}
+
+// Folder: created if missing, must be writable, must have room. Reasons are
+// keys the UI translates ("rec_*|detail").
+bool EngineController::prepare_folder(long long &free_bytes, protocol::Error &err)
 {
-	OutputSession *rec = recording_.session("REC");
-	if (!rec->settled()) {
-		// Idle/Failed but the worker still releases the previous session: a
-		// short wait, said as such (not "recording is Idle").
-		const bool finishing = rec->state() == SessionState::Idle || rec->state() == SessionState::Failed;
-		err = {"rejected", finishing ? std::string("rec_busy|") : std::string("recording is ") + state_name(rec->state())};
-		return false;
-	}
-	const Destination &d = rec->destination();
-	RecordFormat fmt{};
-	if (!record_format_info(d.record_format, fmt) || !record_format_supports(d.record_format, d.profile.video_kind)) {
-		err = {"rejected", "rec_format|" + d.record_format};
-		return false;
-	}
-	// Folder: created if missing, must be writable, must have room. Reasons
-	// are keys the UI translates ("rec_*|detail").
 	const std::string folder = recording_folder();
 	const std::filesystem::path dir = upath(folder);
 	std::error_code ec;
@@ -1486,32 +1582,180 @@ bool EngineController::start_recording(OBSDataAutoRelease &result, protocol::Err
 		return false;
 	}
 	constexpr long long kMinFree = 500LL * 1024 * 1024; // refuse below 500 MB
-	constexpr long long kLowFree = 5LL * 1024 * 1024 * 1024; // warn below 5 GB
-	const long long free_bytes = obs_data_get_int(check, "freeBytes");
+	free_bytes = obs_data_get_int(check, "freeBytes");
 	if (free_bytes >= 0 && free_bytes < kMinFree) {
 		err = {"rejected", "rec_disk_full|" + std::to_string(free_bytes / (1024 * 1024))};
 		return false;
 	}
+	return true;
+}
+
+void EngineController::add_recording_sessions(const Destination &d)
+{
+	recording_.add(d);
+	Destination replay = d;
+	replay.id = "REPLAY";
+	replay.kind = "replay";
+	replay.split = false;
+	replay.auto_remux = false;
+	replay_.add(replay);
+}
+
+// WP2: pause / resume / split / remux and the replay buffer.
+bool EngineController::handle_recording_control(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	const std::string &c = req.cmd;
+	OutputSession *rec = recording_.session("REC");
+	OutputSession *replay = replay_.session("REPLAY");
+	result = obs_data_create();
+	if (c == "recording.pause" || c == "recording.resume") {
+		const bool pause = c == "recording.pause";
+		if (!rec->set_paused(pause)) {
+			// Not running, already in that state, or the encoder is shared with a stream.
+			const bool shared = pause && rec->state() == SessionState::Streaming && !rec->can_pause();
+			err = {"rejected", shared ? "rec_pause_shared|" : "rec_pause_state|"};
+			return false;
+		}
+		emit_state_changes();
+		return true;
+	}
+	if (c == "recording.split") {
+		if (!rec->split_now()) {
+			err = {"rejected", rec->destination().split ? "rec_split_state|" : "rec_split_off|"};
+			return false;
+		}
+		return true;
+	}
+	if (c == "replay.start") {
+		if (rec->paused()) { // the shared encoders stand still
+			err = {"rejected", "rec_paused|"};
+			return false;
+		}
+		if (!replay->settled()) {
+			err = {"rejected", "replay_busy|"};
+			return false;
+		}
+		const Destination &d = replay->destination();
+		RecordFormat fmt{};
+		if (!record_format_info(d.record_format, fmt) || !record_format_supports(d.record_format, d.profile.video_kind)) {
+			err = {"rejected", "rec_format|" + d.record_format};
+			return false;
+		}
+		long long free_bytes = -1;
+		if (!prepare_folder(free_bytes, err))
+			return false;
+		replay->set_record_path(recording_folder(), "replay-" + replay_pattern());
+		if (!replay_.start("REPLAY")) {
+			err = {"rejected", "rec_start_failed|" + replay->stats().last_error};
+			return false;
+		}
+		emit_state_changes();
+		return true;
+	}
+	if (c == "replay.stop") {
+		if (!replay_.stop("REPLAY")) {
+			err = {"rejected", "replay_off|"};
+			return false;
+		}
+		emit_state_changes();
+		return true;
+	}
+	if (c == "replay.save") {
+		if (!replay->save_replay()) {
+			err = {"rejected", "replay_off|"};
+			return false;
+		}
+		return true;
+	}
+	// recording.remux {name}: a finished file of the recording folder (same name rules as recording.open).
+	std::string name;
+	if (!protocol::get_string(req.params, "name", name, err, 260))
+		return false;
+	const std::filesystem::path file = upath(name);
+	if (name.empty() || file.filename() != file || file.has_root_name() ||
+	    name.find_first_of("\\/:*?\"<>|") != std::string::npos || !is_video_name(file)) {
+		err = {"invalid_params", "invalid|name"};
+		return false;
+	}
+	const std::filesystem::path full = upath(recording_folder()) / file;
+	std::error_code ec;
+	if (!std::filesystem::is_regular_file(full, ec)) {
+		err = {"not_found", "rec_file_missing|" + name};
+		return false;
+	}
+	if (rec->state() != SessionState::Idle && rec->state() != SessionState::Failed) {
+		for (const auto &f : rec->files())
+			if (upath(f).filename() == file) {
+				err = {"rejected", "rec_file_active|" + name};
+				return false;
+			}
+	}
+	const std::string source = ustr(full);
+	if (remux_.has(source)) {
+		err = {"rejected", "remux_busy|" + name};
+		return false;
+	}
+	remux_.add(source);
+	return true;
+}
+
+// After a recording ended: remux its files when the preset asks for it.
+void EngineController::on_recording_finished()
+{
+	OutputSession *rec = recording_.session("REC");
+	if (!rec || !rec->destination().auto_remux || rec->destination().record_format == "mp4")
+		return;
+	for (const auto &f : rec->files()) {
+		std::error_code ec;
+		if (std::filesystem::is_regular_file(upath(f), ec) && std::filesystem::file_size(upath(f), ec) > 0 && !remux_.has(f))
+			remux_.add(f);
+	}
+}
+
+bool EngineController::start_recording(OBSDataAutoRelease &result, protocol::Error &err)
+{
+	OutputSession *rec = recording_.session("REC");
+	if (!rec->settled()) {
+		// Idle/Failed but the worker still releases the previous session: a
+		// short wait, said as such (not "recording is Idle").
+		const bool finishing = rec->state() == SessionState::Idle || rec->state() == SessionState::Failed;
+		err = {"rejected", finishing ? std::string("rec_busy|") : std::string("recording is ") + state_name(rec->state())};
+		return false;
+	}
+	const Destination &d = rec->destination();
+	RecordFormat fmt{};
+	if (!record_format_info(d.record_format, fmt) || !record_format_supports(d.record_format, d.profile.video_kind)) {
+		err = {"rejected", "rec_format|" + d.record_format};
+		return false;
+	}
+	long long free_bytes = -1;
+	if (!prepare_folder(free_bytes, err))
+		return false;
+	const std::filesystem::path dir = upath(recording_folder());
+	std::error_code ec;
+	constexpr long long kLowFree = 5LL * 1024 * 1024 * 1024; // warn below 5 GB
 	// File name from the pattern (local time), then " (2)", " (3)", ... if taken.
 	char name[160];
 	const std::time_t now = std::time(nullptr);
 	std::tm tm{};
 	localtime_s(&tm, &now);
-	if (std::strftime(name, sizeof(name), recording_pattern_.c_str(), &tm) == 0)
+	if (std::strftime(name, sizeof(name), safe_pattern(recording_pattern_).c_str(), &tm) == 0)
 		std::strftime(name, sizeof(name), "rec-%Y%m%d-%H%M%S", &tm);
+	// A named instance marks its files, so two instances writing into one folder cannot pick the same name.
+	const std::string stem = (config_.instance.empty() ? std::string() : config_.instance + "-") + name;
 	std::string file;
 	for (int n = 1; n < 1000; ++n) {
-		const std::string candidate = std::string(name) + (n > 1 ? " (" + std::to_string(n) + ")" : "") + fmt.extension;
+		const std::string candidate = stem + (n > 1 ? " (" + std::to_string(n) + ")" : "") + fmt.extension;
 		if (!std::filesystem::exists(dir / upath(candidate), ec)) {
 			file = candidate;
 			break;
 		}
 	}
 	if (file.empty()) {
-		err = {"rejected", "rec_name_taken|" + std::string(name)};
+		err = {"rejected", "rec_name_taken|" + stem};
 		return false;
 	}
-	rec->set_record_path(ustr(dir / upath(file)));
+	rec->set_record_path(ustr(dir / upath(file)), instance_pattern());
 	if (!recording_.start("REC")) {
 		const std::string last = rec->stats().last_error;
 		err = {"rejected", "rec_start_failed|" + last};
@@ -1658,21 +1902,49 @@ bool EngineController::handle_recording_files(const protocol::Request &req, OBSD
 
 void EngineController::on_engine_event(const EngineEvent &e)
 {
-	if (e.output == "REC")
+	if (e.output == "REMUX") {
+		remux_.finished();
+		const size_t cut = e.detail.find('\n');
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_string(d, "name", ustr(upath(e.detail.substr(0, cut)).filename()).c_str());
+		obs_data_set_string(d, "output",
+				    cut == std::string::npos ? "" : ustr(upath(e.detail.substr(cut + 1)).filename()).c_str());
+		obs_data_set_bool(d, "ok", e.code == 1);
+		emit_("recording.remuxed", d);
+		return;
+	}
+	if (e.output == "REPLAY") {
+		replay_.handle(e);
+		OutputSession *replay = replay_.session("REPLAY");
+		if (replay && replay->replays_saved() != replay_seen_saved_) {
+			replay_seen_saved_ = replay->replays_saved();
+			if (!replay->last_replay().empty()) {
+				OBSDataAutoRelease d = obs_data_create();
+				obs_data_set_string(d, "name", ustr(upath(replay->last_replay()).filename()).c_str());
+				emit_("replay.saved", d);
+			}
+		}
+	} else if (e.output == "REC")
 		recording_.handle(e);
 	else
 		streams_.handle(e);
 	emit_state_changes();
+	if (const OutputSession *rec = recording_.session("REC")) {
+		const bool active = rec->state() != SessionState::Idle && rec->state() != SessionState::Failed;
+		if (rec_was_active_ && !active)
+			on_recording_finished();
+		rec_was_active_ = active;
+	}
 }
 
 void EngineController::emit_state_changes()
 {
 	const auto check = [this](OutputSession &s, const char *event) {
 		Seen &seen = seen_[s.destination().id];
-		if (seen.generation == s.generation() && seen.state == s.state())
+		if (seen.generation == s.generation() && seen.state == s.state() && seen.paused == s.paused())
 			return;
 		const SessionState prev = seen.state;
-		seen = {s.generation(), s.state()};
+		seen = {s.generation(), s.state(), s.paused()};
 		OBSDataAutoRelease o = output_json(s, false);
 		obs_data_set_string(o, "previousState", state_name(prev));
 		emit_(event, o);
@@ -1689,6 +1961,8 @@ void EngineController::emit_state_changes()
 		check(*streams_.session(id), "output.stateChanged");
 	if (auto *rec = recording_.session("REC"))
 		check(*rec, "recording.stateChanged");
+	if (auto *replay = replay_.session("REPLAY"))
+		check(*replay, "replay.stateChanged");
 }
 
 void EngineController::emit_scene_changed()
@@ -1727,6 +2001,7 @@ void EngineController::tick_100ms()
 	++ticks_;
 	streams_.tick();
 	recording_.tick();
+	replay_.tick();
 	// Phase 5.5: a scene asked for during a transition starts when it ends;
 	// the scene list carries the transition state (start and end are shown).
 	const bool started = scenes_.tick();
@@ -1862,19 +2137,25 @@ std::vector<std::string> EngineController::active_outputs() const
 
 bool EngineController::recording_active() const
 {
-	return !recording_.settled("REC");
+	return !recording_.settled("REC") || !replay_.settled("REPLAY");
 }
 
 void EngineController::stop_everything()
 {
 	streams_.stop_all();
 	recording_.stop_all();
+	replay_.stop_all();
+	// A delayed stream would otherwise keep the program open for the whole delay.
+	for (const auto &id : streams_.ids())
+		if (streams_.session(id)->destination().delay_sec > 0)
+			streams_.stop(id);
 	emit_state_changes();
 }
 
 bool EngineController::everything_settled() const
 {
-	return streams_.all_settled() && recording_.all_settled();
+	// A running remux is waited for too, so quitting does not throw away its result.
+	return streams_.all_settled() && recording_.all_settled() && replay_.all_settled(); // MP4 conversion: remuxing()
 }
 
 obs_data_t *EngineController::shutdown_progress() const
@@ -1894,6 +2175,14 @@ obs_data_t *EngineController::shutdown_progress() const
 	for (const auto &id : streams_.ids())
 		add(self->streams_.session(id));
 	add(self->recording_.session("REC"));
+	add(self->replay_.session("REPLAY"));
+	if (self->remux_.busy()) {
+		obs_data_t *it = obs_data_create();
+		obs_data_set_string(it, "id", "remux");
+		obs_data_set_string(it, "state", "Remuxing");
+		obs_data_set_double(it, "stateElapsedS", 0.0);
+		list.emplace_back(it);
+	}
 	set_array(d, "pending", list);
 	return d;
 }
@@ -1906,6 +2195,8 @@ void EngineController::release()
 	ready_ = false;
 	streams_.shutdown();   // joins workers (all settled by now)
 	recording_.shutdown();
+	replay_.shutdown();
+	remux_.cancel();
 	encoders_.release_all();
 	clear_content();
 	host_log::info("engine: released");

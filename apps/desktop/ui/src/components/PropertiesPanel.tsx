@@ -51,6 +51,7 @@ export function PropertiesPanel({
   created,
   filter,
   embedded = false,
+  transition = false,
   onClose,
 }: {
   sourceId: string;
@@ -59,6 +60,8 @@ export function PropertiesPanel({
   filter?: string;
   /** Inside another floating panel (the filter panel): form only, no title, buttons or occlusion of its own. */
   embedded?: boolean;
+  /** WP2: edit the current scene transition instead of a source (sourceId is unused). */
+  transition?: boolean;
   onClose: () => void;
 }) {
   const { bridge, dispatch, run } = useApp();
@@ -77,6 +80,21 @@ export function PropertiesPanel({
   const timer = useRef<number | undefined>(undefined);
   const inflight = useRef<Promise<unknown>>(Promise.resolve());
 
+  const read = useCallback(
+    () =>
+      transition
+        ? bridge.request<SourceProperties>('transition.getProperties')
+        : bridge.request<SourceProperties>('source.getProperties', { sourceId, ...target }),
+    [bridge, transition, sourceId, target],
+  );
+  const write = useCallback(
+    (settings: Values) =>
+      transition
+        ? bridge.request<SourceProperties>('transition.setProperties', { settings })
+        : bridge.request<SourceProperties>('source.setProperties', { sourceId, ...target, settings }),
+    [bridge, transition, sourceId, target],
+  );
+
   const load = useCallback(
     (r: SourceProperties) => {
       setDesc(r);
@@ -86,14 +104,13 @@ export function PropertiesPanel({
   );
 
   useEffect(() => {
-    bridge
-      .request<SourceProperties>('source.getProperties', { sourceId, ...target })
+    read()
       .then(load)
       .catch((e: unknown) => {
         if (e instanceof BridgeError && e.code === 'not_found') setGone(true);
         else setError(describeError(lang, e));
       });
-  }, [bridge, sourceId, target, load, lang]);
+  }, [read, load, lang]);
 
   const send = useCallback(() => {
     window.clearTimeout(timer.current);
@@ -101,7 +118,7 @@ export function PropertiesPanel({
     pending.current = {};
     if (Object.keys(batch).length === 0) return inflight.current;
     inflight.current = inflight.current
-      .then(() => bridge.request<SourceProperties>('source.setProperties', { sourceId, ...target, settings: batch }))
+      .then(() => write(batch))
       .then((r) => {
         setError('');
         load(r);
@@ -114,10 +131,10 @@ export function PropertiesPanel({
           for (const k of Object.keys(batch)) delete next[k];
           return next;
         });
-        return bridge.request<SourceProperties>('source.getProperties', { sourceId, ...target }).then(load, () => undefined);
+        return read().then(load, () => undefined);
       });
     return inflight.current;
-  }, [bridge, sourceId, target, load, lang]);
+  }, [read, write, load, lang]);
 
   // Closing (or switching filters) sends what is still waiting for the pause.
   useEffect(
@@ -156,12 +173,12 @@ export function PropertiesPanel({
     }
     const all = Object.fromEntries(keys.map((k) => [k, orig[k]]));
     void inflight.current
-      .then(() => bridge.request('source.setProperties', { sourceId, ...target, settings: all }))
+      .then(() => write(all))
       .catch(() =>
         // A restored value may be hidden by another restored value (e.g. URL vs local
         // file): restore one by one, ignoring the ones the source no longer shows.
         keys.reduce<Promise<unknown>>(
-          (p, k) => p.then(() => bridge.request('source.setProperties', { sourceId, ...target, settings: { [k]: orig[k] } }).catch(() => undefined)),
+          (p, k) => p.then(() => write({ [k]: orig[k] }).catch(() => undefined)),
           Promise.resolve(),
         ),
       )
@@ -396,6 +413,65 @@ export function PropertiesPanel({
               )}
             </legend>
             {p.children.map((c) => field(c, off || !checked))}
+          </fieldset>
+        );
+      }
+      case 'editableList': {
+        const items = (value(p) as { value: string }[] | undefined) ?? [];
+        const set = (next: { value: string }[]) => change(p.name, next, true);
+        const move = (i: number, d: number) => {
+          const next = [...items];
+          [next[i], next[i + d]] = [next[i + d], next[i]];
+          set(next);
+        };
+        return (
+          <fieldset className="prop prop__group" key={p.name} data-testid={`prop-list-${p.name}`}>
+            <legend className="small">{p.label || p.name}</legend>
+            {items.map((it, i) => (
+              <span className="prop__row" key={`${i}:${it.value}`}>
+                <span className="small grow prop__list-item" title={it.value}>
+                  {it.value.split(/[\\/]/).pop()}
+                </span>
+                <Button small disabled={off || i === 0} aria-label={t('props.moveUp')} onClick={() => move(i, -1)}>
+                  ↑
+                </Button>
+                <Button small disabled={off || i === items.length - 1} aria-label={t('props.moveDown')} onClick={() => move(i, 1)}>
+                  ↓
+                </Button>
+                <Button small disabled={off} onClick={() => set(items.filter((_, k) => k !== i))}>
+                  {t('props.remove')}
+                </Button>
+              </span>
+            ))}
+            {p.listType !== 'strings' && (
+              <Button
+                small
+                disabled={off}
+                onClick={() =>
+                  void bridge
+                    .request<{ path: string }>('dialog.openFile', { mode: 'open', ...(p.filter ? { filter: p.filter } : {}), ...(p.defaultPath ? { defaultPath: p.defaultPath } : {}) }, 600000)
+                    .then((r) => set([...items, { value: r.path }]))
+                    .catch((e: unknown) => {
+                      if (!(e instanceof BridgeError && e.message.startsWith('cancelled|'))) setError(describeError(lang, e));
+                    })
+                }
+              >
+                {t('props.addFile')}
+              </Button>
+            )}
+            {p.listType !== 'files' && (
+              <input
+                className="ui-input"
+                placeholder={t('props.addText')}
+                disabled={off}
+                onKeyDown={(e) => {
+                  const text = e.currentTarget.value.trim();
+                  if (e.key !== 'Enter' || !text) return;
+                  set([...items, { value: text }]);
+                  e.currentTarget.value = '';
+                }}
+              />
+            )}
           </fieldset>
         );
       }

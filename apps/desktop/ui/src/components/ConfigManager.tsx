@@ -287,6 +287,18 @@ export function ConfigManager({
               <NumberInput value={s.reconnect.maxRetries} min={0} max={100} onChange={(maxRetries) => set({ ...doc, reconnect: { ...s.reconnect, maxRetries } })} />
             </Field>
           </div>
+          <div className="cfg-row">
+            <Field label={t('cfg.delaySec')} hint={t('cfg.delayHint')}>
+              <NumberInput value={s.delay?.sec ?? 0} min={0} max={1800} onChange={(sec) => set({ ...doc, delay: { preserve: s.delay?.preserve ?? true, sec } })} />
+            </Field>
+            <Field label={t('cfg.delayPreserve')}>
+              <input
+                type="checkbox"
+                checked={s.delay?.preserve ?? true}
+                onChange={(e) => set({ ...doc, delay: { sec: s.delay?.sec ?? 0, preserve: e.target.checked } })}
+              />
+            </Field>
+          </div>
         </>
       );
     }

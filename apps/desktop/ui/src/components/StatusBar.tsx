@@ -21,6 +21,9 @@ export function StatusBar() {
       <span className="mono">
         {t('status.lagged')} {st ? st.laggedFrames : '-'}
       </span>
+      <span className="mono" title={t('status.skippedHint')}>
+        {t('status.skipped')} {st ? st.skippedFrames : '-'}
+      </span>
       <span className="statusbar__shrink">
         {t('status.encoder')}: {state.capabilities?.videoEncoder ?? '-'}
       </span>

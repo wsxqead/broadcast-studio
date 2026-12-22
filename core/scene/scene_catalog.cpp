@@ -21,6 +21,7 @@ constexpr TypeDef kTypes[] = {
 	{"display", "monitor_capture", false}, {"window", "window_capture", false}, {"game", "game_capture", false},
 	{"camera", "dshow_input", false},      {"image", "image_source", false},    {"media", "ffmpeg_source", false},
 	{"text", "text_gdiplus", false},       {"color", "color_source", false},    {"browser", "browser_source", false},
+	{"slideshow", "slideshow", false}, // WP2
 	// Audio devices (Phase 5.4). Created with the chosen device in the settings;
 	// a process (program) capture exists only on Windows 10 2004 or later.
 	{"audioInput", "wasapi_input_capture", false}, {"audioOutput", "wasapi_output_capture", false},
@@ -327,7 +328,20 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 	loaded_transition_type_ = "fade_transition";
 	loaded_duration_ms_ = 300;
 	OBSDataAutoRelease tr = obs_data_get_obj(collection, "transition");
+	transition_settings_.clear();
 	if (tr) {
+		// WP2: settings per transition type, asset paths resolved like source settings.
+		OBSDataAutoRelease all = obs_data_get_obj(tr, "settings");
+		for (const auto &t : transition_types()) {
+			OBSDataAutoRelease stored = all ? obs_data_get_obj(all, t.id.c_str()) : nullptr;
+			if (stored) {
+				// A copy: resolving paths and editing must not change the stored document.
+				OBSDataAutoRelease one = obs_data_create_from_json(obs_data_get_json(stored));
+				if (*obs_data_get_string(one, "path"))
+					obs_data_set_string(one, "path", resolve(obs_data_get_string(one, "path")).c_str());
+				transition_settings_[t.id] = OBSData(one.Get());
+			}
+		}
 		const std::string type = obs_data_get_string(tr, "type");
 		bool known = false;
 		for (const auto &t : transition_types())
@@ -514,6 +528,19 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 	OBSDataAutoRelease tr = obs_data_create();
 	obs_data_set_string(tr, "type", transition_type_.c_str());
 	obs_data_set_int(tr, "durationMs", duration_ms_);
+	OBSDataAutoRelease all = obs_data_create();
+	auto settings = transition_settings_;
+	if (transition_) {
+		OBSDataAutoRelease now = obs_source_get_settings(transition_);
+		settings[transition_type_] = OBSData(now.Get());
+	}
+	for (const auto &[type, value] : settings) {
+		OBSDataAutoRelease copy = obs_data_create_from_json(obs_data_get_json(value));
+		if (*obs_data_get_string(copy, "path"))
+			obs_data_set_string(copy, "path", unresolve(obs_data_get_string(copy, "path")).c_str());
+		obs_data_set_obj(all, type.c_str(), copy);
+	}
+	obs_data_set_obj(tr, "settings", all);
 	obs_data_set_obj(d, "transition", tr);
 	OBSDataAutoRelease st = obs_data_create();
 	obs_data_set_bool(st, "enabled", studio_);
@@ -527,7 +554,9 @@ bool SceneCatalog::attach_output()
 {
 	if (scenes_.empty())
 		return false;
-	OBSSourceAutoRelease t = obs_source_create_private(loaded_transition_type_.c_str(), "bs_transition", nullptr);
+	const auto stored = transition_settings_.find(loaded_transition_type_);
+	OBSSourceAutoRelease t = obs_source_create_private(loaded_transition_type_.c_str(), "bs_transition",
+							   stored != transition_settings_.end() ? stored->second.Get() : nullptr);
 	if (!t && loaded_transition_type_ != "fade_transition")
 		t = obs_source_create_private("fade_transition", "bs_transition", nullptr);
 	if (!t)
@@ -557,14 +586,12 @@ bool SceneCatalog::attach_output()
 
 std::vector<TransitionType> SceneCatalog::transition_types()
 {
-	// Cut and fade are the basic pair; fade to colour, swipe and slide use their
-	// plugin defaults (their own settings are not edited in this phase).
-	// Luma wipe (needs image files) and stinger (needs a video file) are not offered.
-	static const std::pair<const char *, bool> kTransitions[] = {{"cut_transition", true},
-								 {"fade_transition", false},
-								 {"fade_to_color_transition", false},
-								 {"swipe_transition", false},
-								 {"slide_transition", false}};
+	// Cut and fade are the basic pair; the others are edited with their own libobs
+	// properties. Stinger takes its length from the video (fixed).
+	static const std::pair<const char *, bool> kTransitions[] = {
+		{"cut_transition", true},     {"fade_transition", false},  {"fade_to_color_transition", false},
+		{"swipe_transition", false},  {"slide_transition", false}, {"wipe_transition", false},
+		{"obs_stinger_transition", true}};
 	std::vector<TransitionType> out;
 	for (const auto &[id, fixed] : kTransitions) {
 		const char *name = obs_source_get_display_name(id);
@@ -614,7 +641,13 @@ bool SceneCatalog::set_transition(const std::string &type, uint32_t duration_ms,
 		duration_ms_ = duration_ms;
 		return true;
 	}
-	OBSSourceAutoRelease t = obs_source_create_private(type.c_str(), "bs_transition", nullptr);
+	{
+		OBSDataAutoRelease now = obs_source_get_settings(transition_);
+		transition_settings_[transition_type_] = OBSData(now.Get()); // kept when switching back
+	}
+	const auto stored = transition_settings_.find(type);
+	OBSSourceAutoRelease t = obs_source_create_private(type.c_str(), "bs_transition",
+							   stored != transition_settings_.end() ? stored->second.Get() : nullptr);
 	if (!t) {
 		err = make_error("rejected", "create_failed", type);
 		return false;
@@ -1346,6 +1379,7 @@ void SceneCatalog::release_all()
 		attached_ = false;
 	}
 	transition_ = nullptr;
+	transition_settings_.clear(); // obs_data objects: release them before obs_shutdown
 	// D-18: a source must be removed before its last reference is dropped,
 	// or OBS 33's canvas keeps it alive.
 	for (auto &e : scenes_)

@@ -101,6 +101,12 @@ Function AppRunning ; -> $0 = 1 when the program's single-instance mutex exists
     StrCpy $0 1
   ${Else}
     StrCpy $0 0
+    ; A named instance (WP2) holds this one instead of the single-instance mutex.
+    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "${APP_MUTEX}-Running") p .r1'
+    ${If} $1 != 0
+      System::Call 'kernel32::CloseHandle(p r1)'
+      StrCpy $0 1
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 
@@ -520,6 +526,11 @@ Function un.AppRunning
     StrCpy $0 1
   ${Else}
     StrCpy $0 0
+    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "${APP_MUTEX}-Running") p .r1'
+    ${If} $1 != 0
+      System::Call 'kernel32::CloseHandle(p r1)'
+      StrCpy $0 1
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 

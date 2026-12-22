@@ -10,9 +10,9 @@
 //
 // Supported types: bool, int, float, text (default/password/multiline/info),
 // path (open/save/directory), list (list/radio/editable), color,
-// color_alpha, font, group (normal/checkable). Buttons run only from an
-// allow-list (they call plugin callbacks). Editable lists, frame rates and URL
-// buttons are reported as "unsupported" and never written.
+// color_alpha, font, group (normal/checkable), editable list ([{value}]).
+// Buttons run only from an allow-list (they call plugin callbacks). Frame rates
+// and URL buttons are reported as "unsupported" and never written.
 //
 // Description: {properties:[{name,type,label,longDescription?,enabled,...type fields,value}]}
 // Only visible properties are listed (visibility follows the current settings).

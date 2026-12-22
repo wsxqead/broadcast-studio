@@ -438,7 +438,7 @@ export function DockTest({ mode, onHotkeys }: { mode: number; onHotkeys: (b: Hot
       const others = list.filter((s) => s.id !== filterScene).map((s) => s.id);
       const [s1, s2] = [others[0], others[1] ?? filterScene];
       await refused('duration below the minimum refused', 'transition.set', { durationMs: 10 }, 'invalid|');
-      await refused('unknown transition refused', 'transition.set', { type: 'wipe_transition' }, 'invalid|');
+      await refused('unknown transition refused', 'transition.set', { type: 'no_such_transition' }, 'invalid|');
       await req('transition.set', { type: 'cut_transition' });
       await req('scene.select', { sceneId: s1 });
       const sc = await scenes();

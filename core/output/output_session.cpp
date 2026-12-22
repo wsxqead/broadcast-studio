@@ -86,6 +86,9 @@ std::string error_kind_of(int code)
 
 constexpr const char *kSignals[] = {"starting", "start", "activate", "reconnect", "reconnect_success",
 				    "stopping", "stop",  "deactivate"};
+// Declared only by the recording muxers / the replay buffer.
+constexpr const char *kRecordSignals[] = {"file_changed"};
+constexpr const char *kReplaySignals[] = {"saved"};
 
 // Watchdog thresholds: report only, never force anything.
 constexpr double kStopOverdueMs = 5000;
@@ -131,6 +134,10 @@ void OutputSession::on_signal(void *data, calldata_t *cd)
 	e.source_thread = GetCurrentThreadId();
 	if (std::strcmp(b->signal, "stop") == 0)
 		e.code = calldata_int(cd, "code");
+	if (std::strcmp(b->signal, "file_changed") == 0) {
+		const char *next = calldata_string(cd, "next_file");
+		e.detail = next ? next : "";
+	}
 	b->queue->push(std::move(e));
 }
 
@@ -162,14 +169,15 @@ bool OutputSession::start()
 	}
 
 	const bool record = destination_.kind == "record";
+	const bool replay = destination_.kind == "replay";
 	RecordFormat format{};
-	if (record && !record_format_info(destination_.record_format, format)) {
+	if ((record || replay) && !record_format_info(destination_.record_format, format)) {
 		last_error_ = "unsupported recording format";
 		set_state(SessionState::Failed, "unsupported recording format");
 		return false;
 	}
 	auto acquired = encoders_.acquire(destination_.profile, destination_.id,
-					  record ? destination_.extra_audio_tracks : std::vector<size_t>{});
+					  record || replay ? destination_.extra_audio_tracks : std::vector<size_t>{});
 	if (!acquired) {
 		last_error_ = "encoder create failed";
 		error_kind_ = "encoder";
@@ -190,12 +198,32 @@ bool OutputSession::start()
 	audio_shared_ = acquired->audio_shared;
 
 	const std::string base = "ms_" + destination_.id + "_" + std::to_string(generation_);
-	if (record) {
+	if (record || replay) {
 		OBSDataAutoRelease os = obs_data_create();
-		obs_data_set_string(os, "path", destination_.record_path.c_str());
 		if (*format.muxer_settings)
 			obs_data_set_string(os, "muxer_settings", format.muxer_settings);
-		OBSOutputAutoRelease output = obs_output_create(format.output_id, base.c_str(), os, nullptr);
+		// Following files of a split recording and saved replays are named by libobs.
+		const size_t slash = destination_.record_path.find_last_of("/\\");
+		if (replay || destination_.split) {
+			const std::string dir = replay ? destination_.record_path : destination_.record_path.substr(0, slash);
+			obs_data_set_string(os, "directory", dir.c_str());
+			obs_data_set_string(os, "format", destination_.split_pattern.c_str());
+			obs_data_set_string(os, "extension", format.extension + 1);
+			obs_data_set_bool(os, "allow_spaces", true);
+			obs_data_set_bool(os, "allow_overwrite", false);
+		}
+		if (replay) {
+			obs_data_set_int(os, "max_time_sec", destination_.replay_seconds);
+			obs_data_set_int(os, "max_size_mb", destination_.replay_mb);
+		} else {
+			obs_data_set_string(os, "path", destination_.record_path.c_str());
+			// Always on for a split preset: "split now" works without an automatic limit too.
+			obs_data_set_bool(os, "split_file", destination_.split);
+			obs_data_set_int(os, "max_time_sec", destination_.split ? destination_.split_minutes * 60 : 0);
+			obs_data_set_int(os, "max_size_mb", destination_.split ? destination_.split_mb : 0);
+		}
+		OBSOutputAutoRelease output =
+			obs_output_create(replay ? "replay_buffer" : format.output_id, base.c_str(), os, nullptr);
 		rt->output = output.Get();
 	} else {
 		OBSDataAutoRelease ss = obs_data_create();
@@ -206,26 +234,42 @@ bool OutputSession::start()
 		rt->service = service.Get(); // OBSService copy adds a reference; the AutoRelease drops the creation one
 		rt->output = output.Get();
 	}
-	if ((!record && !rt->service) || !rt->output) {
+	if ((!record && !replay && !rt->service) || !rt->output) {
 		encoders_.release(destination_.id);
 		last_error_ = "output/service create failed";
 		set_state(SessionState::Failed, "output create failed");
 		return false;
 	}
 	signal_handler_t *handler = obs_output_get_signal_handler(rt->output);
-	for (const char *name : kSignals) {
+	const auto connect = [&](const char *name) {
 		rt->bindings.push_back(std::make_unique<SessionRuntime::Binding>(
 			SessionRuntime::Binding{&queue_, destination_.id, generation_, name}));
 		rt->signals.emplace_back(handler, name, on_signal, rt->bindings.back().get());
-	}
+	};
+	for (const char *name : kSignals)
+		connect(name);
+	if (record)
+		for (const char *name : kRecordSignals)
+			connect(name);
+	if (replay)
+		for (const char *name : kReplaySignals)
+			connect(name);
 	obs_output_set_video_encoder(rt->output, rt->video_encoder);
 	obs_output_set_audio_encoder(rt->output, rt->audio_encoder, 0);
 	for (size_t i = 0; i < rt->extra_audio.size(); ++i)
 		obs_output_set_audio_encoder(rt->output, rt->extra_audio[i], i + 1);
-	if (!record) {
+	if (!record && !replay) {
 		obs_output_set_service(rt->output, rt->service);
 		obs_output_set_reconnect_settings(rt->output, destination_.retry_count, destination_.retry_delay_s);
+		if (destination_.delay_sec > 0)
+			obs_output_set_delay(rt->output, static_cast<uint32_t>(destination_.delay_sec),
+					     destination_.delay_preserve ? OBS_OUTPUT_DELAY_PRESERVE : 0);
 	}
+	files_.clear();
+	if (record)
+		files_.push_back(destination_.record_path);
+	last_replay_.clear();
+	delay_forced_ = false;
 
 	runtime_ = rt;
 	stop_requested_ = false;
@@ -235,7 +279,9 @@ bool OutputSession::start()
 	set_state(SessionState::Starting, "start requested");
 	host_log::info("start %s#%llu -> %s (key not logged), video=%s audio=%s%s", destination_.id.c_str(),
 		       static_cast<unsigned long long>(generation_),
-		       record ? (std::string("local recording ") + destination_.record_format).c_str() : destination_.server.c_str(),
+		       record   ? (std::string("local recording ") + destination_.record_format).c_str()
+		       : replay ? "replay buffer"
+				: destination_.server.c_str(),
 		       obs_encoder_get_name(rt->video_encoder), obs_encoder_get_name(rt->audio_encoder),
 		       rt->extra_audio.empty() ? "" : (" +" + std::to_string(rt->extra_audio.size()) + " track(s)").c_str());
 
@@ -258,6 +304,13 @@ bool OutputSession::stop()
 		return false;
 	}
 	if (stop_requested_) {
+		if (destination_.delay_sec > 0 && !delay_forced_ && runtime_) {
+			delay_forced_ = true;
+			auto rt = runtime_;
+			worker_.post([rt]() { obs_output_force_stop(rt->output); });
+			host_log::info("stop %s: delayed stream forced to stop now", destination_.id.c_str());
+			return true;
+		}
 		host_log::info("stop %s ignored: stop already requested (state %s)", destination_.id.c_str(),
 			       to_string(state_));
 		return false;
@@ -340,6 +393,21 @@ void OutputSession::handle(const EngineEvent &e)
 		bytes_at_disconnect_ = 0;
 		if (!stop_requested_)
 			set_state(SessionState::Streaming, "reconnect_success");
+	} else if (s == "file_changed") {
+		if (!e.detail.empty()) {
+			destination_.record_path = e.detail;
+			files_.push_back(e.detail);
+			host_log::info("%s: recording continues in a new file (%zu so far)", destination_.id.c_str(),
+				       files_.size());
+		}
+	} else if (s == "saved") {
+		calldata_t cd = {0};
+		if (proc_handler_call(obs_output_get_proc_handler(o), "get_last_replay", &cd)) {
+			const char *path = calldata_string(&cd, "path");
+			last_replay_ = path ? path : "";
+			++replays_saved_;
+		}
+		calldata_free(&cd);
 	} else if (s == "stopping") {
 		set_state(SessionState::Stopping, "stopping signal");
 	} else if (s == "stop") {
@@ -477,10 +545,56 @@ std::string OutputSession::stats_json()
 	return buf;
 }
 
-bool OutputSession::set_record_path(const std::string &path)
+bool OutputSession::set_record_path(const std::string &path, const std::string &split_pattern)
 {
-	if (!settled() || destination_.kind != "record")
+	if (!settled() || (destination_.kind != "record" && destination_.kind != "replay"))
 		return false;
 	destination_.record_path = path;
+	destination_.split_pattern = split_pattern;
 	return true;
+}
+
+bool OutputSession::can_pause() const
+{
+	// A paused output pauses its encoders, so they must not feed a stream now. A stream started during the
+	// pause gets its own (EncoderManager); the replay buffer may share and stands still during the pause.
+	if (destination_.kind != "record" || !runtime_ ||
+	    state_ != SessionState::Streaming)
+		return false;
+	const std::set<std::string> allowed = {destination_.id, "REPLAY"};
+	return encoders_.only_used_by(runtime_->video_encoder, allowed) &&
+	       encoders_.only_used_by(runtime_->audio_encoder, allowed) && obs_output_can_pause(runtime_->output);
+}
+
+bool OutputSession::paused() const
+{
+	return runtime_ && obs_output_paused(runtime_->output);
+}
+
+bool OutputSession::set_paused(bool paused)
+{
+	if (!runtime_ || (paused && !can_pause()) || (!paused && !this->paused()))
+		return false;
+	return obs_output_pause(runtime_->output, paused);
+}
+
+bool OutputSession::split_now()
+{
+	if (!runtime_ || destination_.kind != "record" || !destination_.split || state_ != SessionState::Streaming)
+		return false;
+	calldata_t cd = {0};
+	const bool ok = proc_handler_call(obs_output_get_proc_handler(runtime_->output), "split_file", &cd) &&
+			calldata_bool(&cd, "split_file_enabled");
+	calldata_free(&cd);
+	return ok;
+}
+
+bool OutputSession::save_replay()
+{
+	if (!runtime_ || destination_.kind != "replay" || state_ != SessionState::Streaming)
+		return false;
+	calldata_t cd = {0};
+	const bool ok = proc_handler_call(obs_output_get_proc_handler(runtime_->output), "save", &cd);
+	calldata_free(&cd);
+	return ok;
 }

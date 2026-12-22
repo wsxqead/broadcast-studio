@@ -12,11 +12,14 @@ constexpr size_t kMaxBindings = 64;
 
 const std::vector<std::string> kActions = {"stream.start", "stream.stop",      "record.start", "record.stop",
 					   "scene.select", "audio.toggleMute", "preview.toggle",
-					   "studio.toggle", "studio.transition"};
+					   "studio.toggle", "studio.transition",
+					   "record.pause", "record.unpause", "record.split",
+					   "replay.start", "replay.stop", "replay.save",
+					   "media.playPause", "media.restart"};
 
 bool needs_arg(const std::string &action)
 {
-	return action == "scene.select" || action == "audio.toggleMute";
+	return action == "scene.select" || action == "audio.toggleMute" || action.rfind("media.", 0) == 0;
 }
 
 // KeyboardEvent.code -> virtual key. Arrows, Escape, Tab, Enter, Backspace and

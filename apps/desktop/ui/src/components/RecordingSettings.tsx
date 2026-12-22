@@ -320,6 +320,40 @@ export function RecordingFields({
           </Field>
         </>
       )}
+      <Field label={t('rec.split')} hint={t('rec.splitHint')}>
+        <input
+          type="checkbox"
+          checked={doc.split?.enabled ?? false}
+          onChange={(e) => set({ ...doc, split: { minutes: doc.split?.minutes ?? 15, sizeMb: doc.split?.sizeMb ?? 0, enabled: e.target.checked } })}
+          data-testid="rec-split-enabled"
+        />
+      </Field>
+      {doc.split?.enabled && (
+        <div className="cfg-row">
+          <Field label={t('rec.splitMinutes')}>
+            <input type="number" min={0} max={1440} value={doc.split.minutes} onChange={(e) => set({ ...doc, split: { ...doc.split!, minutes: Number(e.target.value) } })} />
+          </Field>
+          <Field label={t('rec.splitSize')}>
+            <input type="number" min={0} max={100000} value={doc.split.sizeMb} onChange={(e) => set({ ...doc, split: { ...doc.split!, sizeMb: Number(e.target.value) } })} />
+          </Field>
+        </div>
+      )}
+      {mode === 'own' && (
+        <Field label={t('rec.separateEncoder')} hint={t('rec.separateEncoderHint')}>
+          <input type="checkbox" checked={doc.separateEncoder ?? false} onChange={(e) => set({ ...doc, separateEncoder: e.target.checked })} />
+        </Field>
+      )}
+      <Field label={t('rec.autoRemux')} hint={t('rec.autoRemuxHint')}>
+        <input type="checkbox" checked={doc.autoRemux ?? false} onChange={(e) => set({ ...doc, autoRemux: e.target.checked })} />
+      </Field>
+      <div className="cfg-row">
+        <Field label={t('replay.seconds')} hint={t('replay.hint')}>
+          <input type="number" min={5} max={21600} value={doc.replay?.seconds ?? 20} onChange={(e) => set({ ...doc, replay: { maxMb: doc.replay?.maxMb ?? 512, seconds: Number(e.target.value) } })} />
+        </Field>
+        <Field label={t('replay.maxMb')}>
+          <input type="number" min={16} max={8192} value={doc.replay?.maxMb ?? 512} onChange={(e) => set({ ...doc, replay: { seconds: doc.replay?.seconds ?? 20, maxMb: Number(e.target.value) } })} />
+        </Field>
+      </div>
       <Field label={t('rec.tracks')} hint={t('rec.tracksHint')}>
         <div className="cfg-row" role="group" aria-label={t('rec.tracks')}>
           {AUDIO_TRACKS.map((n) => (

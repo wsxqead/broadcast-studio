@@ -20,6 +20,7 @@ import { DockBoundsSync } from './components/DockColumn';
 import { DockWorkspace, WindowPanel } from './components/DockWorkspace';
 import { DockManager } from './components/DockManager';
 import { HotkeyDialog } from './components/HotkeyDialog';
+import { InstanceDialog } from './components/InstanceDialog';
 import { ObsImportDialog } from './components/ObsImportDialog';
 import { CrashNoticeDialog, UpdateDialog } from './components/UpdateDialog';
 import { chordOf, findBinding, isEditableTarget } from './app/hotkeys';
@@ -106,7 +107,8 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
   const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
-  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
+  const [takenAtStart, setTakenAtStart] = useState(0);
   // Phase 14: first-run state (host onboarding), the feature guide and the wizard's channel defaults.
   const [onboarding, setOnboarding] = useState<AppSettings['onboarding']>('');
   const guideSeen = useRef(false);
@@ -241,7 +243,10 @@ export function App() {
         if (s.onboarding === 'pending' && !WINDOW_PANEL) setDialog('welcome'); // new user: the welcome comes first
       }),
       bridge.request<DockList>('dock.list').then((docks) => dispatch({ type: 'docks', docks })),
-      bridge.request<HotkeyState>('hotkey.get').then((h) => setHotkeyBindings(h.bindings)),
+      bridge.request<HotkeyState>('hotkey.get').then((h) => {
+        setHotkeyBindings(h.bindings);
+        setTakenAtStart(h.results.filter((r) => r.status === 'taken').length);
+      }),
       bridge.request<WorkspaceData>('workspace.get').then((w) => {
         if (WINDOW_PANEL) return; // a panel window has no layout of its own
         // A workspace the UI never saved starts with the default layout (a cache in localStorage may belong to another settings folder).
@@ -306,6 +311,10 @@ export function App() {
     setFiltersFor(channelId);
   }, []);
   const openAudioAdvanced = useCallback((focus?: string) => setAdvancedAudio({ focus }), []);
+  // A global shortcut already registered by another program or instance does nothing here: say so.
+  useEffect(() => {
+    if (takenAtStart && !WINDOW_PANEL) dispatch({ type: 'notice', level: 'error', text: translate(lang, 'hotkeys.taken', { n: takenAtStart }), at: Date.now() });
+  }, [takenAtStart, lang, dispatch]);
   const openHotkeys = useCallback(() => setDialog('hotkeys'), []);
   const openUpdate = useCallback(() => setDialog('update'), []);
   const openChannelAdd = useCallback(() => setDialog('channelAdd'), []);
@@ -520,6 +529,24 @@ export function App() {
         case 'record.stop':
           void run('recording.stop');
           break;
+        case 'record.pause':
+          void run('recording.pause');
+          break;
+        case 'record.unpause':
+          void run('recording.resume');
+          break;
+        case 'record.split':
+          void run('recording.split');
+          break;
+        case 'replay.start':
+          void run('replay.start');
+          break;
+        case 'replay.stop':
+          void run('replay.stop');
+          break;
+        case 'replay.save':
+          void run('replay.save');
+          break;
         case 'scene.select':
           if (arg) void run('scene.select', { sceneId: arg });
           break;
@@ -528,6 +555,10 @@ export function App() {
           if (ch) void run('audio.setMuted', { id: ch.id, muted: !ch.muted });
           break;
         }
+        case 'media.playPause':
+        case 'media.restart':
+          if (arg) void run('source.mediaControl', { sourceId: arg, action: action === 'media.restart' ? 'restart' : 'playPause' });
+          break;
         case 'preview.toggle':
           setPreviewEnabled((on) => !on);
           break;
@@ -616,6 +647,8 @@ export function App() {
               }}
               onDocks={() => openDocks()}
               onHotkeys={openHotkeys}
+              onInstances={() => setDialog('instances')}
+              instance={state.info?.instance}
               onObsImport={() => setDialog('obsImport')}
               onWizard={() => setDialog('wizard')}
               onGuide={openGuide}
@@ -669,6 +702,7 @@ export function App() {
           {dialog === 'recordings' && <RecordingFilesDialog onClose={() => setDialog(null)} />}
           {dialog === 'docks' && <DockManager initial={dockInitial} onClose={() => setDialog(null)} />}
           {dialog === 'obsImport' && <ObsImportDialog autoPreview={obsAutoPreview} onClose={() => setDialog(null)} />}
+          {dialog === 'instances' && <InstanceDialog onClose={() => setDialog(null)} />}
           {dialog === 'hotkeys' && <HotkeyDialog onClose={() => setDialog(null)} onSaved={(h) => setHotkeyBindings(h.bindings)} />}
           <DockBoundsSync />
           {transformTarget && (

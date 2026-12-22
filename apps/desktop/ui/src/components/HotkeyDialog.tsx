@@ -3,12 +3,12 @@ import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
 import { chordOf, firstDuplicate, formatChord, needsModifier } from '../app/hotkeys';
 import { useLang, useT, type MessageKey } from '../i18n';
-import { HOTKEY_ACTIONS, type HotkeyAction, type HotkeyBinding, type HotkeyState } from '../protocol/types';
+import { HOTKEY_ACTIONS, type HotkeyAction, type HotkeyBinding, type HotkeyState, type SourceSummary } from '../protocol/types';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 
-const NEEDS_ARG: readonly HotkeyAction[] = ['scene.select', 'audio.toggleMute'];
+const NEEDS_ARG: readonly HotkeyAction[] = ['scene.select', 'audio.toggleMute', 'media.playPause', 'media.restart'];
 
 /**
  * Keyboard shortcuts (Phase 5.5). Each row: action (+ scene / audio channel),
@@ -58,8 +58,19 @@ export function HotkeyDialog({ onClose, onSaved }: { onClose: () => void; onSave
 
   const scenes = state.scenes?.scenes ?? [];
   const channels = state.audio;
+  const [media, setMedia] = useState<SourceSummary[]>([]);
+  useEffect(() => {
+    bridge
+      .request<{ sources: SourceSummary[] }>('source.listAll')
+      .then((r) => setMedia(r.sources.filter((s) => s.type === 'ffmpeg_source' || s.type.startsWith('slideshow'))))
+      .catch(() => setMedia([]));
+  }, [bridge]);
   const argOptions = (a: HotkeyAction) =>
-    a === 'scene.select' ? scenes.map((s) => ({ id: s.id, name: s.name })) : channels.map((c) => ({ id: c.id, name: c.name }));
+    a === 'scene.select'
+      ? scenes.map((s) => ({ id: s.id, name: s.name }))
+      : a.startsWith('media.')
+        ? media.map((s) => ({ id: s.id, name: s.name }))
+        : channels.map((c) => ({ id: c.id, name: c.name }));
   const update = (i: number, patch: Partial<HotkeyBinding>) => setRows((cur) => cur.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const dup = firstDuplicate(rows);
 

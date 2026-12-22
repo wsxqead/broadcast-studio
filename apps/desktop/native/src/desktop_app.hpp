@@ -5,6 +5,7 @@
 // Everything here runs on the main (UI) thread. Engine threads only push to
 // the event queue, which wakes this window with a posted message.
 
+#include "instances.hpp"
 #include "config_service.hpp"
 #include "dock_host.hpp"
 #include "engine_controller.hpp"
@@ -36,6 +37,9 @@ struct AppOptions {
 	std::string simulate_ui_crash; // dev builds only: crash the UI "render" or "browser" process once after the first load (Phase 9.0 test)
 	int exit_after_ms = 0; // test automation: close (forced) this long after the engine is ready
 	std::wstring settings_dir; // empty: %APPDATA%\<product>\settings
+	std::wstring instance_name;    // WP2: named instance (empty = default)
+	instances::Context instances;  // WP2: the other instances of this program
+	ULONG_PTR window_key = 0;      // marks the main window of this instance
 	std::wstring obs_dir;      // test automation: OBS configuration folder instead of %APPDATA%\obs-studio (never the real one in tests)
 	std::wstring dialog_file;  // test automation: answer export/import file dialogs with this path
 	// Phase 7 (D-76~D-80)
@@ -71,12 +75,17 @@ private:
 	void layout();
 	void request_close(bool forced);
 	void begin_shutdown();
+	bool restore_window_placement(); // WP1
+	void save_window_placement();
+	void update_sleep_block(); // WP1: no sleep while streaming/recording
+	bool sleep_blocked_ = false;
 	void tick_shutdown();
 	void finish_shutdown();
 	bool handle_hotkey_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	void apply_hotkeys(); // from the settings at startup
 	bool handle_update_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	OBSDataAutoRelease update_state_data(); // snapshot as protocol JSON
+	bool handle_instance_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
 	std::string update_gate_reason() const;
 	UpdateService update_;
 	void update_e2e_tick();   // test automation: drives check -> download -> apply without clicking

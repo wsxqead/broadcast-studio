@@ -34,6 +34,9 @@ struct EncoderProfile {
 	// Phase 13: non-empty = this destination keeps its own video encoder (the tag
 	// makes the key unique, so nothing else can share it). Empty = share when equal.
 	std::string own_tag;
+	// WP2: the same for audio. Recordings with their own encoder set both, so pausing
+	// them can never stall a stream that happens to use equal settings.
+	std::string audio_tag;
 
 	std::string video_key() const;
 	std::string audio_key() const;
@@ -67,6 +70,8 @@ public:
 	void log_state(const char *when) const;
 	size_t video_encoder_count() const { return video_.size(); }
 	size_t users_of(obs_encoder_t *encoder) const;
+	// True when nothing but the named users holds this encoder.
+	bool only_used_by(obs_encoder_t *encoder, const std::set<std::string> &users) const;
 
 private:
 	struct Entry {

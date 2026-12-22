@@ -40,6 +40,9 @@ export function TopBar(props: {
   onDock: (id: string, visible: boolean) => void;
   onDocks: () => void;
   onHotkeys: () => void;
+  onInstances: () => void;
+  /** WP2: name of this instance (absent = default). */
+  instance?: string;
   onObsImport: () => void;
   onWizard: () => void;
   onGuide: () => void;
@@ -61,6 +64,7 @@ export function TopBar(props: {
       <span className="topbar__version small muted">
         v{PRODUCT_VERSION} · {t('app.devBuild')}
         {props.mode === 'dev' ? ' · dev server' : ''}
+        {props.instance ? <b data-testid="instance-badge"> · {props.instance}</b> : null}
       </span>
       <nav className="topbar__menus">
         <Menu
@@ -71,6 +75,7 @@ export function TopBar(props: {
             { label: t('menu.settings'), onSelect: props.onSettings },
             { label: t('cfg.open'), onSelect: props.onConfig },
             { label: t('menu.hotkeys'), onSelect: props.onHotkeys },
+            { label: t('menu.instances'), onSelect: props.onInstances },
             { label: t('menu.obsImport'), onSelect: props.onObsImport, separator: true },
             { label: t('menu.quit'), onSelect: props.onQuit, separator: true },
           ]}

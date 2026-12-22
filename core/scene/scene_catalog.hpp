@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -108,6 +109,8 @@ public:
 	bool set_transition(const std::string &type, uint32_t duration_ms, CatalogError &err);
 	const std::string &transition_type() const { return transition_type_; }
 	uint32_t transition_duration() const { return duration_ms_; }
+	obs_source_t *transition_source() const { return transition_; } // borrowed; its properties are editable
+	bool transition_running() const { return transitioning_.load(); }
 	bool transitioning() const { return transitioning_.load(); }
 	// Scene asked for while a transition was running (started when it ends, last request wins).
 	const std::string &pending_scene() const { return pending_; }
@@ -223,6 +226,7 @@ private:
 
 	OBSSource transition_;
 	std::string transition_type_ = "fade_transition";
+	std::map<std::string, OBSData> transition_settings_; // by type (the current one is read from the source)
 	uint32_t duration_ms_ = 300;
 	std::string loaded_transition_type_ = "fade_transition"; // of the loaded document
 	uint32_t loaded_duration_ms_ = 300;

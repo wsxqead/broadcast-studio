@@ -55,7 +55,7 @@ export function RecordingFilesDialog({ onClose }: { onClose: () => void }) {
     return () => window.clearInterval(id);
   }, [hasActive, load]);
 
-  const act = (cmd: 'recording.open' | 'recording.reveal' | 'recording.openFolder', name?: string) => {
+  const act = (cmd: 'recording.open' | 'recording.reveal' | 'recording.openFolder' | 'recording.remux', name?: string) => {
     setError('');
     bridge.request(cmd, name ? { name } : {}).catch((e: unknown) => {
       setError(e instanceof BridgeError && e.code === 'not_found' ? `${describeError(lang, e)} ${t('rec.files.refreshed')}` : describeError(lang, e));
@@ -102,6 +102,11 @@ export function RecordingFilesDialog({ onClose }: { onClose: () => void }) {
                 <Button small disabled={f.active} title={f.active ? t('rec.files.activeHint') : undefined} onClick={() => act('recording.open', f.name)} data-testid="rec-file-open">
                   {t('rec.files.play')}
                 </Button>
+                {!f.name.toLowerCase().endsWith('.mp4') && (
+                  <Button small disabled={f.active} onClick={() => act('recording.remux', f.name)} data-testid="rec-file-remux">
+                    {t('rec.files.remux')}
+                  </Button>
+                )}
                 <Button small onClick={() => act('recording.reveal', f.name)} data-testid="rec-file-reveal">
                   {t('rec.files.reveal')}
                 </Button>

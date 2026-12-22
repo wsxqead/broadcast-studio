@@ -694,6 +694,36 @@ bool ConfigService::set_hotkeys(obs_data_array_t *list, std::string &error)
 	return store_.save_app(app, error);
 }
 
+bool ConfigService::window_placement(RECT &normal, bool &maximized) const
+{
+	OBSDataAutoRelease w = obs_data_get_obj(store_.app(), "mainWindow");
+	if (!w)
+		return false;
+	const long long x = obs_data_get_int(w, "x"), y = obs_data_get_int(w, "y");
+	const long long cx = obs_data_get_int(w, "width"), cy = obs_data_get_int(w, "height");
+	// A hand-edited or damaged value falls back to the default placement.
+	if (cx < 200 || cy < 200 || cx > 32000 || cy > 32000 || x < -32000 || x > 32000 || y < -32000 || y > 32000)
+		return false;
+	normal = {static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + cx), static_cast<LONG>(y + cy)};
+	maximized = obs_data_get_bool(w, "maximized");
+	return true;
+}
+
+void ConfigService::set_window_placement(const RECT &normal, bool maximized)
+{
+	OBSDataAutoRelease app = deep_copy(store_.app());
+	OBSDataAutoRelease w = obs_data_create();
+	obs_data_set_int(w, "x", normal.left);
+	obs_data_set_int(w, "y", normal.top);
+	obs_data_set_int(w, "width", normal.right - normal.left);
+	obs_data_set_int(w, "height", normal.bottom - normal.top);
+	obs_data_set_bool(w, "maximized", maximized);
+	obs_data_set_obj(app, "mainWindow", w);
+	std::string error;
+	if (!store_.save_app(app, error))
+		host_log::error("settings: window placement not saved (%s)", error.c_str());
+}
+
 std::string ConfigService::unique_name(const std::string &kind, const std::string &wanted, const std::string &except_id) const
 {
 	const auto taken = [&](const std::string &n) {
@@ -740,6 +770,10 @@ Destination ConfigService::stream_destination(obs_data_t *preset, bool enabled, 
 	const bool reconnect = !rc || !has(rc, "enabled") || obs_data_get_bool(rc, "enabled");
 	d.retry_count = reconnect ? static_cast<int>(num(rc, "maxRetries", 25)) : 0;
 	d.retry_delay_s = static_cast<int>(num(rc, "retryDelaySec", 2));
+	if (OBSDataAutoRelease delay = obs_data_get_obj(preset, "delay")) {
+		d.delay_sec = static_cast<int>(num(delay, "sec", 0));
+		d.delay_preserve = !has(delay, "preserve") || obs_data_get_bool(delay, "preserve");
+	}
 	d.enabled = enabled;
 	blocked.clear();
 	if (!credential_store::get(d.id, d.key)) // in memory only, for the output settings
@@ -777,6 +811,20 @@ Destination ConfigService::recording_destination(obs_data_t *preset) const
 	d.extra_audio_tracks.assign(tracks.begin() + 1, tracks.end());
 	const std::string c = str(preset, "container");
 	d.record_format = c.empty() ? "mp4" : c; // Phase 5.1 files: hybrid MP4
+	// "separateEncoder": never share an encoder with a stream, so the recording can be paused while streaming.
+	// Off (default): equal settings share one encoder, as before.
+	if (str(preset, "encoderMode") != "stream" && obs_data_get_bool(preset, "separateEncoder"))
+		d.profile.own_tag = d.profile.audio_tag = "rec";
+	if (OBSDataAutoRelease split = obs_data_get_obj(preset, "split")) {
+		d.split = obs_data_get_bool(split, "enabled");
+		d.split_minutes = static_cast<int>(num(split, "minutes", 0));
+		d.split_mb = static_cast<int>(num(split, "sizeMb", 0));
+	}
+	d.auto_remux = obs_data_get_bool(preset, "autoRemux");
+	if (OBSDataAutoRelease replay = obs_data_get_obj(preset, "replay")) {
+		d.replay_seconds = static_cast<int>(num(replay, "seconds", 20));
+		d.replay_mb = static_cast<int>(num(replay, "maxMb", 512));
+	}
 	return d;
 }
 
@@ -1112,9 +1160,32 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 				return false;
 			obs_data_set_obj(out, "reconnect", r);
 		}
+		if (OBSDataAutoRelease din = obs_data_get_obj(in, "delay")) { // WP2: stream delay, 0 = off
+			OBSDataAutoRelease d = child(out, "delay");
+			bool_field(din, d, "preserve");
+			if (!int_field(din, d, "sec", 0, 1800, false, e))
+				return false;
+			obs_data_set_obj(out, "delay", d);
+		}
 		return true;
 	}
 	if (kind == "recordingPreset") {
+		// WP2: automatic split, remux to MP4 and the replay buffer (all optional).
+		bool_field(in, out, "autoRemux");
+		bool_field(in, out, "separateEncoder");
+		if (OBSDataAutoRelease sin = obs_data_get_obj(in, "split")) {
+			OBSDataAutoRelease s = child(out, "split");
+			bool_field(sin, s, "enabled");
+			if (!int_field(sin, s, "minutes", 0, 1440, false, e) || !int_field(sin, s, "sizeMb", 0, 100000, false, e))
+				return false;
+			obs_data_set_obj(out, "split", s);
+		}
+		if (OBSDataAutoRelease rin = obs_data_get_obj(in, "replay")) {
+			OBSDataAutoRelease r = child(out, "replay");
+			if (!int_field(rin, r, "seconds", 5, 21600, false, e) || !int_field(rin, r, "maxMb", 16, 8192, false, e))
+				return false;
+			obs_data_set_obj(out, "replay", r);
+		}
 		if (has(in, "fileNamePattern")) {
 			const std::string p = trim(str(in, "fileNamePattern"));
 			bool ok = !p.empty() && p.size() <= 64;

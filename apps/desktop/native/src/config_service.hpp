@@ -1,5 +1,7 @@
 #pragma once
 
+#include <windows.h>
+
 // Presets, profiles and program settings (Phase 5.1, docs/26, D-46).
 // Owns the SettingsStore, validates every change, keeps ID references
 // consistent, applies the active profile to the engine and refuses changes
@@ -64,6 +66,9 @@ public:
 	void save_workspace_docks(obs_data_array_t *docks);
 	obs_data_array_t *hotkeys() const; // caller releases (validated by the caller)
 	bool set_hotkeys(obs_data_array_t *list, std::string &error);
+	// WP1: main window placement (app settings, this PC only). get returns false when nothing was saved.
+	bool window_placement(RECT &normal, bool &maximized) const;
+	void set_window_placement(const RECT &normal, bool maximized);
 
 private:
 	obs_data_t *snapshot() const; // caller releases

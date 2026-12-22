@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { MediaControls } from './MediaControls';
 import { useApp } from '../app/context';
 import { useT } from '../i18n';
 import type { SceneItem } from '../protocol/types';
@@ -96,6 +97,7 @@ export function SourcePanel() {
 
   return (
     <Panel title={t('sources.title')} className="area-sources" actions={actions}>
+      {ready && selected && !selected.isScene && <MediaControls key={selected.sourceId} sourceId={selected.sourceId} />}
       {ready && items.length === 0 && <p className="small muted">{t('sources.empty')}</p>}
       <ul className="list" data-testid="source-list">
         {items.map((it) => (

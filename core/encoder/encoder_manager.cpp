@@ -30,13 +30,14 @@ std::string EncoderProfile::audio_key() const
 {
 	char buf[64];
 	std::snprintf(buf, sizeof(buf), "aac|%dk|track%zu", audio_bitrate_kbps, audio_track);
-	return buf;
+	return audio_tag.empty() ? std::string(buf) : std::string(buf) + "|own:" + audio_tag;
 }
 
 EncoderManager::Entry *EncoderManager::find(std::vector<std::unique_ptr<Entry>> &list, const std::string &key)
 {
 	for (auto &e : list) {
-		if (e->key == key)
+		// A paused encoder (recording on pause) is not handed out: the new output would get nothing.
+		if (e->key == key && !obs_encoder_paused(e->encoder))
 			return e.get();
 	}
 	return nullptr;
@@ -212,4 +213,16 @@ void EncoderManager::log_state(const char *when) const
 				       obs_encoder_active(e->encoder) ? "true" : "false", users.c_str());
 		}
 	}
+}
+
+bool EncoderManager::only_used_by(obs_encoder_t *encoder, const std::set<std::string> &users) const
+{
+	for (const auto *list : {&video_, &audio_})
+		for (const auto &e : *list)
+			if (e->encoder.Get() == encoder) {
+				for (const auto &u : e->users)
+					if (!users.count(u))
+						return false;
+			}
+	return true;
 }

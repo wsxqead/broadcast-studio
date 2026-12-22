@@ -171,4 +171,5 @@ def main():
             subprocess.run([a.exe, "--purge-credentials", "--settings-dir", a.settings, "--log", os.path.join(a.out_dir, "purge.log")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=os.path.dirname(a.exe))
 
 
-sys.exit(main())
+if __name__ == "__main__":  # wp1/win.py imports capture()
+    sys.exit(main())

@@ -83,6 +83,8 @@ add_executable(broadcast-studio-desktop WIN32
   src/panel_windows.cpp
   src/engine_controller.cpp
   src/hotkeys.cpp
+  src/remux.cpp
+  src/instances.cpp
   src/obs_import.cpp
   src/preview_host.cpp
   src/protocol.cpp

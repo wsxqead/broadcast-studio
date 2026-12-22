@@ -5,6 +5,7 @@ import type { SceneInfo } from '../protocol/types';
 import { IconButton } from './ui/IconButton';
 import { ContextMenu, type MenuItem } from './ui/Menu';
 import { Panel } from './ui/Panel';
+import { PropertiesPanel } from './PropertiesPanel';
 import { ConfirmDialog, NameDialog } from './ui/Prompt';
 
 type SceneDialog = { kind: 'add' | 'rename' | 'duplicate' | 'remove'; scene?: SceneInfo } | null;
@@ -28,6 +29,7 @@ function TransitionBar() {
   const tr = state.transition;
   // Text being typed (null = show the host's value).
   const [draft, setDraft] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   if (!tr) return null;
   const ms = draft ?? String(tr.durationMs);
   const fixed = tr.types.find((x) => x.id === tr.type)?.fixed ?? false;
@@ -40,6 +42,9 @@ function TransitionBar() {
     setDraft(null);
   };
   return (
+    <>
+    {/* Outside the bar: the bar's select/input styles must not reach the form. */}
+    {editing && <PropertiesPanel key={tr.type} sourceId="" transition onClose={() => setEditing(false)} />}
     <div className="transition-bar small" data-testid="transition-bar">
       <select
         aria-label={t('transition.type')}
@@ -71,8 +76,12 @@ function TransitionBar() {
         onKeyDown={(e) => e.key === 'Enter' && commit()}
       />
       <span className="muted">ms</span>
+      {tr.type !== 'cut_transition' && tr.type !== 'fade_transition' && (
+        <IconButton icon="settings" label={t('transition.settings')} small disabled={transitioning} onClick={() => setEditing((on) => !on)} />
+      )}
       {transitioning && <span className="transition-bar__state">{pending ? t('transition.pending', { name: pending.name }) : t('transition.running')}</span>}
     </div>
+    </>
   );
 }
 

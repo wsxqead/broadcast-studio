@@ -11,6 +11,7 @@
 #include "credential_store.hpp"
 #include "desktop_app.hpp"
 #include "host_log.hpp"
+#include "instances.hpp"
 #include "item_transform.hpp"
 #include "obs_import.hpp"
 #include "product.hpp"
@@ -28,6 +29,7 @@
 #include <shellapi.h>
 
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -59,6 +61,7 @@ std::string utf8(const std::wstring &w)
 namespace {
 struct FindCtx {
 	std::wstring exe;
+	ULONG_PTR key = 0; // instances::window_key of the instance looked for
 	HWND found = nullptr;
 };
 BOOL CALLBACK find_instance(HWND h, LPARAM lp)
@@ -66,7 +69,8 @@ BOOL CALLBACK find_instance(HWND h, LPARAM lp)
 	auto *c = reinterpret_cast<FindCtx *>(lp);
 	wchar_t cls[64] = {};
 	GetClassNameW(h, cls, 64);
-	if (wcscmp(cls, L"BroadcastStudioMainWindow") != 0)
+	if (wcscmp(cls, L"BroadcastStudioMainWindow") != 0 ||
+	    reinterpret_cast<ULONG_PTR>(GetPropW(h, L"BsInstance")) != c->key)
 		return TRUE;
 	DWORD pid = 0;
 	GetWindowThreadProcessId(h, &pid);
@@ -81,9 +85,9 @@ BOOL CALLBACK find_instance(HWND h, LPARAM lp)
 		c->found = h;
 	return same ? FALSE : TRUE;
 }
-bool focus_running_instance(const wchar_t *exe)
+bool focus_running_instance(const wchar_t *exe, ULONG_PTR key)
 {
-	FindCtx c{exe};
+	FindCtx c{exe, key};
 	EnumWindows(find_instance, reinterpret_cast<LPARAM>(&c));
 	if (!c.found)
 		return false;
@@ -143,13 +147,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	apply_data_root(data_root);
 	opt.update_url.clear();
 	std::wstring selftest;
+	fs::path separate_data; // --data-dir
+	std::wstring instance;  // --instance <name> (empty = the default instance)
+	std::vector<std::wstring> forward_args;
 	bool simulate_crash = false, diag_report = false;
 	std::wstring credentials; // Phase 5.4: "list" | "purge" (test clean-up), no window
 	std::string purge_scope;  // --scope: instead of reading --settings-dir/app.json
 	for (size_t i = 1; i < args.size(); ++i) {
 		const std::wstring &a = args[i];
 		const bool has_value = i + 1 < args.size();
-		if (a == L"--ui-dir" && has_value)
+		if ((a == L"--ui-dir" || a == L"--assets" || a == L"--data-dir" || a == L"--settings-dir" || a == L"--recordings") && has_value)
+			forward_args.insert(forward_args.end(), {a, args[i + 1]});
+		else if (a == L"--qt")
+			forward_args.push_back(a);
+		if (a == L"--instance" && has_value)
+			instance = args[++i];
+		else if (a == L"--ui-dir" && has_value)
 			opt.ui_dir = args[++i];
 		else if (a == L"--dev-url" && has_value)
 			opt.dev_url = args[++i];
@@ -165,6 +178,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 			log_path = args[++i];
 		else if (a == L"--data-dir" && has_value) {
 			data_root = fs::path(args[++i]);
+			separate_data = data_root;
 			apply_data_root(data_root);
 			opt.settings_dir = (data_root / "settings").wstring();
 			opt.recordings_dir = utf8((data_root / "recordings").generic_wstring());
@@ -217,6 +231,53 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 			dev_url_rejected = true;
 		}
 	}
+	// The default instance's mutex (computed before a named instance moves the folders).
+	// One instance at a time per data set; a development build started with --data-dir keeps everything in that
+	// folder, so each folder gets its own names. A --settings-dir that points elsewhere breaks that separation.
+	std::wstring base_mutex = L"Local\\BroadcastStudioDesktopDev";
+	if (!separate_data.empty() && opt.settings_dir == (separate_data / "settings").wstring() && dev_build_product &&
+	    !trusted_keys::kReleaseBuild) {
+		std::error_code path_ec;
+		std::wstring key = fs::weakly_canonical(separate_data, path_ec).wstring();
+		if (path_ec)
+			key = fs::absolute(separate_data).wstring();
+		while (!key.empty() && (key.back() == L'\\' || key.back() == L'/'))
+			key.pop_back();
+		CharLowerBuffW(key.data(), static_cast<DWORD>(key.size())); // Windows paths ignore case
+		base_mutex += L"-" + std::to_wstring(std::hash<std::wstring>{}(key));
+	}
+	// The settings folder in use (the same default as DesktopApp) and the folder that holds the named instances.
+	fs::path settings_now = opt.settings_dir;
+	if (settings_now.empty()) {
+		wchar_t appdata[MAX_PATH] = L".";
+		if (!GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH))
+			wcscpy_s(appdata, L".");
+		settings_now = fs::path(appdata) / (std::wstring(product::kNameW) + (dev_build_product ? L" (dev)" : L"")) / L"settings";
+	}
+	settings_now = settings_now.lexically_normal();
+	if (!settings_now.has_filename()) // a trailing separator would make parent_path() the folder itself
+		settings_now = settings_now.parent_path();
+	const fs::path settings_base = settings_now.parent_path();
+	if (!instance.empty()) {
+		if (!instances::valid_name(instance)) {
+			MessageBoxW(nullptr, L"The instance name is not valid (letters, digits, space, _ and -; 32 at most).",
+				    product::kDisplayNameW, MB_ICONERROR);
+			return 2;
+		}
+		data_root = data_root / L"instances" / instance;
+		apply_data_root(data_root);
+		settings_now = settings_base / L"instances" / instance / L"settings";
+		opt.settings_dir = settings_now.wstring();
+		opt.recordings_dir += "/" + utf8(instance);
+		opt.instance_name = instance;
+	}
+	opt.instances.settings_base = settings_base;
+	opt.instances.current_settings = settings_now;
+	opt.instances.current = instance;
+	opt.instances.base_mutex = base_mutex;
+	opt.instances.exe = exe_path;
+	opt.instances.forward_args = forward_args;
+
 	std::error_code ec;
 	fs::create_directories(fs::path(log_path).parent_path(), ec);
 	host_log::open_file(utf8(log_path));
@@ -247,6 +308,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		failures += audio_source::self_test();   // advanced audio JSON (Phase 5.4)
 		failures += source_filters::self_test(); // filter allow-list (Phase 5.5)
 		failures += hotkeys::self_test();        // shortcut validation (Phase 5.5)
+		failures += instances::self_test();      // instance names (WP2)
 		failures += obs_import::self_test();     // OBS settings conversion (Phase 6.2)
 		failures += update_crypto::self_test();  // CNG sign/verify (Phase 7)
 		failures += url_redact::self_test();     // widget URL secret masking (Phase 8, O-16)
@@ -297,13 +359,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		return code;
 	}
 
-	// One instance at a time (shared test servers, recordings folder, WebView2 profile).
-	HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\BroadcastStudioDesktopDev");
+	// One process per instance; each instance has its own settings, web data, docks, logs and recordings.
+	const std::wstring mutex_name = instances::mutex_name(base_mutex, instance);
+	opt.window_key = instances::window_key(mutex_name);
+	HANDLE mutex = CreateMutexW(nullptr, TRUE, mutex_name.c_str());
 	if (GetLastError() == ERROR_ALREADY_EXISTS) {
 		// Second start (double click twice, start right after a close that is still finishing):
 		// show the running instance if there is one. Only a window of OUR window class that
 		// belongs to a process running THIS exe is touched.
-		const bool shown = focus_running_instance(exe_path);
+		// Only the window of the same instance is brought forward.
+		const bool shown = focus_running_instance(exe_path, opt.window_key);
 		host_log::error("another instance is running (%s)", shown ? "its window was brought to the front"
 									  : "no window found: it may still be shutting down");
 		if (!shown)
@@ -313,6 +378,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		CloseHandle(mutex);
 		return 2;
 	}
+
+	// Whatever the mutex names are, two processes never write the same settings folder: a lock file held open.
+	fs::create_directories(settings_now, ec);
+	HANDLE settings_lock = CreateFileW((settings_now / L".in-use").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+					   FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+	if (settings_lock == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION) {
+		host_log::error("the settings folder is in use by another process");
+		MessageBoxW(nullptr, L"Another running program is using the same settings folder.", product::kDisplayNameW,
+			    MB_ICONINFORMATION);
+		host_log::close_file();
+		ReleaseMutex(mutex);
+		CloseHandle(mutex);
+		return 2;
+	}
+	// Lets the installer see that a named instance is running (the default one holds the fixed name).
+	HANDLE running_mutex = instance.empty() ? nullptr : CreateMutexW(nullptr, FALSE, instances::kRunningMutex);
 
 	// Crash handler only for the instance that really runs (a second instance must not touch the marks).
 	crash_report::install(crash_cfg);
@@ -358,6 +439,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	host_log::info("late bnum_allocs=%ld", bnum_allocs());
 	host_log::info("process exit code %d", code);
 	host_log::close_file();
+	if (running_mutex)
+		CloseHandle(running_mutex);
+	if (settings_lock != INVALID_HANDLE_VALUE)
+		CloseHandle(settings_lock);
 	ReleaseMutex(mutex);
 	CloseHandle(mutex);
 	return code;

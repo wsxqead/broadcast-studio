@@ -31,7 +31,10 @@ const std::vector<std::string> &commands()
 		"source.setTransform", "source.transformAction", "diag.previewInput", "diag.resizeWindow", "diag.checkBoxes",
 		// Phase 5.4: audio devices, advanced audio, filters, recording folder check
 		"audio.devices",    "audio.setAdvanced", "filter.list",      "filter.add",      "filter.remove",
-		"filter.update",    "recording.check",
+		"filter.update",    "recording.check", "recording.pause", "recording.resume", "recording.split", "recording.remux",
+		"replay.start", "replay.stop", "replay.save",
+		"transition.getProperties", "transition.setProperties", "source.media", "source.mediaControl",
+		"instance.list", "instance.create", "instance.launch",
 		// Phase 16: recording files
 		"recording.list",   "recording.open",   "recording.reveal",  "recording.openFolder",
 		// Phase 5.5: browser docks, workspaces, scene transitions, keyboard shortcuts
@@ -56,6 +59,7 @@ const std::vector<std::string> &events()
 	static const std::vector<std::string> list = {
 		"engine.ready",   "engine.error",           "engine.stats",        "scene.changed", "source.changed",
 		"audio.changed",  "audio.level",            "recording.stateChanged", "output.stateChanged",
+		"replay.stateChanged", "replay.saved", "recording.remuxed",
 		"output.stats",   "output.error",           "preview.pointer",     "app.closeRequested",
 		"app.shutdown", "config.changed",         "editor.state",        "source.transformChanged",
 		"audio.devicesChanged", "filter.changed", "dock.changed",  "transition.changed", "hotkey.triggered",

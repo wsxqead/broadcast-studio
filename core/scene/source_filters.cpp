@@ -10,8 +10,9 @@ namespace {
 // Allow-list (versioned libobs ids, checked in the OBS 33.0.3 sources
 // plugins/obs-filters). Video: opacity is part of color correction
 // ("opacity"), crop and padding is crop_filter, image mask/blend is
-// mask_filter_v2. Others (VST, NVIDIA effects, LUT, scroll, delays, luma key)
-// are not offered yet.
+// mask_filter_v2, LUT is clut_filter, render delay gpu_delay, lip-sync delay
+// async_delay_filter (async sources only). Not offered: VST (loads outside
+// DLLs) and the NVIDIA effects (need NVIDIA's SDKs).
 struct Entry {
 	const char *id;
 	Kind kind;
@@ -22,6 +23,10 @@ constexpr Entry kTypes[] = {
 	{"chroma_key_filter_v2", Kind::Video}, {"color_key_filter_v2", Kind::Video},  {"color_filter_v2", Kind::Video},
 	{"mask_filter_v2", Kind::Video},    {"crop_filter", Kind::Video},              {"scale_filter", Kind::Video},
 	{"sharpness_filter_v2", Kind::Video},
+	// WP2: the rest of obs-filters.
+	{"luma_key_filter_v2", Kind::Video}, {"clut_filter", Kind::Video},             {"scroll_filter", Kind::Video},
+	{"gpu_delay", Kind::Video},          {"async_delay_filter", Kind::Video},      {"hdr_tonemap_filter", Kind::Video},
+	{"basic_eq_filter", Kind::Audio},    {"upward_compressor_filter", Kind::Audio}, {"invert_polarity_filter", Kind::Audio},
 };
 
 const Entry *entry(const std::string &id)
@@ -80,6 +85,10 @@ bool applies(obs_source_t *source, const std::string &type)
 	if (!e || !source || !obs_source_get_display_name(type.c_str()))
 		return false;
 	const uint32_t flags = obs_source_get_output_flags(source);
+	// An async video filter only sees the frames of an async source (media, camera). Video only: libobs
+	// marks audio filters as async too.
+	if (e->kind == Kind::Video && (obs_get_source_output_flags(type.c_str()) & OBS_SOURCE_ASYNC) && !(flags & OBS_SOURCE_ASYNC))
+		return false;
 	return e->kind == Kind::Video ? (flags & OBS_SOURCE_VIDEO) != 0 : (flags & OBS_SOURCE_AUDIO) != 0;
 }
 
@@ -254,7 +263,7 @@ int self_test()
 	size_t audio = 0, video = 0;
 	for (const auto &e : kTypes)
 		(e.kind == Kind::Video ? video : audio) += 1;
-	check(audio == 6 && video == 7, "6 audio and 7 video filter types");
+	check(audio == 9 && video == 13, "9 audio and 13 video filter types");
 	return failures;
 }
 

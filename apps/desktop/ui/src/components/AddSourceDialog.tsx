@@ -15,7 +15,7 @@ const AUDIO_DEVICE: readonly SourceCategory[] = ['audioInput', 'audioOutput'];
 /** Picker groups (Phase 12): by what the user wants to show, not by libobs plugin. */
 const GROUPS: { id: 'capture' | 'media' | 'web' | 'audio' | 'other'; categories: readonly SourceCategory[] }[] = [
   { id: 'capture', categories: ['display', 'window', 'game', 'camera'] },
-  { id: 'media', categories: ['image', 'media', 'text', 'color'] },
+  { id: 'media', categories: ['image', 'slideshow', 'media', 'text', 'color'] },
   { id: 'web', categories: ['browser'] },
   { id: 'audio', categories: ['audioInput', 'audioOutput', 'audioProcess'] },
   { id: 'other', categories: ['scene'] },

@@ -78,6 +78,20 @@ export const COMMANDS = [
   'filter.remove',
   'filter.update',
   'recording.check',
+  'recording.pause',
+  'recording.resume',
+  'recording.split',
+  'recording.remux',
+  'replay.start',
+  'replay.stop',
+  'replay.save',
+  'transition.getProperties',
+  'transition.setProperties',
+  'source.media',
+  'source.mediaControl',
+  'instance.list',
+  'instance.create',
+  'instance.launch',
   // Phase 16: recording files
   'recording.list',
   'recording.open',
@@ -134,6 +148,9 @@ export const EVENTS = [
   'audio.changed',
   'audio.level',
   'recording.stateChanged',
+  'replay.stateChanged',
+  'replay.saved',
+  'recording.remuxed',
   'output.stateChanged',
   'output.stats',
   'output.error',
@@ -468,7 +485,7 @@ export interface AudioLevel {
 export interface OutputInfo {
   id: string;
   name: string;
-  kind: 'rtmp' | 'record';
+  kind: 'rtmp' | 'record' | 'replay';
   session: number;
   state: SessionState;
   previousState?: SessionState;
@@ -481,6 +498,17 @@ export interface OutputInfo {
   congestion: number;
   reconnects: number;
   lastStopMs: number;
+  /** WP2: recording only */
+  paused?: boolean;
+  canPause?: boolean;
+  split?: boolean;
+  fileCount?: number;
+  /** WP2: replay buffer only */
+  seconds?: number;
+  lastReplay?: string;
+  saved?: number;
+  /** WP2: streams only, seconds of stream delay */
+  delaySec?: number;
   lastError: string;
   /** Phase 13: reconnect progress and a coarse error class (libobs stop code). */
   reconnectAttempt: number;
@@ -503,6 +531,7 @@ export interface OutputInfo {
 export interface OutputsData {
   outputs: OutputInfo[];
   recording?: OutputInfo;
+  replay?: OutputInfo;
 }
 
 export interface EncoderCapability {
@@ -551,6 +580,8 @@ export interface AppInfo {
   /** Phase 7: installed copy (has an install manifest) and where the user data lives. */
   installed?: boolean;
   channel?: string;
+  /** WP2: name of the named instance ("" or absent = default). */
+  instance?: string;
   /** Previous run ended without a clean exit, or left crash dumps the user has not looked at yet. */
   crash?: CrashInfo;
 }
@@ -599,6 +630,9 @@ export interface EventPayloads {
   'audio.changed': AudioChannel;
   'audio.level': { levels: AudioLevel[] };
   'recording.stateChanged': OutputInfo;
+  'replay.stateChanged': OutputInfo;
+  'replay.saved': { name: string };
+  'recording.remuxed': { name: string; output: string; ok: boolean };
   'output.stateChanged': OutputInfo;
   'output.stats': OutputsData;
   'output.error': { id: string; session: number; message: string };
@@ -707,6 +741,8 @@ export interface StreamPresetDoc extends ConfigDoc {
   /** track: mixer track sent to this destination (1-6, Phase 5.4; missing = 1). */
   audio: { bitrateKbps: number; track?: number };
   reconnect: { enabled: boolean; retryDelaySec: number; maxRetries: number };
+  /** WP2: stream delay; sec 0 = off */
+  delay?: { sec: number; preserve: boolean };
 }
 export const RECORD_FORMATS = ['mkv', 'mp4', 'fragmented_mp4', 'mov', 'fragmented_mov'] as const;
 export type RecordFormat = (typeof RECORD_FORMATS)[number];
@@ -719,10 +755,16 @@ export interface RecordingVideo extends Omit<VideoEncoding, 'encoder'> {
 }
 export interface RecordingPresetDoc extends ConfigDoc {
   fileNamePattern: string;
+  /** WP2 */
+  split?: { enabled: boolean; minutes: number; sizeMb: number };
+  autoRemux?: boolean;
+  replay?: { seconds: number; maxMb: number };
   /** Missing in Phase 5.1 files = 'mp4' (hybrid MP4). */
   container?: RecordFormat;
   /** 'stream': video encoding of streamPresetId (the running encoder is shared). */
   encoderMode?: 'own' | 'stream';
+  /** WP2: never share an encoder with a stream, so the recording can be paused while streaming. */
+  separateEncoder?: boolean;
   streamPresetId?: string;
   video: RecordingVideo;
   audio: { bitrateKbps: number; tracks?: { track: number }[] };
@@ -794,7 +836,8 @@ export type SourceCategory =
   | 'scene'
   | 'audioInput'
   | 'audioOutput'
-  | 'audioProcess';
+  | 'audioProcess'
+  | 'slideshow';
 
 export interface SourceType {
   category: SourceCategory;
@@ -859,6 +902,7 @@ export type SourceProperty =
   | (PropBase & { type: 'font'; value: FontValue })
   | (PropBase & { type: 'button'; allowed: boolean })
   | (PropBase & { type: 'group'; checkable: boolean; value?: boolean; children: SourceProperty[] })
+  | (PropBase & { type: 'editableList'; listType: 'strings' | 'files' | 'files_and_urls'; filter: string; defaultPath: string; value: { value: string }[] })
   | (PropBase & { type: 'unsupported'; kind: string });
 
 export interface SourceProperties {
@@ -913,7 +957,7 @@ export interface DockList {
 
 // ---- keyboard shortcuts (Phase 5.5) ----
 
-export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle', 'studio.toggle', 'studio.transition'] as const;
+export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle', 'studio.toggle', 'studio.transition', 'record.pause', 'record.unpause', 'record.split', 'replay.start', 'replay.stop', 'replay.save', 'media.playPause', 'media.restart'] as const;
 export type HotkeyAction = (typeof HOTKEY_ACTIONS)[number];
 export interface HotkeyBinding {
   action: HotkeyAction;
@@ -969,4 +1013,19 @@ export interface PreflightResult {
     usesCpuEncoder: boolean;
     basis: 'settings';
   };
+}
+
+/** WP2: playback state of a media source or slideshow (source.media). */
+export interface MediaInfo {
+  controllable: boolean;
+  state: 'none' | 'playing' | 'opening' | 'buffering' | 'paused' | 'stopped' | 'ended' | 'error';
+  timeMs: number;
+  durationMs: number;
+}
+
+/** WP2: one entry of instance.list; name is empty for the default instance. */
+export interface InstanceInfo {
+  name: string;
+  running: boolean;
+  current: boolean;
 }

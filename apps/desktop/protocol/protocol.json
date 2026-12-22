@@ -72,6 +72,20 @@
     "filter.remove",
     "filter.update",
     "recording.check",
+    "recording.pause",
+    "recording.resume",
+    "recording.split",
+    "recording.remux",
+    "replay.start",
+    "replay.stop",
+    "replay.save",
+    "transition.getProperties",
+    "transition.setProperties",
+    "source.media",
+    "source.mediaControl",
+    "instance.list",
+    "instance.create",
+    "instance.launch",
     "recording.list",
     "recording.open",
     "recording.reveal",
@@ -123,6 +137,9 @@
     "audio.changed",
     "audio.level",
     "recording.stateChanged",
+    "replay.stateChanged",
+    "replay.saved",
+    "recording.remuxed",
     "output.stateChanged",
     "output.stats",
     "output.error",
@@ -680,6 +697,84 @@
       },
       "result": "{sourceId,sourceName,filters:[{name,type,typeName,enabled,supported,kind}]}",
       "notes": "engine_controller.cpp:1353; any of enabled/index/newName; none required; index must be < filter count; name = current filter name"
+    },
+    "recording.pause": {
+      "params": {},
+      "result": "{}",
+      "notes": "WP2: rejected when not running or when the encoder is shared with a stream (rec_pause_shared)"
+    },
+    "recording.resume": {
+      "params": {},
+      "result": "{}"
+    },
+    "recording.split": {
+      "params": {},
+      "result": "{}",
+      "notes": "WP2: needs split enabled in the recording preset"
+    },
+    "recording.remux": {
+      "params": {
+        "name": "string"
+      },
+      "result": "{}",
+      "notes": "WP2: MP4 copy next to the file (same name rules as recording.open); ends with recording.remuxed"
+    },
+    "replay.start": {
+      "params": {},
+      "result": "{}"
+    },
+    "replay.stop": {
+      "params": {},
+      "result": "{}"
+    },
+    "replay.save": {
+      "params": {},
+      "result": "{}"
+    },
+    "transition.getProperties": {
+      "params": {},
+      "result": "{sourceId,name,type,properties}",
+      "notes": "WP2: libobs properties of the current transition"
+    },
+    "transition.setProperties": {
+      "params": {
+        "settings": "object"
+      },
+      "result": "{sourceId,name,type,properties}"
+    },
+    "source.media": {
+      "params": {
+        "sourceId": "string"
+      },
+      "result": "{controllable,state,timeMs,durationMs}"
+    },
+    "source.mediaControl": {
+      "params": {
+        "sourceId": "string",
+        "action": "string",
+        "timeMs": "int?"
+      },
+      "result": "{controllable,state,timeMs,durationMs}",
+      "notes": "WP2: action = playPause | restart | stop | next | previous | seek"
+    },
+    "instance.list": {
+      "params": {},
+      "result": "{instances:[{name,running,current}]}",
+      "notes": "WP2: named instances; name is empty for the default one"
+    },
+    "instance.create": {
+      "params": {
+        "name": "string",
+        "copy": "bool"
+      },
+      "result": "{instances:[{name,running,current}]}",
+      "notes": "copy = profiles, scenes, presets, workspaces of this instance (never stream keys)"
+    },
+    "instance.launch": {
+      "params": {
+        "name": "string"
+      },
+      "result": "{instances:[{name,running,current}]}"
     },
     "recording.check": {
       "params": {

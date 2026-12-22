@@ -176,7 +176,7 @@ export function ShutdownOverlay() {
       <ul className="small mono">
         {s.pending.map((p) => (
           <li key={p.id}>
-            {state.outputs[p.id]?.name ?? p.id}: {t(`state.${p.state}`)} ({p.stateElapsedS.toFixed(1)}s)
+            {p.id === 'remux' ? t('shutdown.remux') : `${state.outputs[p.id]?.name ?? p.id}: ${t(`state.${p.state}` as MessageKey)} (${p.stateElapsedS.toFixed(1)}s)`}
           </li>
         ))}
       </ul>

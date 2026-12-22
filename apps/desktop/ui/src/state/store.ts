@@ -46,6 +46,7 @@ export interface AppState {
   outputs: Record<string, OutputInfo>;
   outputOrder: string[];
   recording: OutputInfo | null;
+  replay: OutputInfo | null;
   stats: EngineStats | null;
   closeRequest: CloseRequest | null;
   shutdown: ShutdownProgress | null;
@@ -74,6 +75,7 @@ export const initialState: AppState = {
   outputs: {},
   outputOrder: [],
   recording: null,
+  replay: null,
   stats: null,
   closeRequest: null,
   shutdown: null,
@@ -153,6 +155,7 @@ export function reducer(state: AppState, action: Action): AppState {
         audioInfo: s.audio ? audioInfo(s.audio) : null,
         ...replaceOutputs(state, s.outputs?.outputs ?? []),
         recording: replaceRecording(state.recording, s.outputs?.recording),
+        replay: replaceRecording(state.replay, s.outputs?.replay),
         editor: s.editor ?? state.editor,
         transition: s.transition ?? state.transition,
       };
@@ -226,10 +229,20 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
       return { ...state, outputs, outputOrder };
     }
     case 'output.stats': {
-      return { ...state, ...replaceOutputs(state, a.data.outputs), recording: replaceRecording(state.recording, a.data.recording) };
+      return {
+        ...state,
+        ...replaceOutputs(state, a.data.outputs),
+        recording: replaceRecording(state.recording, a.data.recording),
+        replay: replaceRecording(state.replay, a.data.replay),
+      };
     }
     case 'recording.stateChanged':
       return { ...state, recording: mergeOutput(state.recording ?? undefined, a.data) };
+    case 'replay.stateChanged':
+      return { ...state, replay: mergeOutput(state.replay ?? undefined, a.data) };
+    case 'replay.saved':
+    case 'recording.remuxed':
+      return state; // a notice only (BroadcastBar)
     case 'output.error':
       return state; // shown through the output's lastError and a notice (see App)
     case 'config.changed':

@@ -13,6 +13,7 @@
 #include "multistream_controller.hpp"
 #include "obs_runtime.hpp"
 #include "protocol.hpp"
+#include "remux.hpp"
 #include "scene_catalog.hpp"
 #include "scene_editor.hpp"
 
@@ -24,6 +25,7 @@
 struct EngineConfig {
 	std::string assets_dir;
 	std::string recordings_dir;
+	std::string instance; // WP2: name of a named instance, put in front of its recording file names
 	std::string module_config_dir = "../../config/desktop";
 	bool browser = true; // load obs-browser if the runtime has it
 	bool qt_app = false; // a QApplication exists (reported to the UI)
@@ -79,6 +81,27 @@ public:
 	obs_data_t *global_audio_state() const;
 	// Recording folder (UTF-8). Empty = the default folder (--recordings / run folder).
 	void set_recording_folder(const std::string &folder) { recording_folder_ = folder; }
+	// The first file is named with strftime, split and replay files by libobs, whose formatter also knows
+	// "%mm", "%MM" and "%YY": a letter that would form one of those is kept apart so both read the pattern alike.
+	static std::string safe_pattern(std::string p)
+	{
+		for (size_t i = 0; i + 2 < p.size(); ++i)
+			if (p[i] == '%' && p[i + 2] == p[i + 1] && (p[i + 1] == 'm' || p[i + 1] == 'M' || p[i + 1] == 'Y'))
+				p.insert(i + 2, 1, '_');
+		return p;
+	}
+	std::string instance_pattern() const // file name pattern of split and replay files
+	{
+		return (config_.instance.empty() ? std::string() : config_.instance + "-") + safe_pattern(recording_pattern_);
+	}
+	// libobs overwrites an existing replay file: the name always carries the time of day.
+	std::string replay_pattern() const
+	{
+		const std::string p = instance_pattern();
+		const bool timed = p.find("%H") != std::string::npos && p.find("%M") != std::string::npos &&
+				   p.find("%S") != std::string::npos;
+		return timed ? p : p + "-%H%M%S";
+	}
 	std::string recording_folder() const { return recording_folder_.empty() ? config_.recordings_dir : recording_folder_; }
 	// Folder check for the UI and before a recording: {folder, exists, writable, freeBytes, totalBytes}.
 	static obs_data_t *check_folder(const std::string &folder); // caller releases
@@ -112,9 +135,11 @@ public:
 
 	// Shutdown support
 	std::vector<std::string> active_outputs() const;
-	bool recording_active() const;
+	bool recording_active() const; // recording or replay buffer
 	void stop_everything();
 	bool everything_settled() const;
+	bool remuxing() { return remux_.busy(); }
+	void cancel_remux() { remux_.cancel(); } // the sources stay; only the unfinished copy is removed
 	obs_data_t *shutdown_progress() const; // caller releases
 	void release(); // engine objects; obs_shutdown happens in shutdown_runtime()
 	long shutdown_runtime();
@@ -127,6 +152,7 @@ private:
 	std::string resolve_path(const std::string &value) const;
 	std::string unresolve_path(const std::string &value) const;
 	void sync_mixer(); // mixer channels follow the catalog's audio inputs
+	bool handle_media_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
 	bool handle_scene_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
 	bool handle_audio_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
 	bool handle_filter_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
@@ -135,6 +161,11 @@ private:
 	bool handle_studio_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
 	void sync_studio_view();
 	bool start_recording(OBSDataAutoRelease &result, protocol::Error &error);
+	// WP2: the folder checks shared by the recording and the replay buffer.
+	bool prepare_folder(long long &free_bytes, protocol::Error &error);
+	bool handle_recording_control(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
+	void add_recording_sessions(const Destination &d);
+	void on_recording_finished();
 	bool handle_recording_files(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error); // Phase 16
 	obs_source_t *audio_target(const std::string &id) const; // global channel or catalog source (borrowed)
 	obs_data_t *channel_json(const AudioChannelInfo &c) const;
@@ -165,6 +196,10 @@ private:
 	EncoderManager encoders_;
 	MultistreamController streams_{queue_, encoders_};
 	MultistreamController recording_{queue_, encoders_}; // one session "REC", kept out of start_all/stop_all
+	MultistreamController replay_{queue_, encoders_};    // one session "REPLAY" (same encoders as the recording)
+	Remuxer remux_{queue_};
+	bool rec_was_active_ = false;
+	uint64_t replay_seen_saved_ = 0;
 	SceneCatalog scenes_;
 	GlobalAudio global_; // after the catalog: released before it (reverse order)
 	AudioMixer mixer_;
@@ -190,6 +225,7 @@ private:
 	struct Seen {
 		uint64_t generation = 0;
 		SessionState state = SessionState::Idle;
+		bool paused = false;
 	};
 	std::map<std::string, Seen> seen_;
 };

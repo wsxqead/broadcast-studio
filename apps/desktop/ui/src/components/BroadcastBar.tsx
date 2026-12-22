@@ -31,6 +31,26 @@ export function BroadcastBar() {
   const rec = state.recording;
   const recActive = !!rec && rec.state !== 'Idle' && rec.state !== 'Failed';
   const recStopping = rec?.state === 'Stopping';
+  // WP2: pause / split of the recording, and the replay buffer.
+  const replay = state.replay;
+  const replayOn = !!replay && replay.state !== 'Idle' && replay.state !== 'Failed';
+  const [pendingReplay, wrapReplay] = usePending();
+  const send = (cmd: 'recording.pause' | 'recording.resume' | 'recording.split' | 'replay.start' | 'replay.stop' | 'replay.save') =>
+    bridge
+      .request(cmd)
+      .then(() => undefined)
+      .catch((e: unknown) => dispatch({ type: 'notice', level: 'error', text: describeError(lang, e), at: Date.now() }));
+  useEffect(() => {
+    const note = (level: 'info' | 'error', text: string) => dispatch({ type: 'notice', level, text, at: Date.now() });
+    const offSaved = bridge.on('replay.saved', (d) => note('info', t('replay.savedNotice', { name: d.name })));
+    const offRemux = bridge.on('recording.remuxed', (d) =>
+      note(d.ok ? 'info' : 'error', d.ok ? t('rec.remux.done', { name: d.output }) : t('rec.remux.failed', { name: d.name })),
+    );
+    return () => {
+      offSaved();
+      offRemux();
+    };
+  }, [bridge, dispatch, t]);
   const recPreset = (state.config?.items.profile.find((p) => p.id === state.config?.activeProfileId) as { recordingPresetId?: string } | undefined)?.recordingPresetId;
 
   // Phase 16: when a recording ends, say which file it made and how big it is (read back from disk).
@@ -150,7 +170,7 @@ export function BroadcastBar() {
                 {rec.state === 'Stopping' ? t('rec.stopping') : rec.state === 'Failed' ? t('state.Failed') : t('rec.starting')}
               </Badge>
             ) : (
-              <span className="small muted">{recActive ? t('rec.recording') : t('rec.waiting')}</span>
+              <span className="small muted">{rec?.paused ? t('rec.paused') : recActive ? t('rec.recording') : t('rec.waiting')}</span>
             )}
             {(rec?.path || rec?.format || rec?.lastError) && (
               <IconButton icon="info" label={t('rec.info')} small active={!!info} onClick={(e) => setInfo(info ? null : e.currentTarget)} data-testid="rec-info-button" />
@@ -169,6 +189,41 @@ export function BroadcastBar() {
             {t('rec.button')}
           </Button>
         )}
+        {rec?.state === 'Streaming' && (
+          <div className="bcast__row" data-testid="rec-controls">
+            <Button
+              small
+              disabled={disabled || (!rec.paused && !rec.canPause)}
+              title={!rec.paused && !rec.canPause ? t('reason.rec_pause_shared') : undefined}
+              onClick={() => void send(rec.paused ? 'recording.resume' : 'recording.pause')}
+              data-testid="rec-pause"
+            >
+              {rec.paused ? t('rec.resume') : t('rec.pause')}
+            </Button>
+            {rec.split && (
+              <Button small disabled={disabled || rec.paused} onClick={() => void send('recording.split')} data-testid="rec-split">
+                {t('rec.splitNow')}
+              </Button>
+            )}
+          </div>
+        )}
+      </section>
+      <section className="bcast__sec" data-testid="bcast-section-replay">
+        <div className="bcast__row">
+          <Button
+            small
+            disabled={disabled || pendingReplay || !replay || replay.state === 'Stopping'}
+            onClick={() => wrapReplay(() => send(replayOn ? 'replay.stop' : 'replay.start'))}
+            data-testid="replay-toggle"
+          >
+            {replayOn ? t('replay.stop') : t('replay.start')}
+          </Button>
+          {replayOn && (
+            <Button small disabled={disabled || replay?.state !== 'Streaming'} onClick={() => void send('replay.save')} data-testid="replay-save">
+              {t('replay.save')}
+            </Button>
+          )}
+        </div>
       </section>
       {info && rec && (
         <Popover anchor={info} label={t('rec.info')} onClose={() => setInfo(null)}>

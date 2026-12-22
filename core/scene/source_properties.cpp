@@ -233,10 +233,26 @@ void describe_all(obs_properties_t *props, obs_data_t *settings, obs_source_t *s
 			obs_data_set_array(d, "children", children);
 			break;
 		}
-		case OBS_PROPERTY_EDITABLE_LIST:
-			obs_data_set_string(d, "type", "unsupported");
-			obs_data_set_string(d, "kind", "editable_list");
+		case OBS_PROPERTY_EDITABLE_LIST: {
+			const obs_editable_list_type lt = obs_property_editable_list_type(p);
+			obs_data_set_string(d, "type", "editableList");
+			obs_data_set_string(d, "listType", lt == OBS_EDITABLE_LIST_TYPE_STRINGS ? "strings"
+							   : lt == OBS_EDITABLE_LIST_TYPE_FILES ? "files"
+												: "files_and_urls");
+			obs_data_set_string(d, "filter", safe(obs_property_editable_list_filter(p)));
+			obs_data_set_string(d, "defaultPath", safe(obs_property_editable_list_default_path(p)));
+			// The settings form is [{value, hidden, selected}]; the UI edits the values.
+			OBSDataArrayAutoRelease value = obs_data_get_array(settings, name);
+			OBSDataArrayAutoRelease items = obs_data_array_create();
+			for (size_t i = 0; value && i < obs_data_array_count(value); ++i) {
+				OBSDataAutoRelease in = obs_data_array_item(value, i);
+				OBSDataAutoRelease it = obs_data_create();
+				obs_data_set_string(it, "value", obs_data_get_string(in, "value"));
+				obs_data_array_push_back(items, it);
+			}
+			obs_data_set_array(d, "value", items);
 			break;
+		}
 		case OBS_PROPERTY_FRAME_RATE:
 			obs_data_set_string(d, "type", "unsupported");
 			obs_data_set_string(d, "kind", "frame_rate");
@@ -388,6 +404,25 @@ bool check_value(obs_property_t *p, obs_data_item_t *item, const char *name, obs
 		});
 		return true;
 	}
+	case OBS_PROPERTY_EDITABLE_LIST: {
+		if (obs_data_item_gettype(item) != OBS_DATA_ARRAY)
+			return bad();
+		OBSDataArrayAutoRelease in = obs_data_item_get_array(item);
+		if (obs_data_array_count(in) > 500)
+			return bad("limit");
+		OBSDataArrayAutoRelease clean = obs_data_array_create();
+		for (size_t i = 0; i < obs_data_array_count(in); ++i) {
+			OBSDataAutoRelease one = obs_data_array_item(in, i);
+			const std::string value = obs_data_get_string(one, "value");
+			if (value.empty() || value.size() > kMaxPath)
+				return bad();
+			OBSDataAutoRelease o = obs_data_create();
+			obs_data_set_string(o, "value", value.c_str());
+			obs_data_array_push_back(clean, o);
+		}
+		both([&](obs_data_t *d) { obs_data_set_array(d, name, clean); });
+		return true;
+	}
 	default:
 		return bad("unsupported_property");
 	}
@@ -410,7 +445,13 @@ obs_data_t *describe(obs_source_t *source)
 bool apply(obs_source_t *source, obs_data_t *changes, std::string &code, std::string &message)
 {
 	OBSDataAutoRelease current = obs_source_get_settings(source);
-	OBSDataAutoRelease work = obs_data_create_from_json(obs_data_get_json(current));
+	// Defaults first: the JSON of the settings holds only user values, and visibility
+	// rules must see the defaults too (media "local file" is on by default).
+	OBSDataAutoRelease work = obs_get_source_defaults(obs_source_get_id(source));
+	if (!work)
+		work = obs_data_create();
+	OBSDataAutoRelease user = obs_data_create_from_json(obs_data_get_json(current));
+	obs_data_apply(work, user);
 	Props props = load(source, work);
 	if (!props)
 		return fail(code, message, "rejected", "no_properties", obs_source_get_name(source));
@@ -430,8 +471,7 @@ bool apply(obs_source_t *source, obs_data_t *changes, std::string &code, std::st
 				later.push_back(name); // refused below if no round makes it usable
 				continue;
 			}
-			if (obs_property_get_type(p) == OBS_PROPERTY_BUTTON || obs_property_get_type(p) == OBS_PROPERTY_EDITABLE_LIST ||
-			    obs_property_get_type(p) == OBS_PROPERTY_FRAME_RATE)
+			if (obs_property_get_type(p) == OBS_PROPERTY_BUTTON || obs_property_get_type(p) == OBS_PROPERTY_FRAME_RATE)
 				return fail(code, message, "invalid_params", "unsupported_property", safe(obs_property_description(p)));
 			obs_data_item_t *item = obs_data_item_byname(changes, name.c_str());
 			const bool ok = check_value(p, item, name.c_str(), upd, work, code, message);

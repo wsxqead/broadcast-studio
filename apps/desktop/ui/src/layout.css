@@ -827,6 +827,22 @@ textarea.ui-input {
 .prop__label {
   color: var(--color-text-muted);
 }
+.prop__list-item {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.media-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding-bottom: var(--space-1);
+}
+.media-controls input[type='range'] {
+  min-width: 0;
+}
 .prop__row {
   display: flex;
   align-items: center;

@@ -56,7 +56,8 @@ bool DesktopApp::create()
 		wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
 	RegisterClassExW(&wc);
 
-	const std::wstring title = std::wstring(product::kDisplayNameW) + L"  v" + product::kVersionW + L"  (development build)";
+	const std::wstring title = std::wstring(product::kDisplayNameW) + L"  v" + product::kVersionW + L"  (development build)" +
+				   (options_.instance_name.empty() ? L"" : L"  —  " + options_.instance_name);
 	// Initial size in physical pixels for the primary monitor's DPI.
 	const UINT dpi = GetDpiForSystem();
 	const int w = MulDiv(1440, static_cast<int>(dpi), 96), h = MulDiv(900, static_cast<int>(dpi), 96);
@@ -64,6 +65,7 @@ bool DesktopApp::create()
 				CW_USEDEFAULT, w, h, nullptr, nullptr, inst, this);
 	if (!hwnd_)
 		return false;
+	SetPropW(hwnd_, L"BsInstance", reinterpret_cast<HANDLE>(options_.window_key));
 	queue_.set_wake_window(hwnd_);
 
 	// Settings (Phase 5.1): read before the engine so the active profile decides its content.
@@ -84,7 +86,9 @@ bool DesktopApp::create()
 	env.obs_dir = options_.obs_dir;
 	env.dev_build = dev_build;
 	// Phase 14: the development template (Local A/B/C) only for automated/own-folder runs or when asked for.
-	env.dev_template = !options_.first_run && (!options_.settings_dir.empty() || options_.dev_template);
+	// A named instance is a normal user's instance although it has its own settings folder.
+	env.dev_template = !options_.first_run &&
+			   ((options_.instance_name.empty() && !options_.settings_dir.empty()) || options_.dev_template);
 	config_ = std::make_unique<ConfigService>(env, [this](const char *event, obs_data_t *data) { emit(event, data); });
 	config_->load();
 
@@ -172,7 +176,7 @@ bool DesktopApp::create()
 		    }))
 		return false;
 
-	ShowWindow(hwnd_, SW_SHOWDEFAULT);
+	ShowWindow(hwnd_, restore_window_placement() ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
 	UpdateWindow(hwnd_);
 	layout();
 	SetTimer(hwnd_, kTimerTick, 100, nullptr);
@@ -193,6 +197,7 @@ void DesktopApp::init_engine()
 	EngineConfig cfg;
 	cfg.assets_dir = options_.assets_dir;
 	cfg.recordings_dir = options_.recordings_dir;
+	cfg.instance = narrow(options_.instance_name);
 	if (!options_.module_config_dir.empty())
 		cfg.module_config_dir = options_.module_config_dir; // installed copy: plugin config/cache outside the program folder
 	cfg.browser = options_.browser;
@@ -358,6 +363,7 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		obs_data_set_bool(result, "qtApplication", options_.qt_app);
 		obs_data_set_bool(result, "installed", !options_.install_dir.empty());
 		obs_data_set_string(result, "channel", product::kChannel);
+		obs_data_set_string(result, "instance", narrow(options_.instance_name).c_str());
 		const auto prev = crash_report::previous_run();
 		if (prev.unclean || prev.dumps > 0) {
 			OBSDataAutoRelease c = obs_data_create();
@@ -367,6 +373,8 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			obs_data_set_obj(result, "crash", c);
 		}
 		ok = true;
+	} else if (req.cmd == "instance.list" || req.cmd == "instance.create" || req.cmd == "instance.launch") {
+		ok = handle_instance_command(req, result, err);
 	} else if (req.cmd == "diag.ping") {
 		double t = 0;
 		if ((ok = protocol::get_number(req.params, "t", t, err))) {
@@ -875,8 +883,14 @@ void DesktopApp::layout()
 
 void DesktopApp::request_close(bool forced)
 {
-	if (shutting_down_)
+	if (shutting_down_) {
+		// Closing again while only the MP4 conversion is left: give it up (the recordings stay).
+		if (engine_ && engine_->ready() && engine_->everything_settled() && engine_->remuxing()) {
+			host_log::info("shutdown: MP4 conversion cancelled by a second close");
+			engine_->cancel_remux();
+		}
 		return;
+	}
 	if (!forced && engine_ && engine_->ready()) {
 		const auto active = engine_->active_outputs();
 		const bool rec = engine_->recording_active();
@@ -900,9 +914,63 @@ void DesktopApp::request_close(bool forced)
 	begin_shutdown();
 }
 
+// Puts the window where it was closed last time. A title bar that no monitor shows any more
+// (monitor removed, resolution changed) keeps the default placement. Returns true to maximize.
+// Like OBS: while something is being sent or recorded, the PC must not sleep or blank the screen (a per-thread
+// request, released when the outputs stop and by Windows when the process ends; no system setting changes).
+void DesktopApp::update_sleep_block()
+{
+	const bool wanted = engine_ && engine_->ready() && !shutting_down_ &&
+			    (!engine_->active_outputs().empty() || engine_->recording_active());
+	if (wanted == sleep_blocked_)
+		return;
+	const EXECUTION_STATE flags = wanted ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) : ES_CONTINUOUS;
+	if (!SetThreadExecutionState(flags)) {
+		host_log::error("sleep block: request failed (%d)", wanted ? 1 : 0);
+		return;
+	}
+	sleep_blocked_ = wanted;
+	host_log::info("sleep block: %s", wanted ? "on" : "off");
+}
+
+bool DesktopApp::restore_window_placement()
+{
+	RECT r{};
+	bool maximized = false;
+	if (!config_ || !config_->window_placement(r, maximized))
+		return false;
+	const RECT strip{r.left, r.top, r.right, r.top + 40};
+	HMONITOR mon = MonitorFromRect(&strip, MONITOR_DEFAULTTONULL);
+	MONITORINFO mi = {sizeof(mi)};
+	RECT inter{};
+	if (!mon || !GetMonitorInfoW(mon, &mi) || !IntersectRect(&inter, &strip, &mi.rcWork) || inter.right - inter.left < 120 ||
+	    inter.bottom - inter.top < 20) {
+		host_log::info("window: the saved position is on no monitor, using the default");
+		return maximized;
+	}
+	WINDOWPLACEMENT wp = {sizeof(wp)};
+	GetWindowPlacement(hwnd_, &wp);
+	wp.showCmd = SW_HIDE;
+	wp.rcNormalPosition = r;
+	// Twice: moving to a monitor with another scale rescales the window (WM_DPICHANGED) the first time.
+	SetWindowPlacement(hwnd_, &wp);
+	SetWindowPlacement(hwnd_, &wp);
+	return maximized;
+}
+
+void DesktopApp::save_window_placement()
+{
+	WINDOWPLACEMENT wp = {sizeof(wp)};
+	if (!config_ || !GetWindowPlacement(hwnd_, &wp))
+		return;
+	const bool maximized = wp.showCmd == SW_SHOWMAXIMIZED || (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED));
+	config_->set_window_placement(wp.rcNormalPosition, maximized);
+}
+
 void DesktopApp::begin_shutdown()
 {
 	shutting_down_ = true;
+	save_window_placement();
 	web_.stop_retries();
 	panels_.begin_shutdown(); // closing a panel window from here on does not dock its panel back
 	shutdown_started_ms_ = GetTickCount64();
@@ -914,7 +982,7 @@ void DesktopApp::begin_shutdown()
 
 void DesktopApp::tick_shutdown()
 {
-	const bool settled = !engine_ || !engine_->ready() || engine_->everything_settled();
+	const bool settled = !engine_ || !engine_->ready() || (engine_->everything_settled() && !engine_->remuxing());
 	OBSDataAutoRelease d = engine_ && engine_->ready() ? engine_->shutdown_progress() : obs_data_create();
 	obs_data_set_string(d, "phase", settled ? "releasing" : "stopping");
 	obs_data_set_double(d, "elapsedS", static_cast<double>(GetTickCount64() - shutdown_started_ms_) / 1000.0);
@@ -1014,6 +1082,7 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 			engine_->tick_levels();
 		} else if (wparam == kTimerStats) {
 			engine_->tick_1s();
+			update_sleep_block();
 			if (config_)
 				config_->tick_1s();
 			if (shutting_down_ && !finished_)
@@ -1055,18 +1124,63 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 
 // ---- Phase 7: updates (docs/35) ----
 
+// WP2: list, create and start named instances. Nothing is ever deleted here.
+bool DesktopApp::handle_instance_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (req.cmd != "instance.list") {
+		std::string name, error;
+		// An empty name is the default instance: valid to start, not to create.
+		const bool is_default = req.cmd == "instance.launch" && obs_data_has_user_value(req.params, "name") &&
+					!*obs_data_get_string(req.params, "name");
+		if (!is_default && !protocol::get_string(req.params, "name", name, err, 128))
+			return false;
+		const std::wstring wide = widen(name);
+		bool ok = false;
+		if (req.cmd == "instance.create") {
+			bool copy = false;
+			if (!protocol::get_bool(req.params, "copy", copy, err))
+				return false;
+			ok = instances::create(options_.instances, wide, copy, error);
+		} else {
+			ok = instances::launch(options_.instances, wide, error);
+		}
+		if (!ok) {
+			err = {"rejected", error};
+			return false;
+		}
+	}
+	result = obs_data_create();
+	OBSDataArrayAutoRelease arr = obs_data_array_create();
+	for (const auto &i : instances::list(options_.instances)) {
+		OBSDataAutoRelease o = obs_data_create();
+		obs_data_set_string(o, "name", narrow(i.name).c_str());
+		obs_data_set_bool(o, "running", i.running);
+		obs_data_set_bool(o, "current", i.current);
+		obs_data_array_push_back(arr, o);
+	}
+	obs_data_set_array(result, "instances", arr);
+	return true;
+}
+
 std::string DesktopApp::update_gate_reason() const
 {
 	if (options_.install_dir.empty())
 		return "not-installed"; // development folders never self-update
+	if (!options_.instance_name.empty())
+		return "named-instance"; // the installer starts the default instance again afterwards
 	if (engine_ && engine_->ready()) {
 		if (!engine_->active_outputs().empty())
 			return "busy-streaming";
 		if (engine_->recording_active())
 			return "busy-recording";
+		if (engine_->remuxing())
+			return "busy-remux";
 	} else if (engine_) {
 		return "busy-starting";
 	}
+	// The installer replaces the program files every instance runs from.
+	if (instances::others_running(options_.instances))
+		return "busy-instances";
 	return "";
 }
 
