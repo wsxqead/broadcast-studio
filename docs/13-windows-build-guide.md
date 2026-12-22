@@ -275,3 +275,11 @@ py -I I:\test-media\harness\make_templates.py I:/test-media/harness/config-templ
 - 모니터 수·배율이 다르므로 패널 창 위치·미리보기 좌표 관련 시험 결과는 PC별로 기록한다.
 - 새 PC의 보안 소프트웨어가 `bs-*.exe`·MediaMTX를 차단할 수 있다(**미확인**). 차단 시 예외 등록은 소유자 승인 사항.
 - 이 절차를 따르다 생긴 문제는 §8 표에 추가한다.
+
+### 9.6 두 번째 PC 적용 기록 — Visual Studio 2022만 있는 경우 (WP0, 2026-12-22)
+
+- 확인: VS 2022 17.14에 MSVC **14.44.35207(v143)**·ATL·SDK 10.0.26100.0이 있으면 작은 시험 프로젝트가 `Visual Studio 17 2022` 생성기로 빌드된다. CMake는 설치본 4.1.1을 그대로 썼다.
+- 설정: git 제외 파일 `CMakeUserPresets.json`의 `local` 프리셋에 `"generator": "Visual Studio 17 2022"`를 넣어 덮어쓴다(추적 파일 변경 없음). `scripts/local.env`에는 `BS_DEVTOOLS`와 `BS_VS_CRT_GLOB`(VS 설치 폴더의 VC143 CRT)만 적었다.
+- OBS 33.0.3: 공식 `windows-x64` 프리셋은 VS 2026 생성기다. 태그의 `compilerconfig.cmake`에는 VS 버전 검사가 없고 SDK 10.0.20348 이상만 요구하므로, `-G "Visual Studio 17 2022" -A x64,version=10.0.26100.0 -T v143,version=14.44`를 직접 지정하는 방법이 후보다.
+- 결과(같은 날): 위 방법(`cmake --preset windows-x64 -G "Visual Studio 17 2022" -B <빌드>`)으로 **OBS 33.0.3 RelWithDebInfo와 Onframe 호스트 빌드 성공**(원본 수정 없음). VS 2026 Build Tools는 필요하지 않았다.
+- 주의: Git Bash에서 `_CL_=/MP4`를 넘기면 MSYS가 경로로 바꿔 `C1083: 'Files/Git/MP4'`와 `'C:/Program'` 오류가 난다. `export MSYS2_ENV_CONV_EXCL='_CL_'`를 함께 지정한다.

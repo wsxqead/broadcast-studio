@@ -162,8 +162,43 @@ WP / 범위: (예: WP3 중 "단일 송출 2시간 + 3대 멀티 송출 1시간")
 8. **문서·지원**: 사용자 가이드·FAQ·알려진 제약, 지원 채널.
 9. **소유자 서면 승인**.
 
+### 3.7 제품 품질 기준 — OBS 기능 동등성 [확정: 2026-12-22 소유자 결정, D-117]
+
+§3.1~3.6의 [제안]과 겹치면 이 절이 우선한다. 규칙 전문: [CLAUDE.md §14](../CLAUDE.md). 비교표 작성·분석·구현은 WP0에서 하지 않는다.
+
+| 영역 | 반영 위치(WP 배치는 [제안]) | 완료 판단 |
+|---|---|---|
+| OBS 33.0.3 기능 비교표(방송·녹화·소스·필터·오디오·인코더·장면·스튜디오 모드·가상 카메라·리플레이 버퍼·단축키·작업 환경·확장성) | WP1에서 작성 시작, WP2에서 누락 해소, 이후 계속 갱신 | 항목마다 지원/부분 지원/미지원/미검증과 검증 근거 |
+| 호환성(장면·설정 이전, 플러그인, 프런트엔드 API, 스크립트, WebSocket) | 검토는 WP2 착수 전(G1과 함께), 구현은 WP2 | 미호환 항목의 원인·해결 방법·라이선스·보안 조건 기록 |
+| 초보자 기본값 / 숙련자 고급 설정 | WP2 | 단순화를 이유로 제거한 기능 없음 |
+| OBS 동일 조건 성능 비교(CPU·GPU·RAM·VRAM·프레임 드롭·응답성·장시간) | WP3 (SOOP FreecShot·TikTok LIVE Studio 등 비교 준비 포함) | 측정값과 조건 기록, 차이 원인 분석 |
+| 출시 차단 | WP6, §3.6에 추가 | 주요 OBS 방송 기능 누락 0, 또는 항목별 소유자 승인 |
+
+- 참고: 현재 OBS 설정 가져오기(D-74·75)는 플러그인·스크립트를 가져오지 않는다. 이는 현재 동작의 기록이며 영구 제외 결정이 아니다(호환성 검토 대상).
+- 대상 OBS 버전은 고정 버전 33.0.3이다. 회사 PC에 설치돼 있는 OBS 31.1.1은 비교 기준으로 쓰지 않는다(성능 비교 때 같은 버전 33.0.3을 사용).
+
 ## 4. 이번 Phase 18 변경 파일
 
 - 신규: `scripts/devenv.py`, `scripts/devenv.sh`, `scripts/local.env.example`, 이 문서
 - 수정: `.gitignore`(`scripts/local.env`), `scripts/desktop/tools/build-and-selftest.sh`, `scripts/release/build-test-exes.sh`, `scripts/release/build-package.py`, `scripts/release/make-update.py`, `tests/harness/desktop/run-install-test.py`, `docs/10-roadmap.md`, `docs/11-decision-log.md`, `docs/13-windows-build-guide.md`, `CLAUDE.md`
 - 제품 코드(core·native·ui)·`protocol.json`·웹사이트 소스는 **변경 없음**.
+
+## 5. WP0 결과 (2026-12-22, 회사 PC)
+
+**상태: 완료(아래 미검증 항목 제외).**
+
+| 항목 | 결과 |
+|---|---|
+| 하드웨어 [확인] | Windows 11 Pro 26300, i7-13700K(16C/24T), RAM 32 GB, RTX 3050 8 GB(드라이버 610.88), 모니터 2대 2560×1440·둘 다 100% 배율 |
+| 도구 [확인] | VS 2022 17.14(MSVC 14.44, ATL), SDK 10.0.26100.0, CMake 4.1.1, Git 2.42, Node 22.14.0, npm 11.1.0, Python 3.13, WebView2 Runtime 159, FFmpeg 7.1.1(GPL 빌드, 시험 확인용으로만). OBS 설치본 31.1.1은 사용하지 않음. NSIS 없음(WP5) |
+| 의존성 [확인] | OBS 33.0.3(`f2aa9ce6`), obs-deps·Qt 2026-10-23, CEF 7871_v2(OBS 구성 단계의 해시 검사), WebView2 SDK 1.0.4370.26(NuGet SHA512 일치), MediaMTX v1.22.1(checksums 일치) |
+| 빌드 | OBS·호스트·`bs-release-tool` RelWithDebInfo 성공(VS 2022 생성기, [13 §9.6](13-windows-build-guide.md)) |
+| 시험 | 네이티브 `--selftest` 실패 0, `npm test` 136건, `npm run lint` 오류 0, 웹사이트 `check.mjs` 통과 |
+| libobs 인코더 [확인] | NVENC H.264, NVENC HEVC, x264 (AV1 미지원) |
+| 실제 실행 [확인] | desktop-preview 구성, `tools/launch.ps1`로 기동·종료(잔류 프로세스 0) |
+| 녹화 [실제, 약 8.5초] | NVENC H.264 1080p60 + AAC, MKV, ffprobe 확인, 드롭 0 |
+| 송출 [로컬 MediaMTX 1대, 수 초] | RTMP 송출 후 서버에서 6초 재수신(H.264 1080p60 + AAC), 드롭 0. 녹화와 인코더 공유, 종료 `bnum_allocs=0` |
+| 미검증 | `Launch.cmd` 더블클릭 자체, HEVC·x264 실제 인코딩, 다중 송출, 브라우저 소스 화면, UI 시나리오 시험, 설치·업데이트 |
+
+- 혼합 DPI 시험(WP1)은 현재 두 모니터 배율이 같아 배율 변경(사전 승인)이 필요하다.
+- 플랫폼 우선순위(소유자 지시, 2026-12-22): YouTube → FLEXTV → SOOP → CHZZK. Custom RTMP/RTMPS와 기존 Twitch 프리셋 유지. 계정 연동은 공식 API·지원 정책 범위에서만, 자체 계정·클라우드 서비스 강제 금지. OBS·SOOP FreecShot·TikTok LIVE Studio 등과의 객관적 성능 비교를 WP3에서 준비한다.
