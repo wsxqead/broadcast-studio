@@ -102,7 +102,7 @@ def build_fake_obs():
             scene("Lower", "u-lower", [item("label", "u-label", 10, 10), item("bg", "u-bg")]),
             src("group", "Grp", "u-grp", {"items": [item("shape", "u-shape", 5, 5)]}),
             src("color_source_v3", "bg", "u-bg", {"color": 4278190335, "width": 1920, "height": 1080},
-                filters=[{"id": "crop_filter", "name": "Crop", "enabled": True, "settings": {"left": 4}}, {"id": "vst_filter", "name": "VST", "enabled": True, "settings": {}}]),
+                filters=[{"id": "crop_filter", "name": "Crop", "enabled": True, "settings": {"left": 4}}, {"id": "nvidia_audiofx_filter", "name": "VST", "enabled": True, "settings": {}}]),
             src("color_source_v3", "shape", "u-shape", {"color": 4294901760, "width": 200, "height": 200}),
             src("image_source", "logo", "u-logo", {"file": "C:/definitely/missing/logo.png"}),
             src("browser_source", "web", "u-web", {"url": f"https://overlay.invalid/w?theme=dark&token={FAKE_TOKEN}&lang=ko", "width": 800, "height": 200}),

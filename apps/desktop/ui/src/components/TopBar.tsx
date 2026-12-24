@@ -41,6 +41,7 @@ export function TopBar(props: {
   onDocks: () => void;
   onHotkeys: () => void;
   onInstances: () => void;
+  onScripts: () => void;
   /** WP2: name of this instance (absent = default). */
   instance?: string;
   onObsImport: () => void;
@@ -76,6 +77,7 @@ export function TopBar(props: {
             { label: t('cfg.open'), onSelect: props.onConfig },
             { label: t('menu.hotkeys'), onSelect: props.onHotkeys },
             { label: t('menu.instances'), onSelect: props.onInstances },
+            { label: t('menu.scripts'), onSelect: props.onScripts },
             { label: t('menu.obsImport'), onSelect: props.onObsImport, separator: true },
             { label: t('menu.quit'), onSelect: props.onQuit, separator: true },
           ]}

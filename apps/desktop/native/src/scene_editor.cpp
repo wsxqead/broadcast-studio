@@ -2,6 +2,8 @@
 
 #include "host_log.hpp"
 
+#include <graphics/matrix4.h>
+#include <graphics/vec3.h>
 #include <graphics/vec4.h>
 #include <util/platform.h>
 
@@ -69,6 +71,30 @@ void clear_animation(obs_sceneitem_t *it)
 		obs_data_erase(p, "animate");
 }
 
+Vec transform_point(const matrix4 &m, Vec p)
+{
+	vec3 v;
+	vec3_set(&v, static_cast<float>(p.x), static_cast<float>(p.y), 0.0f);
+	vec3_transform(&v, &v, &m);
+	return {v.x, v.y};
+}
+
+Box transform_box(const matrix4 &m, const Box &b)
+{
+	const Vec o = transform_point(m, b.origin);
+	const Vec x = transform_point(m, {b.origin.x + b.ux.x, b.origin.y + b.ux.y});
+	const Vec y = transform_point(m, {b.origin.x + b.uy.x, b.origin.y + b.uy.y});
+	return {o, {x.x - o.x, x.y - o.y}, {y.x - o.x, y.y - o.y}};
+}
+
+obs_scene_t *items_of(obs_source_t *src) // a scene or a group
+{
+	if (!src)
+		return nullptr;
+	obs_scene_t *scene = obs_scene_from_source(src);
+	return scene ? scene : obs_group_from_source(src);
+}
+
 const double kHandles[8][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}, {0.5, 0}, {0.5, 1}, {0, 0.5}, {1, 0.5}};
 
 } // namespace
@@ -93,19 +119,52 @@ bool SceneEditor::canvas(uint32_t &w, uint32_t &h) const
 	return true;
 }
 
+obs_sceneitem_t *SceneEditor::group_item(const std::string &group) const
+{
+	obs_source_t *src = group.empty() ? nullptr : scenes_.source(group);
+	obs_scene_t *scene = src ? items_of(scenes_.source(scene_)) : nullptr;
+	if (!scene)
+		return nullptr;
+	for (obs_sceneitem_t *it : list_items(scene))
+		if (obs_sceneitem_get_source(it) == src)
+			return it;
+	return nullptr;
+}
+
+Box SceneEditor::on_canvas(const Box &b) const
+{
+	obs_sceneitem_t *g = group_item(group_);
+	if (!g)
+		return b;
+	matrix4 m;
+	obs_sceneitem_get_draw_transform(g, &m);
+	return transform_box(m, b);
+}
+
+Vec SceneEditor::to_item_space(Vec p) const
+{
+	obs_sceneitem_t *g = group_item(group_);
+	if (!g)
+		return p;
+	matrix4 m, inverse;
+	obs_sceneitem_get_draw_transform(g, &m);
+	matrix4_inv(&inverse, &m);
+	return transform_point(inverse, p);
+}
+
 std::vector<int64_t> SceneEditor::items_at(double x, double y) const
 {
 	std::vector<int64_t> out;
-	obs_source_t *src = scenes_.source(scene_);
-	obs_scene_t *scene = src ? obs_scene_from_source(src) : nullptr;
-	if (!scene)
+	obs_scene_t *scene = items_of(scenes_.source(target()));
+	obs_sceneitem_t *group = group_item(group_);
+	if (!scene || (group && !obs_sceneitem_visible(group)))
 		return out;
 	const auto list = list_items(scene);
 	for (auto it = list.rbegin(); it != list.rend(); ++it) { // top first
 		if (!obs_sceneitem_visible(*it))
 			continue; // hidden items are not picked on the preview (the source list still selects them)
 		double u = 0, v = 0;
-		if (item_transform::to_unit(item_transform::box(*it), {x, y}, u, v) && u >= 0 && u <= 1 && v >= 0 && v <= 1)
+		if (item_transform::to_unit(on_canvas(item_transform::box(*it)), {x, y}, u, v) && u >= 0 && u <= 1 && v >= 0 && v <= 1)
 			out.push_back(obs_sceneitem_get_id(*it));
 	}
 	return out;
@@ -114,10 +173,10 @@ std::vector<int64_t> SceneEditor::items_at(double x, double y) const
 SceneEditor::Hit SceneEditor::handle_at(const Input &in) const
 {
 	Hit h;
-	obs_sceneitem_t *it = item(scene_, selected_);
+	obs_sceneitem_t *it = item(target(), selected_);
 	if (!it || obs_sceneitem_locked(it) || !obs_sceneitem_visible(it))
 		return h;
-	const Box b = item_transform::box(it);
+	const Box b = on_canvas(item_transform::box(it));
 	const double css = in.canvas_per_px * in.dpi;
 	const double reach = kHitCss * css;
 	const Vec p{in.x, in.y};
@@ -147,6 +206,9 @@ void SceneEditor::publish()
 	obs_source_t *src = scene_.empty() ? nullptr : scenes_.source(scene_);
 	OBSWeakSourceAutoRelease weak = src ? obs_source_get_weak_source(src) : nullptr;
 	overlay_.scene = weak.Get();
+	obs_source_t *group = group_.empty() ? nullptr : scenes_.source(group_);
+	OBSWeakSourceAutoRelease weak_group = group ? obs_source_get_weak_source(group) : nullptr;
+	overlay_.group = weak_group.Get();
 	overlay_.selected = selected_;
 	overlay_.hover = hover_;
 	overlay_.edit = mode_ == Mode::Edit;
@@ -158,7 +220,7 @@ obs_data_t *SceneEditor::state_json() const
 	obs_data_t *d = obs_data_create();
 	obs_data_set_string(d, "mode", mode_ == Mode::Edit ? "edit" : "interact");
 	obs_data_set_bool(d, "snap", snap_);
-	obs_data_set_string(d, "sceneId", scene_.empty() ? scenes_.edit_scene_id().c_str() : scene_.c_str());
+	obs_data_set_string(d, "sceneId", scene_.empty() ? scenes_.edit_scene_id().c_str() : target().c_str());
 	obs_data_set_int(d, "itemId", selected_);
 	obs_data_set_bool(d, "canUndo", !undo_.empty());
 	obs_data_set_bool(d, "canRedo", !redo_.empty());
@@ -187,10 +249,13 @@ void SceneEditor::emit_transform(const std::string &scene, int64_t id)
 	emit_("source.transformChanged", d);
 }
 
-void SceneEditor::select(int64_t id)
+void SceneEditor::select(int64_t id, const std::string &group)
 {
-	if (id == selected_)
+	if (id == selected_ && group == group_)
 		return;
+	if (group != group_)
+		hover_ = 0;
+	group_ = group;
 	selected_ = id;
 	publish();
 	emit_state();
@@ -203,6 +268,7 @@ void SceneEditor::after_scene_change()
 		if (drag_.kind != DragKind::None)
 			end_drag(false);
 		scene_ = cur;
+		group_.clear();
 		selected_ = hover_ = 0;
 		guides_.clear();
 		publish();
@@ -210,10 +276,14 @@ void SceneEditor::after_scene_change()
 		return;
 	}
 	if (drag_.kind != DragKind::None && !item(drag_.scene, drag_.item))
-		drag_ = {};
-	if (hover_ && !item(scene_, hover_))
+		end_drag(false); // the item is gone: also lets its group resize again
+	if (!group_.empty() && !group_item(group_)) { // ungrouped, removed, or undone
+		group_.clear();
+		selected_ = hover_ = 0;
+	}
+	if (hover_ && !item(target(), hover_))
 		hover_ = 0;
-	if (selected_ && !item(scene_, selected_))
+	if (selected_ && !item(target(), selected_))
 		selected_ = 0;
 	publish();
 	emit_state(); // only sent when something changed
@@ -223,6 +293,7 @@ void SceneEditor::reset()
 {
 	drag_ = {};
 	selected_ = hover_ = 0;
+	group_.clear();
 	scene_.clear();
 	guides_.clear();
 	undo_.clear();
@@ -251,6 +322,7 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 	const std::string k = in.kind;
 	const double css = in.canvas_per_px * in.dpi;
 	const Vec p{in.x, in.y};
+	const Vec local = to_item_space(p); // the same point as the selected item sees it
 
 	if (k == "cancel") { // mouse capture lost (e.g. another window took it): keep what was done
 		end_drag(false);
@@ -266,14 +338,13 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 	if (k == "move" && drag_.kind != DragKind::None) {
 		obs_sceneitem_t *it = item(drag_.scene, drag_.item);
 		if (!it) {
-			drag_ = {};
-			guides_.clear();
+			end_drag(false);
 			publish();
 			return r;
 		}
-		const Vec d{p.x - drag_.start_ptr.x, p.y - drag_.start_ptr.y};
+		const Vec d{local.x - drag_.start_ptr.x, local.y - drag_.start_ptr.y};
 		if (!drag_.moved) {
-			if (std::hypot(d.x, d.y) < kDragStartCss * css)
+			if (dist(p, drag_.start_canvas) < kDragStartCss * css)
 				return r;
 			drag_.moved = true;
 			clear_animation(it);
@@ -286,7 +357,7 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 			r.cursor = Cursor::Move;
 			s.pos = {s.pos.x + d.x, s.pos.y + d.y};
 			uint32_t cw = 0, ch = 0;
-			if (snap_ && !in.ctrl && canvas(cw, ch)) {
+			if (snap_ && !in.ctrl && group_.empty() && canvas(cw, ch)) { // inside a group: no canvas edges to snap to
 				// Box edges and center snap to the canvas edges and center.
 				Vec mn, mx;
 				item_transform::extent(item_transform::box(s, drag_.sw, drag_.sh), mn, mx);
@@ -311,16 +382,16 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 			break;
 		}
 		case DragKind::Resize:
-			s = item_transform::resize(drag_.start, drag_.sw, drag_.sh, drag_.hu, drag_.hv, p, !in.shift);
+			s = item_transform::resize(drag_.start, drag_.sw, drag_.sh, drag_.hu, drag_.hv, local, !in.shift);
 			break;
 		case DragKind::Crop:
 			r.cursor = Cursor::Crop;
-			s = item_transform::crop(drag_.start, drag_.sw, drag_.sh, drag_.hu, drag_.hv, p);
+			s = item_transform::crop(drag_.start, drag_.sw, drag_.sh, drag_.hu, drag_.hv, local);
 			break;
 		case DragKind::Rotate: {
 			r.cursor = Cursor::Rotate;
 			const Vec c = item_transform::at(item_transform::box(drag_.start, drag_.sw, drag_.sh), 0.5, 0.5);
-			double rot = drag_.start.rot + degrees(std::atan2(p.y - c.y, p.x - c.x)) - drag_.angle0;
+			double rot = drag_.start.rot + degrees(std::atan2(local.y - c.y, local.x - c.x)) - drag_.angle0;
 			if (in.shift)
 				rot = std::round(rot / 15.0) * 15.0;
 			s = item_transform::rotate(drag_.start, drag_.sw, drag_.sh, rot);
@@ -344,7 +415,7 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 			} else if (in.alt) {
 				r.cursor = Cursor::Crop;
 			} else {
-				const Box b = item_transform::box(item(scene_, h.item));
+				const Box b = on_canvas(item_transform::box(item(target(), h.item)));
 				const Vec c = item_transform::at(b, 0.5, 0.5), hp = item_transform::at(b, h.hu, h.hv);
 				double a = std::fmod(degrees(std::atan2(hp.y - c.y, hp.x - c.x)) + 360.0, 180.0);
 				r.cursor = (a < 22.5 || a >= 157.5) ? Cursor::SizeWE
@@ -355,7 +426,7 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 		} else {
 			const auto hits = items_at(p.x, p.y);
 			hover = hits.empty() ? 0 : hits.front();
-			obs_sceneitem_t *it = item(scene_, hover);
+			obs_sceneitem_t *it = item(target(), hover);
 			r.cursor = it && !obs_sceneitem_locked(it) ? Cursor::Move : Cursor::Arrow;
 		}
 		if (hover != hover_) {
@@ -367,25 +438,64 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 	if (k == "down" && in.button == 0) {
 		if (drag_.kind != DragKind::None)
 			end_drag(false);
-		const Hit h = handle_at(in);
-		if (h.item) {
-			obs_sceneitem_t *it = item(scene_, h.item);
+		// Starts a drag of the item `id` of the current target; `point` is the press in item space.
+		const auto begin = [&](int64_t id, DragKind kind, double hu, double hv) {
+			obs_sceneitem_t *it = item(target(), id);
+			if (!it || obs_sceneitem_locked(it))
+				return false;
 			obs_source_t *src = obs_sceneitem_get_source(it);
-			drag_.kind = h.rotate ? DragKind::Rotate : in.alt ? DragKind::Crop : DragKind::Resize;
-			drag_.scene = scene_;
-			drag_.item = h.item;
+			drag_.kind = kind;
+			drag_.scene = target();
+			drag_.item = id;
 			drag_.start = item_transform::read(it);
+			drag_.before = capture(drag_.scene, id);
 			drag_.sw = obs_source_get_width(src);
 			drag_.sh = obs_source_get_height(src);
-			drag_.start_ptr = p;
-			drag_.hu = h.hu;
-			drag_.hv = h.hv;
-			const Vec c = item_transform::at(item_transform::box(drag_.start, drag_.sw, drag_.sh), 0.5, 0.5);
-			drag_.angle0 = degrees(std::atan2(p.y - c.y, p.x - c.x));
-			r.cursor = h.rotate ? Cursor::Rotate : in.alt ? Cursor::Crop : Cursor::Move;
+			drag_.start_canvas = p;
+			drag_.start_ptr = to_item_space(p);
+			drag_.hu = hu;
+			drag_.hv = hv;
+			// Without this the group would resize around the item on every frame of the drag.
+			if (!group_.empty())
+				for (const auto &[sc, one] : scenes_.group_uses(group_))
+					if (obs_sceneitem_t *g = item(sc, one)) {
+						drag_.groups.emplace_back(g);
+						obs_sceneitem_defer_group_resize_begin(g);
+					}
+			return true;
+		};
+		const Hit h = handle_at(in);
+		if (h.item) {
+			const DragKind kind = h.rotate ? DragKind::Rotate : in.alt ? DragKind::Crop : DragKind::Resize;
+			if (begin(h.item, kind, h.hu, h.hv)) {
+				const Vec c = item_transform::at(item_transform::box(drag_.start, drag_.sw, drag_.sh), 0.5, 0.5);
+				drag_.angle0 = degrees(std::atan2(drag_.start_ptr.y - c.y, drag_.start_ptr.x - c.x));
+				r.cursor = h.rotate ? Cursor::Rotate : in.alt ? Cursor::Crop : Cursor::Move;
+			}
 			return r;
 		}
-		const auto hits = items_at(p.x, p.y);
+		if (in.ctrl) { // Ctrl+click: the item inside the group under the pointer
+			select(0); // back to the scene's own items
+			for (int64_t id : items_at(p.x, p.y)) {
+				const std::string group = scenes_.group_of(item(scene_, id));
+				if (group.empty())
+					continue;
+				select(0, group);
+				const auto inside = items_at(p.x, p.y);
+				if (!inside.empty()) {
+					select(inside.front(), group);
+					if (begin(inside.front(), DragKind::Move, -1, -1))
+						r.cursor = Cursor::Move;
+					return r;
+				}
+				select(0);
+			}
+		}
+		auto hits = items_at(p.x, p.y);
+		if (hits.empty() && !group_.empty()) { // outside the group's items: leave the group
+			select(0);
+			hits = items_at(p.x, p.y);
+		}
 		int64_t pick = hits.empty() ? 0 : hits.front();
 		if (in.alt && selected_) {
 			// Alt+click: the next item below the selected one at this point (overlapping sources).
@@ -393,19 +503,9 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 			if (f != hits.end())
 				pick = (f + 1 == hits.end()) ? hits.front() : *(f + 1);
 		}
-		select(pick);
-		obs_sceneitem_t *it = item(scene_, pick);
-		if (it && !obs_sceneitem_locked(it)) {
-			obs_source_t *src = obs_sceneitem_get_source(it);
-			drag_.kind = DragKind::Move;
-			drag_.scene = scene_;
-			drag_.item = pick;
-			drag_.start = item_transform::read(it);
-			drag_.sw = obs_source_get_width(src);
-			drag_.sh = obs_source_get_height(src);
-			drag_.start_ptr = p;
+		select(pick, group_);
+		if (begin(pick, DragKind::Move, -1, -1))
 			r.cursor = Cursor::Move;
-		}
 		return r;
 	}
 	if (k == "up" && in.button == 0) {
@@ -414,9 +514,14 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 	}
 	if (k == "down" && in.button == 2 && drag_.kind == DragKind::None) {
 		// Right press selects what is under the pointer (the UI opens the menu for it).
-		const auto hits = items_at(p.x, p.y);
-		if (std::find(hits.begin(), hits.end(), selected_) == hits.end())
+		auto hits = items_at(p.x, p.y);
+		if (std::find(hits.begin(), hits.end(), selected_) == hits.end()) {
+			if (!group_.empty()) {
+				select(0);
+				hits = items_at(p.x, p.y);
+			}
 			select(hits.empty() ? 0 : hits.front());
+		}
 	}
 	return r;
 }
@@ -429,16 +534,13 @@ void SceneEditor::end_drag(bool cancel)
 	drag_ = {};
 	guides_.clear();
 	obs_sceneitem_t *it = item(d.scene, d.item);
-	if (it && d.moved) {
-		if (cancel) {
-			item_transform::write(it, d.start);
-		} else {
-			const State after = item_transform::read(it);
-			if (!item_transform::same(after, d.start)) {
-				static const char *const kLabels[] = {"", "move", "resize", "crop", "rotate"};
-				commit({d.scene, d.item, d.start, after, kLabels[static_cast<int>(d.kind)], now_ms()});
-			}
-		}
+	if (it && d.moved && cancel)
+		item_transform::write(it, d.start);
+	for (const OBSSceneItem &g : d.groups)
+		obs_sceneitem_defer_group_resize_end(g);
+	if (it && d.moved && !cancel && !item_transform::same(item_transform::read(it), d.start)) {
+		static const char *const kLabels[] = {"", "move", "resize", "crop", "rotate"};
+		changed(d.scene, d.item, d.before, kLabels[static_cast<int>(d.kind)]);
 	}
 	publish();
 }
@@ -456,7 +558,10 @@ bool SceneEditor::key(int vk, bool shift, bool ctrl)
 	if (vk == VK_ESCAPE) {
 		if (drag_.kind != DragKind::None)
 			end_drag(true);
-		else
+		else if (!group_.empty()) { // first back to the group itself, then nothing
+			obs_sceneitem_t *g = group_item(group_);
+			select(g ? obs_sceneitem_get_id(g) : 0);
+		} else
 			select(0);
 		return true;
 	}
@@ -477,39 +582,129 @@ bool SceneEditor::key(int vk, bool shift, bool ctrl)
 	default:
 		return false;
 	}
-	obs_sceneitem_t *it = item(scene_, selected_);
+	obs_sceneitem_t *it = item(target(), selected_);
 	if (!it || obs_sceneitem_locked(it) || drag_.kind != DragKind::None)
 		return true;
 	const int step = shift ? 10 : 1;
-	const State before = item_transform::read(it);
-	State after = before;
-	after.pos = {before.pos.x + dx * step, before.pos.y + dy * step};
+	const auto before = capture(target(), selected_);
+	State after = item_transform::read(it);
+	after.pos = {after.pos.x + dx * step, after.pos.y + dy * step};
 	item_transform::write(it, after);
-	commit({scene_, selected_, before, item_transform::read(it), "nudge", now_ms()});
+	changed(target(), selected_, before, "nudge");
 	return true;
 }
 
 // ---------------------------------------------------------------- history
 
-void SceneEditor::commit(const Entry &e)
+std::vector<SceneEditor::Placement> SceneEditor::capture(const std::string &scene, int64_t id) const
 {
-	if (obs_sceneitem_t *it = item(e.scene, e.item))
+	std::vector<Placement> out;
+	const auto add = [&](const std::string &sc, int64_t one) {
+		if (obs_sceneitem_t *it = item(sc, one))
+			out.push_back({sc, one, item_transform::read(it)});
+	};
+	const std::string group = scenes_.is_group_id(scene) ? scene : scenes_.group_of(item(scene, id));
+	if (group.empty()) {
+		add(scene, id);
+		return out;
+	}
+	for (const auto &[sc, one] : scenes_.group_uses(group))
+		add(sc, one);
+	if (obs_scene_t *inner = items_of(scenes_.source(group)))
+		for (obs_sceneitem_t *it : list_items(inner))
+			add(group, obs_sceneitem_get_id(it));
+	return out;
+}
+
+bool SceneEditor::restore(const std::vector<Placement> &placements)
+{
+	std::vector<obs_sceneitem_t *> items, groups;
+	for (const Placement &p : placements) {
+		obs_sceneitem_t *it = item(p.scene, p.item);
+		if (!it)
+			return false;
+		items.push_back(it);
+		if (obs_sceneitem_is_group(it))
+			groups.push_back(it);
+	}
+	// Written together, between frames: the groups resize once, around the restored items.
+	obs_enter_graphics();
+	for (obs_sceneitem_t *g : groups)
+		obs_sceneitem_defer_group_resize_begin(g);
+	for (size_t i = 0; i < items.size(); ++i)
+		item_transform::write(items[i], placements[i].state);
+	for (obs_sceneitem_t *g : groups)
+		obs_sceneitem_defer_group_resize_end(g);
+	obs_leave_graphics();
+	return true;
+}
+
+void SceneEditor::changed(const std::string &scene, int64_t id, const std::vector<Placement> &before, const std::string &label)
+{
+	if (obs_sceneitem_t *it = item(scene, id))
 		clear_animation(it);
+	Entry e;
+	e.scene = scene;
+	e.item = id;
+	e.before = before;
+	e.after = capture(scene, id);
+	e.label = label;
+	e.at_ms = now_ms();
+	push(std::move(e));
+	emit_transform(scene, id);
+}
+
+void SceneEditor::push(Entry e)
+{
 	Entry *last = undo_.empty() ? nullptr : &undo_.back();
 	if (e.label == "nudge" && last && redo_.empty() && last->label == "nudge" && last->scene == e.scene &&
 	    last->item == e.item && e.at_ms - last->at_ms < kNudgeMergeMs) {
-		last->after = e.after; // one undo step for a burst of arrow presses
+		last->after = std::move(e.after); // one undo step for a burst of arrow presses
 		last->at_ms = e.at_ms;
 	} else {
-		undo_.push_back(e);
+		undo_.push_back(std::move(e));
 		if (undo_.size() > kHistory)
 			undo_.erase(undo_.begin());
 	}
 	redo_.clear();
-	emit_transform(e.scene, e.item);
 	emit_state();
 	if (changed_)
 		changed_();
+}
+
+void SceneEditor::record_layout(const std::string &scene, const std::string &label, OBSData before, OBSData after)
+{
+	Entry e;
+	e.kind = Entry::Kind::Layout;
+	e.scene = scene;
+	e.label = label;
+	e.layout_before = std::move(before);
+	e.layout_after = std::move(after);
+	e.at_ms = now_ms();
+	push(std::move(e));
+}
+
+SceneEditor::Blend SceneEditor::blend_of(const std::string &scene, int64_t id) const
+{
+	SceneItemInfo info;
+	if (!scenes_.item(scene, id, info))
+		return {};
+	return {info.blend_mode, info.blend_method, info.scale_filter};
+}
+
+void SceneEditor::record_blend(const std::string &scene, int64_t id, const Blend &before, const Blend &after)
+{
+	if (before.mode == after.mode && before.method == after.method && before.scale == after.scale)
+		return;
+	Entry e;
+	e.kind = Entry::Kind::Blend;
+	e.scene = scene;
+	e.item = id;
+	e.label = "blend";
+	e.blend_before = before;
+	e.blend_after = after;
+	e.at_ms = now_ms();
+	push(std::move(e));
 }
 
 bool SceneEditor::step(bool redo)
@@ -523,6 +718,8 @@ bool SceneEditor::step(bool redo)
 		from.pop_back();
 		if ((applied = apply_entry(e, redo)))
 			to.push_back(e);
+		else if (e.kind == Entry::Kind::Layout)
+			break; // do not silently take back something older than what the button names
 	}
 	emit_state();
 	return applied;
@@ -530,14 +727,39 @@ bool SceneEditor::step(bool redo)
 
 bool SceneEditor::apply_entry(const Entry &e, bool forward)
 {
-	obs_sceneitem_t *it = item(e.scene, e.item);
-	if (!it)
-		return false; // the item was removed since: skip this step
-	item_transform::write(it, forward ? e.after : e.before);
-	if (e.scene == scene_ && selected_ != e.item) {
-		selected_ = e.item;
+	if (e.kind == Entry::Kind::Layout) {
+		// Only onto the same sources: an item added or removed since would be lost or come back.
+		OBSDataAutoRelease now = scenes_.layout(e.scene);
+		obs_data_t *expected = forward ? e.layout_before : e.layout_after;
+		if (!now || SceneCatalog::layout_members(now) != SceneCatalog::layout_members(expected) ||
+		    !scenes_.restore_layout(e.scene, forward ? e.layout_after : e.layout_before))
+			return false;
+		group_.clear();
+		selected_ = hover_ = 0;
 		publish();
+		if (layout_changed_)
+			layout_changed_();
+		if (changed_)
+			changed_();
+		return true;
 	}
+	if (e.kind == Entry::Kind::Blend) {
+		const Blend &b = forward ? e.blend_after : e.blend_before;
+		CatalogError ce;
+		if (!scenes_.set_item_blend(e.scene, e.item, b.mode, b.method, b.scale, ce))
+			return false;
+		if (layout_changed_)
+			layout_changed_();
+		if (changed_)
+			changed_();
+		return true;
+	}
+	if (!restore(forward ? e.after : e.before))
+		return false; // an item was removed since: skip this step
+	const bool inside = scenes_.is_group_id(e.scene);
+	if (inside ? group_item(e.scene) != nullptr : e.scene == scene_)
+		select(e.item, inside ? e.scene : std::string());
+	publish();
 	emit_transform(e.scene, e.item);
 	if (changed_)
 		changed_();
@@ -722,15 +944,16 @@ bool SceneEditor::handle(const protocol::Request &req, OBSDataAutoRelease &resul
 	if (!protocol::get_string(p, "sceneId", scene, err) || !protocol::get_int(p, "itemId", id, err))
 		return false;
 	if (c == "editor.select") {
-		if (scene != scene_) {
-			err = {"rejected", "not_found|scene"}; // the editor works on the program scene
+		const bool inside = scene != scene_ && group_item(scene) != nullptr;
+		if (scene != scene_ && !inside) {
+			err = {"rejected", "not_found|scene"}; // the program scene, or a group it shows
 			return false;
 		}
 		if (id && !item(scene, id)) {
 			err = {"not_found", "not_found|item"};
 			return false;
 		}
-		select(id);
+		select(id, inside && id ? scene : std::string());
 		result = state_json();
 		return true;
 	}
@@ -750,6 +973,7 @@ bool SceneEditor::handle(const protocol::Request &req, OBSDataAutoRelease &resul
 	if (drag_.kind != DragKind::None)
 		end_drag(false);
 	const State before = item_transform::read(it);
+	const auto placed = capture(scene, id);
 	State next = before;
 	std::string label = "transform";
 	if (c == "source.setTransform") {
@@ -778,7 +1002,7 @@ bool SceneEditor::handle(const protocol::Request &req, OBSDataAutoRelease &resul
 	}
 	if (!item_transform::same(next, before)) {
 		item_transform::write(it, next);
-		commit({scene, id, before, item_transform::read(it), label, now_ms()});
+		changed(scene, id, placed, label);
 	}
 	result = transform_json(scene, it); // read back from libobs
 	return true;
@@ -787,7 +1011,7 @@ bool SceneEditor::handle(const protocol::Request &req, OBSDataAutoRelease &resul
 double SceneEditor::box_error() const
 {
 	obs_source_t *src = scenes_.source(scenes_.edit_scene_id());
-	obs_scene_t *scene = src ? obs_scene_from_source(src) : nullptr;
+	obs_scene_t *scene = src ? (obs_scene_from_source(src) ? obs_scene_from_source(src) : obs_group_from_source(src)) : nullptr;
 	double worst = 0;
 	if (!scene)
 		return -1;
@@ -858,7 +1082,7 @@ void SceneEditor::draw(const View &view)
 	if (!o.edit || !o.scene || (!o.selected && !o.hover && o.guides.empty()))
 		return;
 	OBSSourceAutoRelease src = obs_weak_source_get_source(o.scene);
-	obs_scene_t *scene = src ? obs_scene_from_source(src) : nullptr;
+	obs_scene_t *scene = src ? (obs_scene_from_source(src) ? obs_scene_from_source(src) : obs_group_from_source(src)) : nullptr;
 	if (!scene)
 		return;
 	struct Found {
@@ -870,6 +1094,32 @@ void SceneEditor::draw(const View &view)
 		const Overlay *o;
 		std::vector<Found> found;
 	} ctx{&o, {}};
+	// Inside a group: the items are the group's, placed through the group's own transform.
+	OBSSourceAutoRelease group = obs_weak_source_get_source(o.group);
+	obs_scene_t *inner = group ? obs_group_from_source(group) : nullptr;
+	matrix4 through;
+	matrix4_identity(&through);
+	if (inner) {
+		struct Seek {
+			obs_source_t *group;
+			matrix4 *m;
+			bool found;
+		} seek{group, &through, false};
+		obs_scene_enum_items(
+			scene,
+			[](obs_scene_t *, obs_sceneitem_t *it, void *param) {
+				auto *k = static_cast<Seek *>(param);
+				if (obs_sceneitem_get_source(it) != k->group)
+					return true;
+				obs_sceneitem_get_draw_transform(it, k->m);
+				k->found = true;
+				return false;
+			},
+			&seek);
+		if (!seek.found)
+			return;
+		scene = inner;
+	}
 	obs_scene_enum_items( // holds the scene lock; items stay valid inside the callback
 		scene,
 		[](obs_scene_t *, obs_sceneitem_t *it, void *param) {
@@ -880,6 +1130,10 @@ void SceneEditor::draw(const View &view)
 			return true;
 		},
 		&ctx);
+
+	if (inner)
+		for (Found &f : ctx.found)
+			f.box = transform_box(through, f.box);
 
 	const auto win = [&](Vec p) { return Vec{view.x + p.x * view.scale, view.y + p.y * view.scale}; };
 	const double dpi = view.dpi > 0 ? view.dpi : 1;

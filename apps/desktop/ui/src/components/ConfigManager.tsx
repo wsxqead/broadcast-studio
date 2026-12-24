@@ -1,3 +1,4 @@
+import { EncoderAdvanced, RateControlSelect, useEncoderProperties } from './EncoderOptions';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
@@ -21,6 +22,7 @@ import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { Tabs } from './ui/Tabs';
+import { ServicePicker } from './ServicePicker';
 import { RecordingFields, RecordingFolderField } from './RecordingSettings';
 import { AudioPresetFields } from './AudioDeviceSettings';
 import { PlatformSelect, PresetFindings } from './PlatformFields';
@@ -55,13 +57,22 @@ function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: 
   const t = useT();
   const [lock, setLock] = useState(true);
   const v = draft.video;
+  const rc = v.rateControl ?? 'cbr';
+  const encoderDesc = useEncoderProperties(v.encoder, rc, v.settings);
+  const { state } = useApp();
+  const registered = (state.capabilities?.videoEncoders ?? []).filter((e) => e.kind === 'qsv' || e.kind === 'amf');
   const video = (patch: Partial<VideoEncoding>) => set({ ...draft, video: { ...v, ...patch } });
   return (
     <>
       <Field label={t('cfg.encoder')}>
-        <select value={v.encoder} onChange={(e) => video({ encoder: e.target.value as VideoEncoding['encoder'] })}>
+        <select value={v.encoder} onChange={(e) => video({ encoder: e.target.value as VideoEncoding['encoder'], rateControl: 'cbr', settings: {} })}>
           <option value="nvenc">NVIDIA NVENC H.264</option>
           <option value="x264">x264 (CPU)</option>
+          {registered.map((e) => (
+            <option key={e.kind} value={e.kind}>
+              {e.name}
+            </option>
+          ))}
         </select>
       </Field>
       <div className="cfg-field">
@@ -81,12 +92,22 @@ function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: 
           <option value={2}>{t('cfg.fpsHalf')}</option>
         </select>
       </Field>
-      <Field label={t('cfg.bitrate')}>
-        <NumberInput value={v.bitrateKbps} min={300} max={50000} onChange={(bitrateKbps) => video({ bitrateKbps })} />
+      <Field label={t('rec.rateControl')} hint={t('enc.streamRateHint')}>
+        <RateControlSelect value={rc} desc={encoderDesc} onChange={(rateControl) => video({ rateControl })} />
       </Field>
+      {rc === 'cqp' || rc === 'cqvbr' ? (
+        <Field label={t('rec.cqLevel')}>
+          <NumberInput value={v.cqLevel ?? 23} min={1} max={51} onChange={(cqLevel) => video({ cqLevel })} />
+        </Field>
+      ) : (
+        <Field label={t('cfg.bitrate')}>
+          <NumberInput value={v.bitrateKbps} min={300} max={50000} onChange={(bitrateKbps) => video({ bitrateKbps })} />
+        </Field>
+      )}
       <Field label={t('cfg.keyint')}>
         <NumberInput value={v.keyintSec} min={1} max={10} onChange={(keyintSec) => video({ keyintSec })} />
       </Field>
+      <EncoderAdvanced desc={encoderDesc} settings={v.settings} onChange={(settings) => video({ settings })} />
       <Field label={t('cfg.audioBitrate')}>
         <select value={draft.audio.bitrateKbps} onChange={(e) => set({ ...draft, audio: { bitrateKbps: Number(e.target.value) } })}>
           {[96, 128, 160, 192, 256, 320].map((b) => (
@@ -239,6 +260,9 @@ export function ConfigManager({
               data-testid="server-input"
               onChange={(e) => set({ ...doc, service: { ...s.service, settings: { server: e.target.value } } })}
             />
+          </Field>
+          <Field label={t('service.pick')}>
+            <ServicePicker onPick={(server) => set({ ...doc, service: { ...s.service, settings: { server } } })} />
           </Field>
           <Field label={t('cfg.key')} hint={hasKey(current.id) ? t('cfg.keyStored') : t('cfg.keyMissing')}>
             <div className="cfg-row">

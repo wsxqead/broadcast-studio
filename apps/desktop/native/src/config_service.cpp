@@ -1,3 +1,4 @@
+#include "encoder_options.hpp"
 #include "config_service.hpp"
 #include "url_redact.hpp"
 #include "video_rules.hpp"
@@ -211,15 +212,17 @@ bool media_fields(obs_data_t *in, obs_data_t *out, protocol::Error &e, bool reco
 	OBSDataAutoRelease vin = obs_data_get_obj(in, "video");
 	if (vin) {
 		OBSDataAutoRelease v = child(out, "video");
-		const bool enc_ok = recording ? str_one_of(vin, v, "encoder", {"nvenc", "hevc", "av1", "x264"}, e)
-					      : str_one_of(vin, v, "encoder", {"nvenc", "x264"}, e);
+		const std::string before = str(v, "encoder"); // the stored one, when updating
+		// Streams send H.264; recordings take every codec.
+		const bool enc_ok = recording ? str_one_of(vin, v, "encoder", {"nvenc", "hevc", "av1", "x264", "qsv", "qsv_hevc", "qsv_av1", "amf", "amf_hevc", "amf_av1"}, e)
+					      : str_one_of(vin, v, "encoder", {"nvenc", "x264", "qsv", "amf"}, e);
 		if (!enc_ok || !int_field(vin, v, "width", video_rules::kOutputMinDim, video_rules::kMaxDim, true, e) ||
 		    !int_field(vin, v, "height", video_rules::kOutputMinDim, video_rules::kMaxDim, true, e) ||
 		    !int_field(vin, v, "fpsDivisor", 1, 4, false, e) || !int_field(vin, v, "bitrateKbps", 300, 50000, false, e) ||
 		    !int_field(vin, v, "keyintSec", 1, 10, false, e))
 			return false;
-		if (recording && (!str_one_of(vin, v, "rateControl", {"cbr", "vbr", "cqp"}, e) ||
-				  !int_field(vin, v, "cqLevel", 1, 51, false, e)))
+		if (!str_one_of(vin, v, "rateControl", {"cbr", "vbr", "cqp", "cqvbr", "lossless", "abr"}, e) ||
+		    !int_field(vin, v, "cqLevel", 1, 51, false, e))
 			return false;
 		if (has(v, "width") && has(v, "height") &&
 		    !video_rules::size_problem(num(v, "width", 0), num(v, "height", 0), false).empty()) {
@@ -229,11 +232,30 @@ bool media_fields(obs_data_t *in, obs_data_t *out, protocol::Error &e, bool reco
 		if (!recording && !str_one_of(vin, v, "encoderMode", {"shared", "own"}, e))
 			return false;
 		// Only encoders this runtime registered (NVENC registers what the GPU can encode).
-		const std::string enc = str(v, "encoder");
-		if (recording && obs_initialized() && !enc.empty() &&
-		    !obs_get_encoder_codec(EncoderManager::video_encoder_id(enc))) {
+		const std::string enc = str(v, "encoder").empty() ? "nvenc" : str(v, "encoder");
+		if (obs_initialized() && has(vin, "encoder") && enc != "nvenc" && enc != "x264" && !encoder_options::registered(enc)) {
 			fail(e, "invalid_params", "encoder_unavailable", enc);
 			return false;
+		}
+		// Settings of another encoder do not carry over.
+		if (!before.empty() && before != enc) {
+			obs_data_erase(v, "settings");
+			if (!has(vin, "rateControl"))
+				obs_data_erase(v, "rateControl");
+		}
+		const std::string rc = str(v, "rateControl");
+		if (obs_initialized() && has(vin, "rateControl") && rc != "cbr" && !encoder_options::rate_control_offered(enc, rc)) {
+			fail(e, "invalid_params", "not_in_list", rc);
+			return false;
+		}
+		if (OBSDataAutoRelease chosen = obs_data_get_obj(vin, "settings")) {
+			OBSDataAutoRelease clean = obs_data_create();
+			std::string code, message;
+			if (obs_initialized() && !encoder_options::check(enc, chosen, clean, code, message)) {
+				e = {code, message};
+				return false;
+			}
+			obs_data_set_obj(v, "settings", obs_initialized() ? clean.Get() : chosen.Get()); // replaced as a whole
 		}
 		obs_data_set_obj(out, "video", v);
 	}
@@ -279,14 +301,19 @@ EncoderProfile encoder_profile(obs_data_t *preset)
 	OBSDataAutoRelease a = obs_data_get_obj(preset, "audio");
 	EncoderProfile p;
 	const std::string enc = str(v, "encoder");
-	p.video_kind = enc == "x264" || enc == "hevc" || enc == "av1" ? enc : "nvenc";
+	p.video_kind = encoder_options::known(enc) ? enc : "nvenc";
 	p.width = static_cast<uint32_t>(num(v, "width", 1920));
 	p.height = static_cast<uint32_t>(num(v, "height", 1080));
 	p.fps_divisor = static_cast<uint32_t>(num(v, "fpsDivisor", 1));
 	p.video_bitrate_kbps = static_cast<int>(num(v, "bitrateKbps", 6000));
 	p.keyint_sec = static_cast<int>(num(v, "keyintSec", 2));
 	const std::string rc = str(v, "rateControl");
-	p.rate_control = rc == "vbr" || rc == "cqp" ? rc : "cbr";
+	p.rate_control = rc == "vbr" || rc == "cqp" || rc == "cqvbr" || rc == "lossless" || rc == "abr" ? rc : "cbr";
+	if (OBSDataAutoRelease chosen = obs_data_get_obj(v, "settings")) {
+		p.options_key = encoder_options::canonical(chosen);
+		if (!p.options_key.empty())
+			p.options_json = obs_data_get_json(chosen);
+	}
 	p.cq_level = static_cast<int>(num(v, "cqLevel", 23));
 	if (str(v, "encoderMode") == "own") // Phase 13: independent encoder for this destination
 		p.own_tag = str(preset, "id");
@@ -803,6 +830,8 @@ Destination ConfigService::recording_destination(obs_data_t *preset) const
 			d.profile.rate_control = s.rate_control;
 			d.profile.cq_level = s.cq_level;
 			d.profile.keyint_sec = s.keyint_sec;
+			d.profile.options_json = s.options_json;
+			d.profile.options_key = s.options_key;
 			d.profile.audio_bitrate_kbps = s.audio_bitrate_kbps;
 		}
 	}
@@ -1011,6 +1040,8 @@ void ConfigService::save_content_state()
 	OBSDataArrayAutoRelease scenes = obs_data_get_array(state, "scenes");
 	obs_data_set_array(doc, "sources", sources);
 	obs_data_set_array(doc, "scenes", scenes);
+	OBSDataArrayAutoRelease groups = obs_data_get_array(state, "groups"); // WP2
+	obs_data_set_array(doc, "groups", groups);
 	obs_data_set_string(doc, "currentSceneId", str(state, "currentSceneId").c_str());
 	OBSDataAutoRelease transition = obs_data_get_obj(state, "transition"); // Phase 5.5
 	if (transition)
@@ -1298,7 +1329,7 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 	}
 	if (kind == "sceneCollection") {
 		// Scenes and sources are edited by the scene editor (later phase); only the name here.
-		for (const char *k : {"sources", "scenes"})
+		for (const char *k : {"sources", "scenes", "groups"})
 			if (has(in, k)) {
 				fail(e, "rejected", "not_supported", "scene editing");
 				return false;
@@ -1379,7 +1410,7 @@ void ConfigService::changed()
 
 bool ConfigService::is_config_command(const std::string &c)
 {
-	return c.rfind("config.", 0) == 0 || c == "platform.list" || c == "preset.check" || c == "video.check" || c == "preflight.run" || c.rfind("settings.", 0) == 0 || c.rfind("workspace.", 0) == 0 ||
+	return c.rfind("config.", 0) == 0 || c == "platform.list" || c == "service.list" || c == "preset.check" || c == "video.check" || c == "preflight.run" || c.rfind("settings.", 0) == 0 || c.rfind("workspace.", 0) == 0 ||
 	       c.rfind("secret.", 0) == 0 || c == "profile.apply" || c.rfind("obs.", 0) == 0;
 }
 
@@ -1482,7 +1513,10 @@ bool ConfigService::preflight(OBSDataAutoRelease &result, protocol::Error &)
 			est_kbps += ep.video_bitrate_kbps + ep.audio_bitrate_kbps;
 			by_key[ep.video_key()].push_back(id);
 			++by_server[str(ss, "server")];
-			(ep.video_kind == "x264" ? any_x264 : any_nvenc) = true;
+			if (ep.video_kind == "x264")
+				any_x264 = true;
+			else if (encoder_options::is_nvenc(ep.video_kind))
+				any_nvenc = true;
 		}
 		OBSDataArrayAutoRelease f = platform_adapters::check(sp, has_secret_.count(id) > 0, 0, canvas_fps);
 		// Encoder availability: only encoders this runtime registered can start.
@@ -1575,6 +1609,45 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 		result = obs_data_create();
 		OBSDataArrayAutoRelease cat = platform_adapters::catalog();
 		obs_data_set_array(result, "platforms", cat);
+		return true;
+	}
+	if (c == "service.list") {
+		// The services OBS ships (rtmp-services data file). Only their RTMP(S) server addresses are offered:
+		// the address goes into our own server field, and the stream key stays with the user as before.
+		obs_module_t *module = obs_initialized() ? obs_get_module("rtmp-services") : nullptr;
+		char *path = module ? obs_find_module_file(module, "services.json") : nullptr;
+		OBSDataAutoRelease file = path ? obs_data_create_from_json_file(path) : nullptr;
+		bfree(path);
+		if (!file) {
+			err = {"not_ready", "service list not available"};
+			return false;
+		}
+		result = obs_data_create();
+		OBSDataArrayAutoRelease out = obs_data_array_create();
+		OBSDataArrayAutoRelease services = obs_data_get_array(file, "services");
+		for (size_t i = 0; i < obs_data_array_count(services); ++i) {
+			OBSDataAutoRelease s = obs_data_array_item(services, i);
+			OBSDataArrayAutoRelease servers = obs_data_get_array(s, "servers");
+			OBSDataArrayAutoRelease usable = obs_data_array_create();
+			for (size_t j = 0; j < obs_data_array_count(servers); ++j) {
+				OBSDataAutoRelease one = obs_data_array_item(servers, j);
+				const std::string url = obs_data_get_string(one, "url");
+				if (url.rfind("rtmp://", 0) != 0 && url.rfind("rtmps://", 0) != 0)
+					continue; // "auto" needs the service's own API; other protocols are not offered
+				OBSDataAutoRelease u = obs_data_create();
+				obs_data_set_string(u, "name", obs_data_get_string(one, "name"));
+				obs_data_set_string(u, "url", url.c_str());
+				obs_data_array_push_back(usable, u);
+			}
+			if (!obs_data_array_count(usable))
+				continue;
+			OBSDataAutoRelease d = obs_data_create();
+			obs_data_set_string(d, "name", obs_data_get_string(s, "name"));
+			obs_data_set_bool(d, "common", obs_data_get_bool(s, "common"));
+			obs_data_set_array(d, "servers", usable);
+			obs_data_array_push_back(out, d);
+		}
+		obs_data_set_array(result, "services", out);
 		return true;
 	}
 	if (c == "preset.check") { // read-only: findings for a stored or draft stream preset (Phase 6)

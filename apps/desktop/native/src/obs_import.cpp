@@ -1,4 +1,5 @@
 #include "obs_import.hpp"
+#include "source_filters.hpp"
 
 #include "host_log.hpp"
 #include "platform_adapters.hpp"
@@ -414,7 +415,7 @@ struct Node {
 	std::string id, name, uuid;
 	enum Kind { Input, Scene, Group } kind = Input;
 	std::string out_id; // our id once emitted ("" = not emitted / unsupported)
-	bool failed = false, busy = false, noted_group = false;
+	bool failed = false, busy = false;
 	std::string our_type;
 };
 
@@ -501,6 +502,10 @@ public:
 			if (std::find(order.begin(), order.end(), scene_nodes_[i]) == order.end())
 				obs_data_array_push_back(scenes, scenes_doc_[i]);
 		obs_data_set_array(doc, "scenes", scenes);
+		OBSDataArrayAutoRelease groups = obs_data_array_create();
+		for (auto &g : groups_doc_)
+			obs_data_array_push_back(groups, g);
+		obs_data_set_array(doc, "groups", groups);
 		const auto cur = by_name_.find(str(obs_, "current_scene"));
 		std::string current = order.front()->out_id;
 		if (cur != by_name_.end() && cur->second->kind == Node::Scene && !cur->second->out_id.empty())
@@ -745,9 +750,18 @@ private:
 			OBSDataAutoRelease fs_ = obs_data_get_obj(f, "settings");
 			OBSData copy = copy_of(fs_);
 			scrub_secrets(copy);
+			// An imported file must not name a DLL of its own choosing to be loaded.
+			bool dropped = false;
+			if (const std::string dll = obs_data_get_string(copy, "plugin_path");
+			    fid == "vst_filter" && !dll.empty() && !source_filters::vst_path_allowed(dll)) {
+				obs_data_erase(copy, "plugin_path");
+				dropped = true;
+				report_.add("filter", "manual", n.name + " / " + fname, "vst_not_listed|");
+			}
 			obs_data_set_obj(fd, "settings", copy);
 			obs_data_array_push_back(out, fd);
-			report_.add("filter", "ok", n.name + " / " + fname, fid);
+			if (!dropped)
+				report_.add("filter", "ok", n.name + " / " + fname, fid);
 		}
 		return out;
 	}
@@ -835,7 +849,8 @@ private:
 			return "";
 		}
 		n.busy = true; // nested scene cycles (a damaged or hand-made file) are cut here
-		const std::string id = next_id("scene");
+		const bool group = n.kind == Node::Group; // stays a group (WP2)
+		const std::string id = next_id(group ? "group" : "scene");
 		OBSDataAutoRelease d = obs_data_create();
 		obs_data_set_string(d, "id", id.c_str());
 		obs_data_set_string(d, "name", n.name.c_str());
@@ -861,10 +876,6 @@ private:
 					report_.add("scene", "unsupported", n.name + " / " + t->name, "scene_cycle");
 				return;
 			}
-			if (t->kind == Node::Group && !t->noted_group) {
-				t->noted_group = true;
-				report_.add("scene", "partial", t->name, "group_as_scene");
-			}
 			OBSDataAutoRelease item = convert_item(it, ref);
 			obs_data_array_push_back(items, item);
 			++kept;
@@ -872,8 +883,12 @@ private:
 		obs_data_set_array(d, "items", items);
 		n.busy = false;
 		n.out_id = id;
-		scenes_doc_.push_back(OBSData(d.Get()));
-		scene_nodes_.push_back(&n);
+		if (group) {
+			groups_doc_.push_back(OBSData(d.Get()));
+		} else {
+			scenes_doc_.push_back(OBSData(d.Get()));
+			scene_nodes_.push_back(&n);
+		}
 		report_.add("scene", skipped ? "partial" : "ok", n.name, skipped ? "items_skipped|" + std::to_string(skipped) : "items|" + std::to_string(kept));
 		return id;
 	}
@@ -902,6 +917,11 @@ private:
 		obs_data_set_obj(d, "crop", crop);
 		obs_data_set_bool(d, "visible", !has(it, "visible") || obs_data_get_bool(it, "visible"));
 		obs_data_set_bool(d, "locked", obs_data_get_bool(it, "locked"));
+		// The same names OBS writes; unknown ones are ignored when the collection is loaded.
+		for (const auto &[from, to] : {std::pair{"blend_type", "blendMode"}, std::pair{"blend_method", "blendMethod"},
+					       std::pair{"scale_filter", "scaleFilter"}})
+			if (const std::string v = str(it, from); !v.empty() && v.size() <= 16)
+				obs_data_set_string(d, to, v.c_str());
 		return d;
 	}
 
@@ -915,6 +935,7 @@ private:
 	std::set<Node *> referenced_;
 	Node *global_desktop_ = nullptr, *global_mic_ = nullptr;
 	std::vector<OBSData> sources_doc_, scenes_doc_;
+	std::vector<OBSData> groups_doc_;
 	std::vector<Node *> scene_nodes_; // parallel to scenes_doc_ (emission order)
 	int counter_ = 0;
 
@@ -1337,7 +1358,7 @@ int self_test()
 		const std::string base = strip_version(id);
 		return ok.count(base) ? id : "";
 	};
-	caps.filter_allowed = [](const std::string &id) { return id == "gain_filter" || id == "crop_filter"; };
+	caps.filter_allowed = [](const std::string &id) { return id == "gain_filter" || id == "crop_filter" || id == "vst_filter"; };
 	caps.encoder_available = [](const std::string &k) { return k == "x264" || k == "nvenc"; };
 	caps.device_exists = [](bool, const std::string &id) { return id != "gone"; };
 	caps.file_exists = [](const std::string &p) { return p.find("missing") == std::string::npos; };
@@ -1357,9 +1378,9 @@ int self_test()
 	   {"id":"scene","name":"Other","uuid":"u-other","settings":{"items":[
 	      {"name":"Color","source_uuid":"u-color","pos":{"x":1,"y":2},"scale":{"x":1,"y":1}},
 	      {"name":"Main","source_uuid":"u-main","pos":{"x":0,"y":0},"scale":{"x":1,"y":1}}]}},
-	   {"id":"group","name":"Grp","uuid":"u-grp","settings":{"items":[{"name":"Img","source_uuid":"u-img","pos":{"x":5,"y":5},"scale":{"x":1,"y":1}}]}},
+	   {"id":"group","name":"Grp","uuid":"u-grp","settings":{"items":[{"name":"Img","source_uuid":"u-img","pos":{"x":5,"y":5},"scale":{"x":1,"y":1},"blend_type":"additive"}]}},
 	   {"id":"color_source_v3","name":"Color","uuid":"u-color","settings":{"color":4278190335,"width":1920,"height":1080,"token":"SECRET"},
-	      "filters":[{"id":"crop_filter","name":"Crop","enabled":true,"settings":{"left":10}},{"id":"vst_filter","name":"VST","enabled":true,"settings":{}}]},
+	      "filters":[{"id":"crop_filter","name":"Crop","enabled":true,"settings":{"left":10}},{"id":"vst_filter","name":"VST","enabled":true,"settings":{"plugin_path":"C:/elsewhere/unknown.dll"}}]},
 	   {"id":"browser_source","name":"Web","uuid":"u-web","settings":{"url":"https://user:pw@overlay.example/widget?theme=dark&token=abc&lang=ko","width":800,"height":600}},
 	   {"id":"image_source","name":"Img","uuid":"u-img","settings":{"file":"C:/missing/logo.png"}},
 	   {"id":"ndi_source","name":"Plug","uuid":"u-plug","settings":{}},
@@ -1371,13 +1392,21 @@ int self_test()
 	GlobalAudio g;
 	const bool conv = convert_collection(doc, caps, r, g);
 	check(conv && r.collection, "collection converts");
-	check(r.scenes == 3 && r.sources == 3, "scenes (Main, Other, group as scene) and sources (color, web, image; the plugin source is left out)");
+	check(r.scenes == 2 && r.sources == 3, "scenes (Main, Other) and sources (color, web, image; the plugin source is left out)");
+	{
+		OBSDataArrayAutoRelease groups = obs_data_get_array(r.collection, "groups");
+		OBSDataAutoRelease g0 = obs_data_array_item(groups, 0);
+		OBSDataArrayAutoRelease gi = obs_data_get_array(g0, "items");
+		OBSDataAutoRelease child = obs_data_array_item(gi, 0);
+		check(obs_data_array_count(groups) == 1 && obs_data_array_count(gi) == 1 && str(child, "blendMode") == "additive",
+		      "the group stays a group, with its item's blend mode");
+	}
 	std::string all = r.collection ? obs_data_get_json(r.collection) : "";
 	check(all.find("SECRET") == std::string::npos && all.find("token") == std::string::npos, "secret-looking settings removed");
 	check(all.find("user:pw") == std::string::npos && all.find("abc") == std::string::npos &&
 		      all.find("overlay.example/widget?theme=dark&lang=ko") != std::string::npos,
 	      "user:password@ and token parameter removed from the URL, other parameters kept");
-	check(all.find("vst_filter") == std::string::npos && all.find("crop_filter") != std::string::npos, "filter allow-list");
+	check(all.find("vst_filter") != std::string::npos && all.find("unknown.dll") == std::string::npos, "VST DLL path not taken from a file");
 	check(g.has_desktop && g.has_mic && g.mic_muted && g.mic_device == "default" && std::fabs(g.desktop_db + 6.02) < 0.1,
 	      "global audio devices (missing device falls back to default), volume in dB");
 	bool missing_noted = false, plugin_noted = false, script_noted = false, shared_ok = false;

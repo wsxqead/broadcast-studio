@@ -19,7 +19,9 @@ namespace instances {
 
 struct Context {
 	std::filesystem::path settings_base; // holds instances/<name>/settings
+	std::filesystem::path data_base;     // holds instances/<name>/ (logs, web data, ...)
 	std::filesystem::path current_settings;
+	std::filesystem::path recordings_base; // a named instance records into <recordings_base>/<name>
 	std::wstring current;    // empty = the default instance
 	std::wstring base_mutex; // mutex of the default instance
 	std::wstring exe;
@@ -45,6 +47,10 @@ bool others_running(const Context &ctx);
 // copied. Stream keys are not: the new instance gets its own credential scope.
 bool create(const Context &ctx, const std::wstring &name, bool copy_current, std::string &error);
 bool launch(const Context &ctx, const std::wstring &name, std::string &error);
+// Both refuse the default instance, this one and a running one. Recordings are never moved or deleted.
+bool rename(const Context &ctx, const std::wstring &from, const std::wstring &to, std::string &error);
+// The instance's folders go to the Recycle Bin and its stored stream keys are removed.
+bool remove(const Context &ctx, const std::wstring &name, std::string &error);
 
 int self_test();
 

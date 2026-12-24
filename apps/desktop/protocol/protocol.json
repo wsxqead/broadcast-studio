@@ -48,6 +48,16 @@
     "source.remove",
     "source.rename",
     "source.duplicate",
+    "source.group",
+    "source.ungroup",
+    "source.moveToGroup",
+    "source.removeFromGroup",
+    "source.setBlend",
+    "source.copy",
+    "source.paste",
+    "source.pasteTransform",
+    "source.copyFilters",
+    "source.pasteFilters",
     "source.setLocked",
     "source.move",
     "source.getProperties",
@@ -83,9 +93,12 @@
     "transition.setProperties",
     "source.media",
     "source.mediaControl",
+    "encoder.getProperties",
     "instance.list",
     "instance.create",
     "instance.launch",
+    "instance.rename",
+    "instance.delete",
     "recording.list",
     "recording.open",
     "recording.reveal",
@@ -105,6 +118,14 @@
     "hotkey.get",
     "hotkey.set",
     "platform.list",
+    "service.list",
+    "script.list",
+    "script.add",
+    "script.remove",
+    "script.reload",
+    "script.getProperties",
+    "script.setProperties",
+    "script.pressButton",
     "preset.check",
     "video.check",
     "preflight.run",
@@ -574,7 +595,7 @@
         "itemId": "int"
       },
       "result": "{mode,snap,sceneId,itemId,canUndo,canRedo,undoLabel,redoLabel}",
-      "notes": "scene_editor.cpp:722; itemId 0 = deselect; sceneId must equal edit scene"
+      "notes": "scene_editor.cpp:722; itemId 0 = deselect; sceneId = edit scene or a group it shows"
     },
     "editor.undo": {
       "params": {},
@@ -776,6 +797,80 @@
       },
       "result": "{instances:[{name,running,current}]}"
     },
+    "encoder.getProperties": {
+      "params": {
+        "encoder": "string",
+        "rateControl": "string?",
+        "settings": "object?"
+      },
+      "result": "{properties:[...],rateControls:[{value}]}",
+      "notes": "WP2: further settings of a video encoder, from its libobs properties"
+    },
+    "source.group": {
+      "params": {"sceneId": "string", "itemIds": "array", "name": "string"},
+      "result": "{groupId,itemId}",
+      "notes": "WP2 libobs group; groups do not nest"
+    },
+    "source.ungroup": {
+      "params": {"sceneId": "string", "itemId": "int"},
+      "result": "{}",
+      "notes": "WP2 items go back into the scene"
+    },
+    "source.moveToGroup": {
+      "params": {"sceneId": "string", "groupItemId": "int", "itemId": "int"},
+      "result": "{}",
+      "notes": "WP2 "
+    },
+    "source.removeFromGroup": {
+      "params": {"sceneId": "string", "groupItemId": "int", "itemId": "int"},
+      "result": "{}",
+      "notes": "WP2 itemId = item inside the group"
+    },
+    "source.setBlend": {
+      "params": {"sceneId": "string", "itemId": "int", "mode": "string?", "method": "string?", "scaleFilter": "string?"},
+      "result": "{}",
+      "notes": "WP2 names as OBS stores them"
+    },
+    "source.copy": {
+      "params": {"sceneId": "string", "itemId": "int"},
+      "result": "{}",
+      "notes": "WP2 clipboard kept while the program runs"
+    },
+    "source.paste": {
+      "params": {"sceneId": "string", "independent": "bool"},
+      "result": "{sourceId,itemId}",
+      "notes": "WP2 reference or new source"
+    },
+    "source.pasteTransform": {
+      "params": {"sceneId": "string", "itemId": "int"},
+      "result": "{}",
+      "notes": "WP2 "
+    },
+    "source.copyFilters": {
+      "params": {"sourceId": "string"},
+      "result": "{}",
+      "notes": "WP2 "
+    },
+    "source.pasteFilters": {
+      "params": {"sourceId": "string"},
+      "result": "{}",
+      "notes": "WP2 appended"
+    },
+    "instance.rename": {
+      "params": {
+        "name": "string",
+        "newName": "string"
+      },
+      "result": "{instances:[{name,running,current}]}",
+      "notes": "not the default, this or a running instance; recordings are not moved"
+    },
+    "instance.delete": {
+      "params": {
+        "name": "string"
+      },
+      "result": "{instances:[{name,running,current}]}",
+      "notes": "folders to the Recycle Bin, stored stream keys removed; recordings are kept"
+    },
     "recording.check": {
       "params": {
         "folder": "string?"
@@ -924,6 +1019,46 @@
       "params": {},
       "result": "{platforms:[{id,name,verified,source,checked,note,serverHint,protocols,maxFps,maxHeight,keyintRecSec,audioMaxKbps,account}]}",
       "notes": "config_service.cpp:1276, platform_adapters.cpp:89"
+    },
+    "script.list": {
+      "params": {},
+      "result": "{scripts:[{id,path,loaded,description,log}]}",
+      "notes": "script_host.cpp (Lua, OBS obs-scripting)"
+    },
+    "script.add": {
+      "params": {"path": "string"},
+      "result": "{scripts:[{id,path,loaded,description,log}]}",
+      "notes": "script_host.cpp (Lua, OBS obs-scripting)"
+    },
+    "script.remove": {
+      "params": {"id": "string"},
+      "result": "{scripts:[{id,path,loaded,description,log}]}",
+      "notes": "script_host.cpp (Lua, OBS obs-scripting)"
+    },
+    "script.reload": {
+      "params": {"id": "string"},
+      "result": "{scripts:[{id,path,loaded,description,log}]}",
+      "notes": "script_host.cpp (Lua, OBS obs-scripting)"
+    },
+    "script.getProperties": {
+      "params": {"id": "string"},
+      "result": "{properties:[...]}",
+      "notes": "script_host.cpp (Lua, OBS obs-scripting)"
+    },
+    "script.setProperties": {
+      "params": {"id": "string", "settings": "object"},
+      "result": "{properties:[...]}",
+      "notes": "script_host.cpp (Lua, OBS obs-scripting)"
+    },
+    "script.pressButton": {
+      "params": {"id": "string", "name": "string"},
+      "result": "{properties:[...]}",
+      "notes": "script_host.cpp (Lua, OBS obs-scripting)"
+    },
+    "service.list": {
+      "params": {},
+      "result": "{services:[{name,common,servers:[{name,url}]}]}",
+      "notes": "config_service.cpp; RTMP/RTMPS servers of OBS rtmp-services services.json (bundled, no network)"
     },
     "preset.check": {
       "params": {

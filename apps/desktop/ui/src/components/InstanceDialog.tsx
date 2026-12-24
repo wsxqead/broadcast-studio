@@ -12,7 +12,8 @@ const POLL_MS = 1500;
 /**
  * Named instances (WP2): several copies of the program, each with its own
  * profiles, scenes, settings, stream keys, logs and recordings. This dialog
- * creates them and starts them; it never deletes anything.
+ * creates, starts, renames and deletes them. A running one cannot be renamed
+ * or deleted, and recordings are never touched.
  */
 export function InstanceDialog({ onClose }: { onClose: () => void }) {
   const { bridge } = useApp();
@@ -22,9 +23,11 @@ export function InstanceDialog({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState('');
   const [copy, setCopy] = useState(false);
   const [error, setError] = useState('');
+  const [renaming, setRenaming] = useState<{ from: string; to: string } | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   const request = useCallback(
-    (cmd: 'instance.list' | 'instance.create' | 'instance.launch', params?: Record<string, unknown>) =>
+    (cmd: 'instance.list' | 'instance.create' | 'instance.launch' | 'instance.rename' | 'instance.delete', params?: Record<string, unknown>) =>
       bridge
         .request<{ instances: InstanceInfo[] }>(cmd, params)
         .then((r) => {
@@ -49,6 +52,17 @@ export function InstanceDialog({ onClose }: { onClose: () => void }) {
     void request('instance.create', { name: name.trim(), copy }).then((ok) => ok && setName(''));
   };
 
+  const rename = () => {
+    if (!renaming?.to.trim()) return;
+    setError('');
+    void request('instance.rename', { name: renaming.from, newName: renaming.to.trim() }).then((ok) => ok && setRenaming(null));
+  };
+
+  const remove = (target: string) => {
+    setError('');
+    void request('instance.delete', { name: target }).then(() => setDeleting(null));
+  };
+
   return (
     <Dialog title={t('instance.title')} actions={<Button onClick={onClose}>{t('common.close')}</Button>}>
       <div className="cfg" data-testid="instance-dialog">
@@ -65,11 +79,52 @@ export function InstanceDialog({ onClose }: { onClose: () => void }) {
                   <Button small disabled={i.running} onClick={() => (setError(''), void request('instance.launch', { name: i.name }))}>
                     {t('instance.launch')}
                   </Button>
+                  {i.name && (
+                    <>
+                      <Button small disabled={i.running} data-testid="instance-rename" onClick={() => (setError(''), setDeleting(null), setRenaming({ from: i.name, to: i.name }))}>
+                        {t('instance.rename')}
+                      </Button>
+                      <Button small disabled={i.running} data-testid="instance-delete" onClick={() => (setError(''), setRenaming(null), setDeleting(i.name))}>
+                        {t('instance.delete')}
+                      </Button>
+                    </>
+                  )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+        {renaming && (
+          <div className="cfg-confirm">
+            <p className="small">{t('instance.renameNote', { name: renaming.from })}</p>
+            <input
+              className="ui-input grow"
+              data-testid="instance-newname"
+              aria-label={t('instance.rename')}
+              maxLength={32}
+              value={renaming.to}
+              onChange={(e) => setRenaming({ ...renaming, to: e.target.value })}
+              onKeyDown={(e) => e.key === 'Enter' && rename()}
+            />
+            <Button small data-testid="instance-rename-ok" disabled={!renaming.to.trim() || renaming.to.trim() === renaming.from} onClick={rename}>
+              {t('instance.rename')}
+            </Button>
+            <Button small onClick={() => setRenaming(null)}>
+              {t('common.cancel')}
+            </Button>
+          </div>
+        )}
+        {deleting !== null && (
+          <div className="cfg-confirm">
+            <p className="small">{t('instance.deleteNote', { name: deleting })}</p>
+            <Button small data-testid="instance-delete-ok" onClick={() => remove(deleting)}>
+              {t('instance.delete')}
+            </Button>
+            <Button small onClick={() => setDeleting(null)}>
+              {t('common.cancel')}
+            </Button>
+          </div>
+        )}
         <div className="cfg-actions">
           <input
             className="ui-input grow"

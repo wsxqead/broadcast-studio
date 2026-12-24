@@ -80,7 +80,11 @@ public:
 	// {desktop: state|null, mic: state|null} of the global channels (for the audio preset).
 	obs_data_t *global_audio_state() const;
 	// Recording folder (UTF-8). Empty = the default folder (--recordings / run folder).
-	void set_recording_folder(const std::string &folder) { recording_folder_ = folder; }
+	void set_recording_folder(const std::string &folder)
+	{
+		recording_folder_ = folder;
+		Remuxer::remove_leftovers(recording_folder());
+	}
 	// The first file is named with strftime, split and replay files by libobs, whose formatter also knows
 	// "%mm", "%MM" and "%YY": a letter that would form one of those is kept apart so both read the pattern alike.
 	static std::string safe_pattern(std::string p)
@@ -174,6 +178,7 @@ private:
 	void emit_audio_list(); // audio.devicesChanged: channels + devices
 	void emit_state_changes();
 	void emit_scene_changed();
+	void record_layout(const std::string &scene, const char *label, obs_data_t *before); // undo step
 	void emit_source_changed(const std::string &scene_id, int64_t item_id);
 	void emit_audio_changed(const std::string &id);
 	void emit_output_list();

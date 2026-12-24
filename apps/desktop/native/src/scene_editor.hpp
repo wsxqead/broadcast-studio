@@ -25,6 +25,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 class SceneEditor {
@@ -72,6 +73,16 @@ public:
 	void after_scene_change();      // drop a selection that no longer exists
 	void reset();                   // collection reloaded / shutdown: selection, history, refs
 
+	// Undo of operations the editor does not do itself (group, ungroup, blending).
+	struct Blend {
+		std::string mode, method, scale;
+	};
+	void record_layout(const std::string &scene, const std::string &label, OBSData before, OBSData after);
+	void record_blend(const std::string &scene, int64_t item, const Blend &before, const Blend &after);
+	Blend blend_of(const std::string &scene, int64_t item) const;
+	// Called after undo/redo rebuilt the items of a scene (the source list must be read again).
+	void set_layout_callback(std::function<void()> fn) { layout_changed_ = std::move(fn); }
+
 	// libobs graphics thread (preview display callback).
 	void draw(const View &view);
 
@@ -84,21 +95,33 @@ public:
 private:
 	enum class Mode { Edit, Interact };
 	enum class DragKind { None, Move, Resize, Crop, Rotate };
+	// Where one item was. A change inside a group moves the group too (libobs resizes it around its items),
+	// so history keeps the group and all its items together.
+	struct Placement {
+		std::string scene;
+		int64_t item = 0;
+		item_transform::State state;
+	};
 	struct Drag {
 		DragKind kind = DragKind::None;
 		std::string scene;
 		int64_t item = 0;
 		item_transform::State start;
 		uint32_t sw = 0, sh = 0;
-		item_transform::Vec start_ptr;
+		item_transform::Vec start_ptr, start_canvas; // in the item's own space / on the canvas
+		std::vector<Placement> before;
+		std::vector<OBSSceneItem> groups; // group items whose resizing waits until the drag ends
 		double hu = 0, hv = 0;    // handle (resize/crop)
 		double angle0 = 0;        // rotate: pointer angle at start (degrees)
 		bool moved = false;
 	};
 	struct Entry {
+		enum class Kind { Transform, Blend, Layout } kind = Kind::Transform;
 		std::string scene;
 		int64_t item = 0;
-		item_transform::State before, after;
+		std::vector<Placement> before, after;
+		Blend blend_before, blend_after;
+		OBSData layout_before, layout_after;
 		std::string label;
 		uint64_t at_ms = 0;
 	};
@@ -111,6 +134,7 @@ private:
 		int64_t selected = 0;
 		int64_t hover = 0;
 		bool edit = true;
+		OBSWeakSource group; // the selected item is inside this group of the scene
 		std::vector<Guide> guides;
 	};
 	struct Hit {
@@ -122,11 +146,19 @@ private:
 	obs_sceneitem_t *item(const std::string &scene, int64_t id) const;
 	std::vector<int64_t> items_at(double x, double y) const; // visible, top first
 	Hit handle_at(const Input &in) const;
-	void select(int64_t item);
+	void select(int64_t item, const std::string &group = {});
+	std::string target() const { return group_.empty() ? scene_ : group_; } // where selected_/hover_ live
+	obs_sceneitem_t *group_item(const std::string &group) const;           // the group's item in scene_
+	// Item space <-> canvas (identity outside a group).
+	item_transform::Box on_canvas(const item_transform::Box &b) const;
+	item_transform::Vec to_item_space(item_transform::Vec p) const;
+	std::vector<Placement> capture(const std::string &scene, int64_t item) const;
+	bool restore(const std::vector<Placement> &placements);
+	void changed(const std::string &scene, int64_t item, const std::vector<Placement> &before, const std::string &label);
+	void push(Entry e);
 	void publish();     // overlay data for the graphics thread
 	void emit_state();  // editor.state when it changed
 	void emit_transform(const std::string &scene, int64_t item);
-	void commit(const Entry &e); // history + events + save
 	bool apply_entry(const Entry &e, bool forward);
 	bool step(bool redo); // undo (false) or redo (true); entries of removed items are skipped
 	bool canvas(uint32_t &w, uint32_t &h) const;
@@ -137,10 +169,11 @@ private:
 
 	SceneCatalog &scenes_;
 	EmitFn emit_;
-	std::function<void()> changed_;
+	std::function<void()> changed_, layout_changed_;
 	Mode mode_ = Mode::Edit;
 	bool snap_ = true;
 	std::string scene_; // scene of the selection (the program scene)
+	std::string group_; // the selection is inside this group (empty: a direct item of scene_)
 	int64_t selected_ = 0;
 	int64_t hover_ = 0;
 	Drag drag_;

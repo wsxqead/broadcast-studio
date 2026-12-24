@@ -24,7 +24,7 @@ const std::vector<std::string> &commands()
 		// Phase 5.2: scenes and sources
 		"scene.create",     "scene.remove",     "scene.rename",      "scene.duplicate", "scene.move",
 		"source.types",     "source.listAll",   "source.create",     "source.addExisting", "source.remove",
-		"source.rename",    "source.duplicate", "source.setLocked",  "source.move",     "source.getProperties",
+		"source.rename",    "source.duplicate", "source.group", "source.ungroup", "source.moveToGroup", "source.removeFromGroup", "source.setBlend", "source.copy", "source.paste", "source.pasteTransform", "source.copyFilters", "source.pasteFilters", "source.setLocked",  "source.move",     "source.getProperties",
 		"source.setProperties", "source.pressButton", "dialog.openFile", "diag.log",
 		// Phase 5.3: preview editor
 		"editor.set",       "editor.select",    "editor.undo",       "editor.redo",     "source.getTransform",
@@ -34,7 +34,7 @@ const std::vector<std::string> &commands()
 		"filter.update",    "recording.check", "recording.pause", "recording.resume", "recording.split", "recording.remux",
 		"replay.start", "replay.stop", "replay.save",
 		"transition.getProperties", "transition.setProperties", "source.media", "source.mediaControl",
-		"instance.list", "instance.create", "instance.launch",
+		"encoder.getProperties", "instance.list", "instance.create", "instance.launch", "instance.rename", "instance.delete",
 		// Phase 16: recording files
 		"recording.list",   "recording.open",   "recording.reveal",  "recording.openFolder",
 		// Phase 5.5: browser docks, workspaces, scene transitions, keyboard shortcuts
@@ -42,7 +42,9 @@ const std::vector<std::string> &commands()
 		"dock.navigate",    "dock.setBounds",   "dock.clearData",    "dock.diag",       "workspace.switch",
 		"transition.list",  "transition.set",   "hotkey.get",        "hotkey.set",
 		// Phase 6: platform adapters
-		"platform.list",    "preset.check",    "video.check",     "preflight.run",
+		"platform.list",    "service.list",    
+		"script.list",      "script.add",      "script.remove",   "script.reload",
+		"script.getProperties", "script.setProperties", "script.pressButton","preset.check",    "video.check",     "preflight.run",
 		// Phase 6.1: studio mode
 		"studio.get",       "studio.set",       "studio.setPreview", "studio.transition",
 		// Phase 6.2: OBS settings import

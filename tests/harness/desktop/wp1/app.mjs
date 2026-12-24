@@ -47,7 +47,9 @@ export async function launch(dataDir, { args = ['--dev-template'], port = 9223 }
   });
   const app = { proc, pid: proc.pid, exit: null };
   proc.on('exit', (c) => { app.exit = c; });
-  const targets = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === 'page' && t.url.startsWith('https://app.'));
+  // With --dev-url the page comes from that dev server instead of the packaged UI.
+  const home = args.includes('--dev-url') ? args[args.indexOf('--dev-url') + 1] : 'https://app.';
+  const targets = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === 'page' && t.url.startsWith(home));
   let main;
   for (let i = 0; i < 80 && !main; i++) {
     await sleep(500);

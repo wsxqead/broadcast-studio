@@ -12,7 +12,7 @@ import { StudioControls, StudioStatus } from './StudioBar';
 import { Panel } from './ui/Panel';
 import { Tooltip } from './ui/Tooltip';
 
-type EditorOp = 'move' | 'resize' | 'crop' | 'rotate' | 'nudge' | 'transform';
+type EditorOp = 'move' | 'resize' | 'crop' | 'rotate' | 'nudge' | 'transform' | 'group' | 'ungroup' | 'moveToGroup' | 'removeFromGroup' | 'blend';
 
 /**
  * Reserves the rectangle where the native GPU preview window is placed.
@@ -87,8 +87,11 @@ export function PreviewArea() {
 
   // Preview editor (Phase 5.3): the selection is the host's (editor.state).
   const ed = state.editor;
-  const sceneId = state.sources?.sceneId ?? '';
-  const selected = ed && ed.sceneId === sceneId ? (state.sources?.items.find((i) => i.itemId === ed.itemId) ?? null) : null;
+  // The selection is in the program scene, or inside one of its groups (then ed.sceneId is the group).
+  const listed = state.sources?.items ?? [];
+  const pool = ed && ed.sceneId === state.sources?.sceneId ? listed : (listed.find((i) => i.isGroup && i.sourceId === ed?.sceneId)?.children ?? []);
+  const selected = ed ? (pool.find((i) => i.itemId === ed.itemId) ?? null) : null;
+  const sceneId = selected && ed ? ed.sceneId : (state.sources?.sceneId ?? '');
   const opLabel = (op: string) =>
     (TRANSFORM_ACTIONS as readonly string[]).includes(op) ? t(`transform.action.${op as TransformAction}`) : t(`editor.op.${op as EditorOp}`);
   const transformItems: MenuItem[] = selected

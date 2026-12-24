@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { MediaControls } from './MediaControls';
 import { useApp } from '../app/context';
-import { useT } from '../i18n';
+import { useT, type MessageKey } from '../i18n';
+import { Button } from './ui/Button';
+import { Dialog } from './ui/Dialog';
 import type { SceneItem } from '../protocol/types';
 import { AddSourceDialog } from './AddSourceDialog';
 import { DEV_SHOT_EVENT } from '../app/devEvents';
@@ -11,7 +13,17 @@ import { ContextMenu, type MenuItem } from './ui/Menu';
 import { Panel } from './ui/Panel';
 import { ConfirmDialog, NameDialog } from './ui/Prompt';
 
-type SourceDialog = { kind: 'add' } | { kind: 'rename' | 'remove' | 'copy'; item: SceneItem } | null;
+type SourceDialog =
+  | { kind: 'add' }
+  | { kind: 'rename' | 'remove' | 'copy' | 'blend'; item: SceneItem; group?: SceneItem }
+  | { kind: 'group'; ids: number[] }
+  | null;
+
+const BLEND = {
+  mode: ['normal', 'additive', 'subtract', 'screen', 'multiply', 'lighten', 'darken'],
+  method: ['default', 'srgb_off'],
+  scaleFilter: ['disable', 'point', 'bicubic', 'bilinear', 'lanczos', 'area'],
+} as const;
 
 /**
  * Items of the program scene (top first, as libobs reports them). Every
@@ -31,7 +43,9 @@ export function SourcePanel() {
     [bridge, sceneId],
   );
   const [dialog, setDialog] = useState<SourceDialog>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; item: SceneItem } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; item: SceneItem; group?: SceneItem } | null>(null);
+  // Ctrl+click adds items to the selection (for grouping); a plain click clears it.
+  const [extra, setExtra] = useState<number[]>([]);
   const ready = state.engineReady && !!src;
   const selected = items.find((i) => i.itemId === selectedId) ?? null; // gone after a scene change or removal
   const index = selected ? items.indexOf(selected) : -1;
@@ -56,15 +70,49 @@ export function SourcePanel() {
   const move = (it: SceneItem, to: number) => {
     if (to >= 0 && to < items.length) void run('source.move', { sceneId, itemId: it.itemId, index: to });
   };
+  const paste = (independent: boolean) => void run('source.paste', { sceneId, independent });
+  const groups = items.filter((g) => g.isGroup);
+  // The items that "group" would take: the Ctrl+click selection plus the given one.
+  const groupable = (it: SceneItem) => [...new Set([it.itemId, ...extra, ...(selectedId ? [selectedId] : [])])].filter((id) => items.some((x) => x.itemId === id && !x.isGroup));
+
+  // An item inside a group: its commands name the group as the scene.
+  const childMenu = (it: SceneItem, group: SceneItem): MenuItem[] => {
+    const inGroup = { sceneId: group.sourceId, itemId: it.itemId };
+    return [
+      { label: t('sources.properties'), onSelect: () => editSource(it.sourceId), disabled: it.isScene },
+      { label: t('sources.filters'), onSelect: () => openFilters(it.sourceId), disabled: it.isScene },
+      { label: t('transform.edit'), onSelect: () => editTransform(group.sourceId, it.itemId) },
+      { label: t('sources.rename'), onSelect: () => setDialog({ kind: 'rename', item: it, group }) },
+      { label: t('sources.blend'), onSelect: () => setDialog({ kind: 'blend', item: it, group }) },
+      { label: t('sources.copy'), onSelect: () => void run('source.copy', inGroup), separator: true },
+      { label: it.visible ? t('sources.hide') : t('sources.show'), onSelect: () => void run('source.setVisible', { ...inGroup, visible: !it.visible }) },
+      { label: t('sources.outOfGroup'), onSelect: () => void run('source.removeFromGroup', { sceneId, groupItemId: group.itemId, itemId: it.itemId }), separator: true },
+      { label: t('sources.remove'), onSelect: () => setDialog({ kind: 'remove', item: it, group }) },
+    ];
+  };
   const menuItems = (it: SceneItem): MenuItem[] => {
     const i = items.indexOf(it);
+    const at = { sceneId, itemId: it.itemId };
     return [
       { label: t('sources.properties'), onSelect: () => editSource(it.sourceId), disabled: it.isScene },
       { label: t('sources.filters'), onSelect: () => openFilters(it.sourceId), disabled: it.isScene },
       { label: t('transform.edit'), onSelect: () => editTransform(sceneId, it.itemId) },
       { label: t('sources.rename'), onSelect: () => setDialog({ kind: 'rename', item: it }) },
       { label: t('sources.duplicateRef'), onSelect: () => void run('source.duplicate', { sceneId, itemId: it.itemId, independent: false }), separator: true },
-      { label: t('sources.duplicateCopy'), onSelect: () => setDialog({ kind: 'copy', item: it }), disabled: it.isScene },
+      { label: t('sources.duplicateCopy'), onSelect: () => setDialog({ kind: 'copy', item: it }), disabled: it.isScene || it.isGroup },
+      { label: t('sources.copy'), onSelect: () => void run('source.copy', at), separator: true },
+      { label: t('sources.pasteRef'), onSelect: () => paste(false), disabled: !src?.canPaste },
+      { label: t('sources.pasteCopy'), onSelect: () => paste(true), disabled: !src?.canPaste },
+      { label: t('sources.pasteTransform'), onSelect: () => void run('source.pasteTransform', at), disabled: !src?.canPaste },
+      { label: t('sources.copyFilters'), onSelect: () => void run('source.copyFilters', { sourceId: it.sourceId }), disabled: it.isScene || it.isGroup },
+      { label: t('sources.pasteFilters'), onSelect: () => void run('source.pasteFilters', { sourceId: it.sourceId }), disabled: it.isScene || it.isGroup },
+      { label: t('sources.blend'), onSelect: () => setDialog({ kind: 'blend', item: it }), separator: true },
+      ...(it.isGroup
+        ? [{ label: t('sources.ungroup'), onSelect: () => void run('source.ungroup', at) }]
+        : [
+            { label: t('sources.group'), onSelect: () => setDialog({ kind: 'group', ids: groupable(it) }) },
+            ...groups.map((g) => ({ label: t('sources.intoGroup', { name: g.name }), onSelect: () => void run('source.moveToGroup', { sceneId, groupItemId: g.itemId, itemId: it.itemId }) })),
+          ]),
       {
         label: it.visible ? t('sources.hide') : t('sources.show'),
         onSelect: () => void run('source.setVisible', { sceneId, itemId: it.itemId, visible: !it.visible }),
@@ -95,67 +143,100 @@ export function SourcePanel() {
     </span>
   );
 
+  // Ctrl+C / Ctrl+V on the list: copy the selected item, paste another reference to it.
+  const keys = (e: React.KeyboardEvent) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    if (e.key.toLowerCase() === 'c' && selected) void run('source.copy', { sceneId, itemId: selected.itemId });
+    else if (e.key.toLowerCase() === 'v' && src?.canPaste) paste(false);
+    else return;
+    e.preventDefault();
+  };
+
+  const row = (it: SceneItem, group?: SceneItem) => {
+    const where = group ? group.sourceId : sceneId;
+    const marked = group
+      ? state.editor?.sceneId === group.sourceId && state.editor.itemId === it.itemId
+      : it.itemId === selectedId || extra.includes(it.itemId);
+    // A group's item is selected in the group, so the preview shows its handles.
+    const selectChild = () => void bridge.request('editor.select', { sceneId: where, itemId: it.itemId }).catch(() => undefined);
+    return (
+      <li
+        key={`${where}:${it.itemId}`}
+        className={`source${group ? ' source--child' : ''}${it.visible ? '' : ' source--hidden'}${marked ? ' source--selected' : ''}`}
+        tabIndex={0}
+        onClick={(e) => {
+          if (group) {
+            setExtra([]);
+            selectChild();
+            return;
+          }
+          if (e.ctrlKey && selectedId && it.itemId !== selectedId) {
+            setExtra((x) => (x.includes(it.itemId) ? x.filter((y) => y !== it.itemId) : [...x, it.itemId]));
+            return;
+          }
+          setExtra([]);
+          setSelectedId(it.itemId);
+        }}
+        onDoubleClick={() => !it.isScene && !it.isGroup && editSource(it.sourceId)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (group) selectChild();
+          else setSelectedId(it.itemId);
+          setMenu({ x: e.clientX, y: e.clientY, item: it, group });
+        }}
+      >
+        <div className="source__text">
+          <span className="source__name">{it.name}</span>
+          <span className="source__type small muted">
+            {it.isGroup ? t('sources.isGroup') : it.isScene ? t('sources.nestedScene') : it.typeName}
+            {it.hasAudio && !it.isScene && !it.isGroup && (
+              <>
+                {' '}
+                <Badge>{t('sources.audioOnly')}</Badge>
+              </>
+            )}
+            {it.uses > 1 && (
+              <>
+                {' '}
+                <span title={t('sources.sharedHint', { n: it.uses })}>
+                  <Badge>{t('sources.shared', { n: it.uses })}</Badge>
+                </span>
+              </>
+            )}
+          </span>
+        </div>
+        <IconButton
+          icon={it.locked ? 'lock' : 'unlock'}
+          label={`${it.locked ? t('sources.unlock') : t('sources.lock')} — ${t('sources.lockedHint')}`}
+          small
+          active={it.locked}
+          onClick={(e) => {
+            e.stopPropagation();
+            void run('source.setLocked', { sceneId: where, itemId: it.itemId, locked: !it.locked });
+          }}
+        />
+        <IconButton
+          icon={it.visible ? 'eye' : 'eye-off'}
+          label={it.visible ? t('sources.hide') : t('sources.show')}
+          small
+          active={it.visible}
+          onClick={(e) => {
+            e.stopPropagation();
+            void run('source.setVisible', { sceneId: where, itemId: it.itemId, visible: !it.visible });
+          }}
+        />
+      </li>
+    );
+  };
+
   return (
     <Panel title={t('sources.title')} className="area-sources" actions={actions}>
       {ready && selected && !selected.isScene && <MediaControls key={selected.sourceId} sourceId={selected.sourceId} />}
       {ready && items.length === 0 && <p className="small muted">{t('sources.empty')}</p>}
-      <ul className="list" data-testid="source-list">
-        {items.map((it) => (
-          <li
-            key={it.itemId}
-            className={`source${it.visible ? '' : ' source--hidden'}${it.itemId === selectedId ? ' source--selected' : ''}`}
-            onClick={() => setSelectedId(it.itemId)}
-            onDoubleClick={() => !it.isScene && editSource(it.sourceId)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setSelectedId(it.itemId);
-              setMenu({ x: e.clientX, y: e.clientY, item: it });
-            }}
-          >
-            <div className="source__text">
-              <span className="source__name">{it.name}</span>
-              <span className="source__type small muted">
-                {it.isScene ? t('sources.nestedScene') : it.typeName}
-                {it.hasAudio && !it.isScene && (
-                  <>
-                    {' '}
-                    <Badge>{t('sources.audioOnly')}</Badge>
-                  </>
-                )}
-                {it.uses > 1 && (
-                  <>
-                    {' '}
-                    <span title={t('sources.sharedHint', { n: it.uses })}>
-                      <Badge>{t('sources.shared', { n: it.uses })}</Badge>
-                    </span>
-                  </>
-                )}
-              </span>
-            </div>
-            <IconButton
-              icon={it.locked ? 'lock' : 'unlock'}
-              label={`${it.locked ? t('sources.unlock') : t('sources.lock')} — ${t('sources.lockedHint')}`}
-              small
-              active={it.locked}
-              onClick={(e) => {
-                e.stopPropagation();
-                void run('source.setLocked', { sceneId, itemId: it.itemId, locked: !it.locked });
-              }}
-            />
-            <IconButton
-              icon={it.visible ? 'eye' : 'eye-off'}
-              label={it.visible ? t('sources.hide') : t('sources.show')}
-              small
-              active={it.visible}
-              onClick={(e) => {
-                e.stopPropagation();
-                void run('source.setVisible', { sceneId, itemId: it.itemId, visible: !it.visible });
-              }}
-            />
-          </li>
-        ))}
+      <ul className="list" data-testid="source-list" onKeyDown={keys}>
+        {items.flatMap((it) => [row(it), ...(it.children ?? []).map((child) => row(child, it))])}
       </ul>
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.item)} onClose={() => setMenu(null)} />}
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.group ? childMenu(menu.item, menu.group) : menuItems(menu.item)} onClose={() => setMenu(null)} />}
       {dialog?.kind === 'add' && (
         <AddSourceDialog
           sceneId={sceneId}
@@ -183,15 +264,51 @@ export function SourcePanel() {
           onCancel={() => setDialog(null)}
         />
       )}
+      {dialog?.kind === 'group' && (
+        <NameDialog
+          title={t('sources.group')}
+          initial={t('sources.groupName')}
+          onSubmit={(name) => {
+            setExtra([]);
+            return run('source.group', { sceneId, itemIds: dialog.ids.map((itemId) => ({ itemId })), name });
+          }}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'blend' && (() => {
+        // Current values from the list, so the dialog follows what libobs reports.
+        const list = dialog.group ? (items.find((g) => g.itemId === dialog.group?.itemId)?.children ?? []) : items;
+        const it = list.find((x) => x.itemId === dialog.item.itemId) ?? dialog.item;
+        const where = dialog.group?.sourceId ?? sceneId;
+        const value = { mode: it.blendMode, method: it.blendMethod, scaleFilter: it.scaleFilter };
+        return (
+          <Dialog title={t('sources.blend')} actions={<Button onClick={() => setDialog(null)}>{t('common.close')}</Button>}>
+            <div className="cfg" data-testid="blend-dialog">
+              {(Object.keys(BLEND) as (keyof typeof BLEND)[]).map((key) => (
+                <label className="cfg-field" key={key}>
+                  <span className="cfg-field__label small muted">{t(`blend.${key}` as MessageKey)}</span>
+                  <select data-testid={`blend-${key}`} value={value[key]} onChange={(e) => void run('source.setBlend', { sceneId: where, itemId: it.itemId, [key]: e.target.value })}>
+                    {BLEND[key].map((v) => (
+                      <option key={v} value={v}>
+                        {t(`blend.${key}.${v}` as MessageKey)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+          </Dialog>
+        );
+      })()}
       {dialog?.kind === 'remove' && (
         <ConfirmDialog
           title={t('sources.removeTitle')}
           confirmLabel={t('sources.remove')}
-          onConfirm={() => run('source.remove', { sceneId, itemId: dialog.item.itemId })}
+          onConfirm={() => run('source.remove', { sceneId: dialog.group?.sourceId ?? sceneId, itemId: dialog.item.itemId })}
           onCancel={() => setDialog(null)}
         >
           <p>{t('sources.removeBody', { name: dialog.item.name })}</p>
-          {!dialog.item.isScene && (
+          {!dialog.item.isScene && !dialog.item.isGroup && (
             <p className="small muted">{dialog.item.uses > 1 ? t('sources.removeShared', { n: dialog.item.uses }) : t('sources.removeLast')}</p>
           )}
         </ConfirmDialog>

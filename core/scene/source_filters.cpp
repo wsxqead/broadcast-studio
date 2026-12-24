@@ -3,6 +3,10 @@
 #include "host_log.hpp"
 
 #include <algorithm>
+#include <cwchar>
+#include <cwctype>
+#include <filesystem>
+#include <utility>
 
 namespace source_filters {
 namespace {
@@ -11,8 +15,9 @@ namespace {
 // plugins/obs-filters). Video: opacity is part of color correction
 // ("opacity"), crop and padding is crop_filter, image mask/blend is
 // mask_filter_v2, LUT is clut_filter, render delay gpu_delay, lip-sync delay
-// async_delay_filter (async sources only). Not offered: VST (loads outside
-// DLLs) and the NVIDIA effects (need NVIDIA's SDKs).
+// async_delay_filter (async sources only). VST 2.x (obs-vst) runs DLLs inside this process: only those in
+// the standard VST folders (the plugin's own list) can be chosen. Not offered: the NVIDIA effects (need
+// NVIDIA's SDKs).
 struct Entry {
 	const char *id;
 	Kind kind;
@@ -27,6 +32,7 @@ constexpr Entry kTypes[] = {
 	{"luma_key_filter_v2", Kind::Video}, {"clut_filter", Kind::Video},             {"scroll_filter", Kind::Video},
 	{"gpu_delay", Kind::Video},          {"async_delay_filter", Kind::Video},      {"hdr_tonemap_filter", Kind::Video},
 	{"basic_eq_filter", Kind::Audio},    {"upward_compressor_filter", Kind::Audio}, {"invert_polarity_filter", Kind::Audio},
+	{"vst_filter", Kind::Audio},
 };
 
 const Entry *entry(const std::string &id)
@@ -110,6 +116,32 @@ std::vector<FilterInfo> filters(obs_source_t *source)
 		},
 		&out);
 	return out;
+}
+
+// The folders obs-vst lists (obs-vst.cpp fill_out_plugins), which only an administrator can write to.
+bool vst_path_allowed(const std::string &path)
+{
+	namespace fs = std::filesystem;
+	const auto folded = [](const fs::path &p) {
+		std::wstring s = p.lexically_normal().make_preferred().wstring();
+		std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+		return s;
+	};
+	const std::wstring file = folded(fs::u8path(path));
+	static const std::pair<const wchar_t *, const wchar_t *> kFolders[] = {
+		{L"ProgramFiles", L"Steinberg\\VstPlugins"},       {L"ProgramFiles", L"VSTPlugins"},
+		{L"CommonProgramFiles", L"Steinberg\\Shared Components"}, {L"CommonProgramFiles", L"VST2"},
+		{L"CommonProgramFiles", L"Steinberg\\VST2"},        {L"CommonProgramFiles", L"VSTPlugins"},
+	};
+	for (const auto &[variable, sub] : kFolders) {
+		const wchar_t *root = _wgetenv(variable);
+		if (!root || !*root)
+			continue;
+		const std::wstring folder = folded(fs::path(root) / sub) + L'\\';
+		if (file.size() > folder.size() && file.compare(0, folder.size(), folder) == 0)
+			return true;
+	}
+	return false;
 }
 
 obs_source_t *find_filter(obs_source_t *source, const std::string &name)
@@ -221,6 +253,7 @@ obs_data_array_t *save_filters(obs_source_t *source)
 		obs_data_set_string(d, "type", info.type.c_str());
 		obs_data_set_string(d, "name", info.name.c_str());
 		obs_data_set_bool(d, "enabled", info.enabled);
+		obs_source_save(f); // some filters (VST) write their state into the settings only when asked
 		OBSDataAutoRelease settings = obs_source_get_settings(f);
 		obs_data_set_obj(d, "settings", settings);
 		obs_data_array_push_back(arr, d);
@@ -240,6 +273,12 @@ void load_filters(obs_source_t *source, obs_data_array_t *arr)
 		}
 		OBSDataAutoRelease settings = obs_data_get_obj(d, "settings");
 		OBSDataAutoRelease copy = obs_data_create_from_json(settings ? obs_data_get_json(settings) : "{}");
+		// A stored or restored file must not get a DLL of its own choosing loaded into the program.
+		if (const std::string dll = obs_data_get_string(copy, "plugin_path");
+		    type == "vst_filter" && !dll.empty() && !vst_path_allowed(dll)) {
+			obs_data_erase(copy, "plugin_path");
+			host_log::info("filters: '%s': plugin outside the VST folders not loaded", name.c_str());
+		}
 		OBSSourceAutoRelease f = obs_source_create(type.c_str(), name.c_str(), copy, nullptr);
 		if (!f)
 			continue;
@@ -256,14 +295,20 @@ int self_test()
 		if (!ok)
 			++failures;
 	};
-	check(filter_type_allowed("gain_filter") && filter_type_allowed("color_filter_v2") && !filter_type_allowed("vst_filter") &&
+	check(filter_type_allowed("gain_filter") && filter_type_allowed("color_filter_v2") && !filter_type_allowed("nvidia_audiofx_filter") &&
 		      !filter_type_allowed("color_filter"), // the obsolete v1 id is not offered
 	      "allow-list (versioned ids only)");
+	const wchar_t *common = _wgetenv(L"CommonProgramFiles");
+	const std::string root = common ? std::filesystem::path(common).string() : "";
+	check(vst_path_allowed(root + "\\VST2\\a.dll") && vst_path_allowed(root + "/vstplugins/sub/a.dll") &&
+		      !vst_path_allowed(root + "\\VST2\\..\\..\\a.dll") && !vst_path_allowed("C:\\elsewhere\\a.dll") &&
+		      !vst_path_allowed(root + "\\VST2x\\a.dll") && !vst_path_allowed(""),
+	      "VST plugins only from the standard folders");
 	// (libobs is not started in --selftest: only the table, no display names.)
 	size_t audio = 0, video = 0;
 	for (const auto &e : kTypes)
 		(e.kind == Kind::Video ? video : audio) += 1;
-	check(audio == 9 && video == 13, "9 audio and 13 video filter types");
+	check(audio == 10 && video == 13, "10 audio and 13 video filter types");
 	return failures;
 }
 

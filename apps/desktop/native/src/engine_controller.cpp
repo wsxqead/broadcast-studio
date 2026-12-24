@@ -1,3 +1,5 @@
+#include "cef_switches.hpp"
+#include "encoder_options.hpp"
 #include "engine_controller.hpp"
 
 #include "host_log.hpp"
@@ -34,7 +36,8 @@ const char *kind_of(const std::string &type)
 // are data, not UI layout; the UI shows whatever the engine reports.
 constexpr const char *kModules[] = {"image-source",  "nv-filters",   "obs-ffmpeg",   "obs-filters", "obs-nvenc",
 				    "obs-outputs",   "obs-qsv11",    "obs-text",     "obs-transitions", "obs-x264",
-				    "rtmp-services", "text-freetype2", "win-capture", "win-dshow",   "win-wasapi"};
+				    "rtmp-services", "text-freetype2", "win-capture", "win-dshow",   "win-wasapi",
+				    "decklink",     "aja"}; // capture cards: list no device without their drivers
 
 void place(obs_sceneitem_t *item, float x, float y, float scale)
 {
@@ -79,12 +82,19 @@ EngineController::~EngineController()
 bool EngineController::start(const EngineConfig &config, const ContentSpec &content)
 {
 	config_ = config;
+	editor_.set_layout_callback([this]() { emit_scene_changed(); }); // after undo/redo of group and blend steps
 	std::vector<std::string> modules(std::begin(kModules), std::end(kModules));
+	if (config_.qt_app) // VST 2.x filter; its plugin windows are Qt windows
+		modules.push_back("obs-vst");
 	// The browser source needs the full runtime (CEF + Qt DLLs). Load it only
 	// when the runtime has the page helper process next to the module.
 	const bool browser_files = std::filesystem::exists("../../core/obs-browser/obs-browser-page.exe");
-	if (config_.browser && browser_files)
+	if (config_.browser && browser_files) {
 		modules.push_back("obs-browser");
+		const std::wstring libcef = std::filesystem::absolute("../../core/obs-browser/libcef.dll").wstring();
+		if (!cef_switches::apply(libcef))
+			host_log::error("engine: the browser component's background requests could not be turned off");
+	}
 	host_log::info("engine: browser source %s", config_.browser && browser_files ? "enabled" : "not available");
 
 	video_ = content.video;
@@ -107,6 +117,7 @@ bool EngineController::start(const EngineConfig &config, const ContentSpec &cont
 	output_blocked_ = content.output_blocked;
 	add_recording_sessions(content.recording);
 	recording_pattern_ = content.recording_pattern;
+	Remuxer::remove_leftovers(recording_folder());
 	seen_.clear();
 	for (const auto &id : streams_.ids())
 		seen_[id] = {};
@@ -310,6 +321,7 @@ bool EngineController::apply(const ContentSpec &content, std::string &error)
 	output_blocked_ = content.output_blocked;
 	add_recording_sessions(content.recording);
 	recording_pattern_ = content.recording_pattern;
+	Remuxer::remove_leftovers(recording_folder());
 	seen_.clear();
 	for (const auto &id : streams_.ids())
 		seen_[id] = {};
@@ -386,6 +398,8 @@ bool EngineController::mutates_collection(const std::string &cmd)
 					    "scene.create",     "scene.remove",      "scene.rename",      "scene.duplicate",
 					    "scene.move",       "source.create",     "source.addExisting", "source.remove",
 					    "source.rename",    "source.duplicate",  "source.setLocked",  "source.move",
+					    "source.group",     "source.ungroup",    "source.moveToGroup", "source.removeFromGroup",
+					    "source.setBlend",  "source.paste",      "source.pasteTransform", "source.pasteFilters",
 					    "source.setProperties", "source.setTransform", "source.transformAction",
 					    "editor.undo",      "editor.redo",       "audio.setAdvanced", "filter.add",
 					    "filter.remove",    "filter.update",     "transition.set",
@@ -541,6 +555,10 @@ static obs_data_t *item_json(const SceneItemInfo &i)
 	obs_data_set_string(it, "sourceId", i.source_id.c_str());
 	obs_data_set_bool(it, "locked", i.locked);
 	obs_data_set_bool(it, "isScene", i.is_scene);
+	obs_data_set_bool(it, "isGroup", i.is_group);
+	obs_data_set_string(it, "blendMode", i.blend_mode.c_str());
+	obs_data_set_string(it, "blendMethod", i.blend_method.c_str());
+	obs_data_set_string(it, "scaleFilter", i.scale_filter.c_str());
 	obs_data_set_int(it, "uses", i.uses);
 	obs_data_set_int(it, "width", i.width);
 	obs_data_set_int(it, "height", i.height);
@@ -552,8 +570,16 @@ obs_data_t *EngineController::sources_json(const std::string &scene_id) const
 	obs_data_t *d = obs_data_create();
 	obs_data_set_string(d, "sceneId", scene_id.c_str());
 	std::vector<OBSDataAutoRelease> list;
-	for (const auto &i : scenes_.items(scene_id))
+	for (const auto &i : scenes_.items(scene_id)) {
 		list.emplace_back(item_json(i));
+		if (i.is_group) { // a group's own items travel with it (groups do not nest)
+			std::vector<OBSDataAutoRelease> children;
+			for (const auto &child : scenes_.items(i.source_id))
+				children.emplace_back(item_json(child));
+			set_array(list.back(), "children", children);
+		}
+	}
+	obs_data_set_bool(d, "canPaste", scenes_.has_copied_item());
 	set_array(d, "items", list);
 	return d;
 }
@@ -695,8 +721,11 @@ obs_data_t *EngineController::output_json(OutputSession &s, bool advance_rate)
 		obs_data_set_int(o, "delaySec", d.delay_sec);
 		const auto &p = d.profile;
 		std::ostringstream desc;
-		desc << p.width << "x" << p.height << " " << (video_.fps / std::max(1u, p.fps_divisor)) << "fps " << p.video_bitrate_kbps
-		     << "kbps";
+		desc << p.width << "x" << p.height << " " << (video_.fps / std::max(1u, p.fps_divisor)) << "fps ";
+		if (p.rate_control == "cqp" || p.rate_control == "cqvbr")
+			desc << "CQ " << p.cq_level;
+		else
+			desc << p.video_bitrate_kbps << "kbps";
 		obs_data_set_string(o, "profile", desc.str().c_str());
 	}
 	return o;
@@ -746,7 +775,7 @@ obs_data_t *EngineController::engine_state() const
 	obs_data_set_string(caps, "videoEncoder", video_encoder_label().c_str());
 	// Phase 5.4: encoders this runtime registered (NVENC registers only what the GPU can encode).
 	std::vector<OBSDataAutoRelease> encs;
-	for (const char *kind : {"nvenc", "hevc", "av1", "x264"}) {
+	for (const char *kind : {"nvenc", "hevc", "av1", "x264", "qsv", "qsv_hevc", "qsv_av1", "amf", "amf_hevc", "amf_av1"}) {
 		const char *id = EncoderManager::video_encoder_id(kind);
 		const char *name = obs_encoder_get_display_name(id);
 		if (!name)
@@ -905,6 +934,19 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		result = transition_json();
 		return true;
 	}
+	if (c == "encoder.getProperties") {
+		std::string kind;
+		if (!protocol::get_string(req.params, "encoder", kind, err, 32))
+			return false;
+		if (!encoder_options::registered(kind)) {
+			err = {"invalid_params", "encoder_unavailable|" + kind};
+			return false;
+		}
+		const std::string rc = obs_data_has_user_value(req.params, "rateControl") ? obs_data_get_string(req.params, "rateControl") : "cbr";
+		OBSDataAutoRelease chosen = obs_data_get_obj(req.params, "settings");
+		result = encoder_options::describe(kind, rc, chosen);
+		return true;
+	}
 	if (c == "transition.getProperties" || c == "transition.setProperties") {
 		obs_source_t *t = scenes_.transition_source();
 		if (!t) {
@@ -920,6 +962,7 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 			if (!protocol::get_object(p, "settings", changes, err) ||
 			    !source_properties::apply(t, changes, err.code, err.message))
 				return false;
+			scenes_.settle_transition();
 		}
 		result = source_properties::describe(t);
 		obs_data_set_string(result, "sourceId", "");
@@ -1303,6 +1346,95 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 		emit_source_changed(scene, item);
 		return true;
 	}
+	if (c == "source.group") {
+		if (!need_scene() || !protocol::get_string(p, "name", name, err, kName))
+			return false;
+		OBSDataArrayAutoRelease arr = obs_data_get_array(p, "itemIds");
+		std::vector<int64_t> ids;
+		for (size_t i = 0; arr && i < obs_data_array_count(arr) && i < 200; ++i) {
+			OBSDataAutoRelease one = obs_data_array_item(arr, i);
+			ids.push_back(obs_data_get_int(one, "itemId"));
+		}
+		std::string id;
+		int64_t group_item = 0;
+		OBSDataAutoRelease before = scenes_.layout(scene);
+		if (!scenes_.group_items(scene, ids, name, id, group_item, ce))
+			return failed();
+		record_layout(scene, "group", before.Get());
+		obs_data_t *r = obs_data_create();
+		obs_data_set_string(r, "groupId", id.c_str());
+		obs_data_set_int(r, "itemId", group_item);
+		return done(r);
+	}
+	if (c == "source.ungroup") {
+		if (!need_item())
+			return false;
+		std::vector<std::string> gone;
+		OBSDataAutoRelease before = scenes_.layout(scene);
+		if (!scenes_.ungroup(scene, item, gone, ce))
+			return failed();
+		record_layout(scene, "ungroup", before.Get());
+		removed(gone);
+		return done();
+	}
+	if (c == "source.moveToGroup" || c == "source.removeFromGroup") {
+		if (!need_scene())
+			return false;
+		const int64_t group_item = obs_data_get_int(p, "groupItemId"), child = obs_data_get_int(p, "itemId");
+		OBSDataAutoRelease before = scenes_.layout(scene);
+		const bool ok = c == "source.moveToGroup" ? scenes_.move_into_group(scene, group_item, child, ce)
+							  : scenes_.move_out_of_group(scene, group_item, child, ce);
+		if (!ok)
+			return failed();
+		record_layout(scene, c == "source.moveToGroup" ? "moveToGroup" : "removeFromGroup", before.Get());
+		return done();
+	}
+	if (c == "source.setBlend") {
+		if (!need_item())
+			return false;
+		const SceneEditor::Blend before = editor_.blend_of(scene, item);
+		if (!scenes_.set_item_blend(scene, item, obs_data_get_string(p, "mode"), obs_data_get_string(p, "method"),
+					    obs_data_get_string(p, "scaleFilter"), ce))
+			return failed();
+		editor_.record_blend(scene, item, before, editor_.blend_of(scene, item));
+		return done();
+	}
+	if (c == "source.copy") {
+		if (!need_item())
+			return false;
+		if (!scenes_.copy_item(scene, item, ce))
+			return failed();
+		return done();
+	}
+	if (c == "source.paste") {
+		bool independent = false;
+		if (!need_scene() || !protocol::get_bool(p, "independent", independent, err))
+			return false;
+		std::string id;
+		int64_t new_item = 0;
+		if (!scenes_.paste_item(scene, independent, id, new_item, ce))
+			return failed();
+		sync_mixer();
+		obs_data_t *r = obs_data_create();
+		obs_data_set_string(r, "sourceId", id.c_str());
+		obs_data_set_int(r, "itemId", new_item);
+		return done(r);
+	}
+	if (c == "source.pasteTransform") {
+		if (!need_item())
+			return false;
+		if (!scenes_.paste_transform(scene, item, ce))
+			return failed();
+		return done();
+	}
+	if (c == "source.copyFilters" || c == "source.pasteFilters") {
+		if (!protocol::get_string(p, "sourceId", source, err))
+			return false;
+		const bool ok = c == "source.copyFilters" ? scenes_.copy_filters(source, ce) : scenes_.paste_filters(source, ce);
+		if (!ok)
+			return failed();
+		return done();
+	}
 	if (c == "source.move") {
 		size_t index = 0;
 		if (!need_item() || !index_param(index))
@@ -1661,6 +1793,10 @@ bool EngineController::handle_recording_control(const protocol::Request &req, OB
 		return true;
 	}
 	if (c == "replay.save") {
+		if (replay->encoder_paused()) { // libobs would drop the request without saying so
+			err = {"rejected", "rec_paused|"};
+			return false;
+		}
 		if (!replay->save_replay()) {
 			err = {"rejected", "replay_off|"};
 			return false;
@@ -1813,7 +1949,7 @@ bool EngineController::handle_recording_files(const protocol::Request &req, OBSD
 			for (std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
 			     !ec && it != end; it.increment(ec)) {
 				std::error_code e2;
-				if (!it->is_regular_file(e2) || !is_video_name(it->path()))
+				if (!it->is_regular_file(e2) || !is_video_name(it->path()) || Remuxer::is_unfinished(it->path()))
 					continue;
 				const auto ft = it->last_write_time(e2);
 				const auto size = it->file_size(e2);
@@ -1963,6 +2099,13 @@ void EngineController::emit_state_changes()
 		check(*rec, "recording.stateChanged");
 	if (auto *replay = replay_.session("REPLAY"))
 		check(*replay, "replay.stateChanged");
+}
+
+void EngineController::record_layout(const std::string &scene, const char *label, obs_data_t *before)
+{
+	OBSDataAutoRelease after = scenes_.layout(scene);
+	if (before && after) // none for items changed inside a group itself
+		editor_.record_layout(scene, label, OBSData(before), OBSData(after.Get()));
 }
 
 void EngineController::emit_scene_changed()

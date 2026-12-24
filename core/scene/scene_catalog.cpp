@@ -1,3 +1,6 @@
+#include <atomic>
+#include <util/platform.h>
+#include <filesystem>
 #include "scene_catalog.hpp"
 
 #include "audio_source.hpp"
@@ -6,7 +9,89 @@
 
 #include <algorithm>
 #include <cmath>
+#include <graphics/matrix4.h>
+#include <graphics/vec3.h>
+#include <cstring>
+#include <cmath>
 #include <random>
+
+// The stinger applies new settings only on the next video tick and then opens its video on another thread.
+// A switch started before that has no video and length 0, and can leave the video stuck as "playing" for the
+// rest of the run (transition-stinger.c stinger_transition_start, obs-ffmpeg-source.c restart while hidden).
+// So after every settings change, wait for exactly those two events. The limit only guards against a file that
+// never opens; it is reported.
+static void wait_for_stinger(obs_source_t *transition)
+{
+	if (!transition || std::string(obs_source_get_id(transition)) != "obs_stinger_transition")
+		return;
+	const uint64_t started = os_gettime_ns();
+	const uint64_t deadline = started + 3000000000ULL;
+	struct Applied {
+		obs_source_t *transition;
+		std::atomic<bool> done{false};
+		static void on_update(void *data, calldata_t *) { static_cast<Applied *>(data)->done.store(true); }
+	} applied{transition};
+	obs_video_info video_info;
+	if (!obs_get_video_info(&video_info))
+		return; // no graphics thread: a queued task would never run
+	// Connected and requested on the graphics thread: the next "update" signal is the current settings.
+	obs_queue_task(
+		OBS_TASK_GRAPHICS,
+		[](void *param) {
+			auto *a = static_cast<Applied *>(param);
+			signal_handler_connect(obs_source_get_signal_handler(a->transition), "update", Applied::on_update, a);
+			obs_source_update(a->transition, nullptr);
+		},
+		&applied, true);
+	while (!applied.done.load() && os_gettime_ns() < deadline)
+		os_sleep_ms(1);
+	signal_handler_disconnect(obs_source_get_signal_handler(transition), "update", Applied::on_update, &applied);
+
+	struct Videos {
+		obs_source_t *transition;
+		std::vector<OBSSource> list;
+	} videos{transition, {}};
+	obs_source_enum_full_tree(
+		transition,
+		[](obs_source_t *parent, obs_source_t *child, void *param) {
+			auto *v = static_cast<Videos *>(param);
+			if (parent == v->transition && std::string(obs_source_get_id(child)) == "ffmpeg_source")
+				v->list.emplace_back(child);
+		},
+		&videos);
+	OBSDataAutoRelease settings = obs_source_get_settings(transition);
+	const bool preload = obs_data_get_bool(settings, "preload");
+	bool ready = applied.done.load();
+	for (const auto &video : videos.list) {
+		OBSDataAutoRelease s = obs_source_get_settings(video);
+		const std::string file = obs_data_get_string(s, "local_file");
+		std::error_code ec;
+		if (file.empty() ||
+		    !std::filesystem::is_regular_file(std::u8string(file.begin(), file.end()), ec))
+			continue; // nothing to wait for: the switch has no video, as in OBS
+		for (;;) {
+			calldata_t cd = {0};
+			proc_handler_call(obs_source_get_proc_handler(video), "get_duration", &cd);
+			const bool opened = calldata_int(&cd, "duration") > 0;
+			calldata_free(&cd);
+			// Without preload the first frame has been decoded once the time has moved past 0.
+			if (opened && (preload || obs_source_media_get_time(video) > 0))
+				break;
+			if (obs_source_media_get_state(video) == OBS_MEDIA_STATE_ENDED) // could not be opened
+				break;
+			if (os_gettime_ns() >= deadline) {
+				ready = false;
+				break;
+			}
+			os_sleep_ms(1);
+		}
+	}
+	const auto ms = static_cast<unsigned long long>((os_gettime_ns() - started) / 1000000ULL);
+	if (ready)
+		host_log::info("stinger: ready after %llu ms", ms);
+	else
+		host_log::error("stinger: not ready after %llu ms (the video may not show)", ms);
+}
 
 namespace {
 
@@ -26,7 +111,25 @@ constexpr TypeDef kTypes[] = {
 	// a process (program) capture exists only on Windows 10 2004 or later.
 	{"audioInput", "wasapi_input_capture", false}, {"audioOutput", "wasapi_output_capture", false},
 	{"audioProcess", "wasapi_process_output_capture", false},
+	// WP2: professional capture cards (OBS plugins). Not verified with hardware.
+	{"decklink", "decklink-input", false}, {"aja", "aja_source", false},
 };
+
+// A stored or imported document may create only the input types this program offers: a filter or plugin type
+// named as a "source" would skip the checks of its own path (a VST filter loads the DLL it names).
+bool offered_type(const std::string &type)
+{
+	const char *id = nullptr, *unv = nullptr;
+	for (size_t i = 0; obs_enum_input_types2(i, &id, &unv); ++i) {
+		if (!id || type != id)
+			continue;
+		const std::string plain = unv ? unv : id;
+		for (const auto &t : kTypes)
+			if (plain == t.unversioned)
+				return true;
+	}
+	return false;
+}
 
 std::string versioned_id(const char *unversioned)
 {
@@ -41,6 +144,18 @@ std::string versioned_id(const char *unversioned)
 		best = id; // later registrations are newer versions
 	}
 	return best;
+}
+
+// Scenes and groups both hold items.
+bool is_container(obs_source_t *s)
+{
+	return obs_source_is_scene(s) || obs_source_is_group(s);
+}
+
+obs_scene_t *inner_scene(obs_source_t *s)
+{
+	obs_scene_t *scene = obs_scene_from_source(s);
+	return scene ? scene : obs_group_from_source(s);
 }
 
 std::vector<obs_sceneitem_t *> list_items(obs_scene_t *scene) // bottom to top, borrowed
@@ -80,6 +195,24 @@ CatalogError make_error(const char *code, const std::string &reason, const std::
 	return {code, reason + "|" + detail};
 }
 
+// The names OBS stores in scene collections, in the order of the libobs enums (obs.h).
+constexpr const char *kBlendModes[] = {"normal", "additive", "subtract", "screen", "multiply", "lighten", "darken"};
+constexpr const char *kBlendMethods[] = {"default", "srgb_off"};
+constexpr const char *kScaleFilters[] = {"disable", "point", "bicubic", "bilinear", "lanczos", "area"};
+
+template<size_t N> int index_of(const char *const (&names)[N], const char *value)
+{
+	for (size_t i = 0; i < N; ++i)
+		if (std::strcmp(names[i], value) == 0)
+			return static_cast<int>(i);
+	return -1;
+}
+
+template<size_t N> const char *name_of(const char *const (&names)[N], int i)
+{
+	return i >= 0 && static_cast<size_t>(i) < N ? names[i] : names[0];
+}
+
 // Item state that is not the source: transform, crop, visibility, lock, our private flags.
 void copy_item_state(obs_sceneitem_t *from, obs_sceneitem_t *to)
 {
@@ -91,6 +224,9 @@ void copy_item_state(obs_sceneitem_t *from, obs_sceneitem_t *to)
 	obs_sceneitem_set_crop(to, &crop);
 	obs_sceneitem_set_visible(to, obs_sceneitem_visible(from));
 	obs_sceneitem_set_locked(to, obs_sceneitem_locked(from));
+	obs_sceneitem_set_blending_mode(to, obs_sceneitem_get_blending_mode(from));
+	obs_sceneitem_set_blending_method(to, obs_sceneitem_get_blending_method(from));
+	obs_sceneitem_set_scale_filter(to, obs_sceneitem_get_scale_filter(from));
 	OBSDataAutoRelease a = obs_sceneitem_get_private_settings(from);
 	OBSDataAutoRelease b = obs_sceneitem_get_private_settings(to);
 	obs_data_set_string(b, "animate", obs_data_get_string(a, "animate"));
@@ -134,6 +270,12 @@ void load_item_state(obs_sceneitem_t *item, obs_data_t *d)
 		obs_sceneitem_set_visible(item, obs_data_get_bool(d, "visible"));
 	if (obs_data_has_user_value(d, "locked"))
 		obs_sceneitem_set_locked(item, obs_data_get_bool(d, "locked"));
+	if (const int i = index_of(kBlendModes, obs_data_get_string(d, "blendMode")); i >= 0)
+		obs_sceneitem_set_blending_mode(item, static_cast<obs_blending_type>(i));
+	if (const int i = index_of(kBlendMethods, obs_data_get_string(d, "blendMethod")); i >= 0)
+		obs_sceneitem_set_blending_method(item, static_cast<obs_blending_method>(i));
+	if (const int i = index_of(kScaleFilters, obs_data_get_string(d, "scaleFilter")); i >= 0)
+		obs_sceneitem_set_scale_filter(item, static_cast<obs_scale_type>(i));
 	const char *animate = obs_data_get_string(d, "animate");
 	if (animate && *animate) {
 		OBSDataAutoRelease p = obs_sceneitem_get_private_settings(item);
@@ -168,6 +310,9 @@ obs_data_t *save_item(obs_sceneitem_t *item, const std::string &source_id)
 	obs_data_set_obj(d, "crop", c);
 	obs_data_set_bool(d, "visible", obs_sceneitem_visible(item));
 	obs_data_set_bool(d, "locked", obs_sceneitem_locked(item));
+	obs_data_set_string(d, "blendMode", name_of(kBlendModes, obs_sceneitem_get_blending_mode(item)));
+	obs_data_set_string(d, "blendMethod", name_of(kBlendMethods, obs_sceneitem_get_blending_method(item)));
+	obs_data_set_string(d, "scaleFilter", name_of(kScaleFilters, obs_sceneitem_get_scale_filter(item)));
 	OBSDataAutoRelease p = obs_sceneitem_get_private_settings(item);
 	const char *animate = obs_data_get_string(p, "animate");
 	if (animate && *animate)
@@ -204,9 +349,10 @@ SceneCatalog::~SceneCatalog()
 
 obs_scene_t *SceneCatalog::find(const std::string &id) const
 {
-	for (const auto &e : scenes_)
-		if (e.id == id)
-			return e.scene;
+	for (const auto *list : {&scenes_, &groups_})
+		for (const auto &e : *list)
+			if (e.id == id)
+				return e.scene;
 	return nullptr;
 }
 
@@ -224,16 +370,18 @@ std::string SceneCatalog::id_of(obs_source_t *source) const
 	for (const auto &i : inputs_)
 		if (i.source.Get() == source)
 			return i.id;
-	for (const auto &e : scenes_)
-		if (obs_scene_get_source(e.scene) == source)
-			return e.id;
+	for (const auto *list : {&scenes_, &groups_})
+		for (const auto &e : *list)
+			if (obs_scene_get_source(e.scene) == source)
+				return e.id;
 	return {};
 }
 
 int SceneCatalog::uses_of(obs_source_t *source) const
 {
 	int n = 0;
-	for (const auto &e : scenes_)
+	for (const auto *list : {&scenes_, &groups_})
+	for (const auto &e : *list)
 		for (obs_sceneitem_t *it : list_items(e.scene))
 			if (obs_sceneitem_get_source(it) == source)
 				++n;
@@ -258,9 +406,18 @@ obs_sceneitem_t *SceneCatalog::find_item(const std::string &scene_id, int64_t it
 
 void SceneCatalog::for_each_item(const ItemFn &fn) const
 {
-	for (const auto &e : scenes_)
+	for (const auto *list : {&scenes_, &groups_})
+	for (const auto &e : *list)
 		for (obs_sceneitem_t *it : list_items(e.scene))
 			fn(e.id, it);
+}
+
+bool SceneCatalog::is_group_id(const std::string &id) const
+{
+	for (const auto &e : groups_)
+		if (e.id == id)
+			return true;
+	return false;
 }
 
 bool SceneCatalog::has_scene(const std::string &id) const
@@ -273,7 +430,8 @@ bool SceneCatalog::name_taken(const std::string &name, obs_source_t *except) con
 	for (const auto &i : inputs_)
 		if (i.source.Get() != except && name == obs_source_get_name(i.source))
 			return true;
-	for (const auto &e : scenes_) {
+	for (const auto *list : {&scenes_, &groups_})
+	for (const auto &e : *list) {
 		obs_source_t *s = obs_scene_get_source(e.scene);
 		if (s != except && name == obs_source_get_name(s))
 			return true;
@@ -372,7 +530,7 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 		const std::string type = obs_data_get_string(s, "type");
 		if (id.empty() || type.empty() || source(id))
 			continue;
-		if (!obs_source_get_display_name(type.c_str())) {
+		if (!offered_type(type)) {
 			host_log::info("scenes: source type %s not available in this runtime, skipped", type.c_str());
 			continue;
 		}
@@ -440,6 +598,35 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 		obs_scene_release(scene); // ...so drop the one from create
 		scenes_.push_back(std::move(e));
 	}
+	// Groups exist before any item refers to them; their own items come first.
+	OBSDataArrayAutoRelease grps = obs_data_get_array(collection, "groups");
+	for (size_t i = 0; i < obs_data_array_count(grps) && groups_.size() < kMaxScenes; ++i) {
+		OBSDataAutoRelease g = obs_data_array_item(grps, i);
+		const std::string gid = obs_data_get_string(g, "id");
+		std::string name = trim(obs_data_get_string(g, "name"));
+		if (gid.empty() || source(gid))
+			continue;
+		OBSSourceAutoRelease src = obs_source_create("group", free_name(name.empty() ? gid : name).c_str(), nullptr, nullptr);
+		if (src)
+			add_group_entry(gid, obs_group_from_source(src));
+	}
+	for (size_t i = 0; i < obs_data_array_count(grps); ++i) {
+		OBSDataAutoRelease g = obs_data_array_item(grps, i);
+		const std::string gid = obs_data_get_string(g, "id");
+		obs_scene_t *group = is_group_id(gid) ? find(gid) : nullptr;
+		OBSDataArrayAutoRelease items = obs_data_get_array(g, "items");
+		for (size_t j = 0; group && j < obs_data_array_count(items); ++j) {
+			OBSDataAutoRelease it = obs_data_array_item(items, j);
+			const std::string ref = obs_data_get_string(it, "source");
+			obs_source_t *src = source(ref);
+			if (!src || is_group_id(ref) || (obs_source_is_scene(src) && would_cycle(gid, ref))) {
+				host_log::info("scenes: item of group '%s' refers to '%s', skipped", gid.c_str(), ref.c_str());
+				continue;
+			}
+			if (obs_sceneitem_t *item = add_item(group, src))
+				load_item_state(item, it);
+		}
+	}
 	for (size_t i = 0; i < obs_data_array_count(scs); ++i) {
 		OBSDataAutoRelease sc = obs_data_array_item(scs, i);
 		const std::string sid = actual[i];
@@ -461,12 +648,21 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 				continue;
 			}
 			obs_sceneitem_t *item = obs_scene_add(scene, src);
-			if (item)
+			if (item) {
+				// A group recomputes its box from its items: hold that until its place is set.
+				const bool group = obs_sceneitem_is_group(item);
+				if (group)
+					obs_sceneitem_defer_group_resize_begin(item);
 				load_item_state(item, it);
+				if (group)
+					obs_sceneitem_defer_group_resize_end(item);
+			}
 		}
 	}
-	// Inputs no scene shows are not kept (same rule as removing items).
+	// Groups no scene shows, then inputs no scene or group shows are not kept (same rule as removing items).
 	std::vector<obs_source_t *> all;
+	for (const auto &g : groups_)
+		all.push_back(obs_scene_get_source(g.scene));
 	for (const auto &in : inputs_)
 		all.push_back(in.source);
 	std::vector<std::string> dropped;
@@ -524,6 +720,23 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 		obs_data_array_push_back(scs, s);
 	}
 	obs_data_set_array(d, "scenes", scs);
+	OBSDataArrayAutoRelease grps = obs_data_array_create();
+	for (const auto &e : groups_) {
+		OBSDataAutoRelease s = obs_data_create();
+		obs_data_set_string(s, "id", e.id.c_str());
+		obs_data_set_string(s, "name", obs_source_get_name(obs_scene_get_source(e.scene)));
+		OBSDataArrayAutoRelease items = obs_data_array_create();
+		for (obs_sceneitem_t *it : list_items(e.scene)) {
+			const std::string ref = id_of(obs_sceneitem_get_source(it));
+			if (ref.empty())
+				continue;
+			OBSDataAutoRelease item = save_item(it, ref);
+			obs_data_array_push_back(items, item);
+		}
+		obs_data_set_array(s, "items", items);
+		obs_data_array_push_back(grps, s);
+	}
+	obs_data_set_array(d, "groups", grps);
 	obs_data_set_string(d, "currentSceneId", current_scene_id().c_str());
 	OBSDataAutoRelease tr = obs_data_create();
 	obs_data_set_string(tr, "type", transition_type_.c_str());
@@ -570,6 +783,7 @@ bool SceneCatalog::attach_output()
 	for (const auto &e : scenes_)
 		if (e.id == loaded_current_)
 			start = &e;
+	wait_for_stinger(transition_);
 	obs_transition_set(transition_, obs_scene_get_source(start->scene));
 	obs_set_output_source(0, transition_);
 	current_ = start->id;
@@ -616,6 +830,11 @@ void SceneCatalog::connect_transition(bool connect)
 		signal_handler_disconnect(sh, "transition_stop", on_transition_stop, this);
 }
 
+void SceneCatalog::settle_transition()
+{
+	wait_for_stinger(transition_);
+}
+
 bool SceneCatalog::set_transition(const std::string &type, uint32_t duration_ms, CatalogError &err)
 {
 	bool known = false;
@@ -652,11 +871,16 @@ bool SceneCatalog::set_transition(const std::string &type, uint32_t duration_ms,
 		err = make_error("rejected", "create_failed", type);
 		return false;
 	}
+	wait_for_stinger(t);
 	// Not running: the new transition simply shows the current scene.
 	OBSSourceAutoRelease shown = obs_transition_get_active_source(transition_);
 	obs_transition_set(t, shown);
 	connect_transition(false);
-	obs_set_output_source(0, t);
+	// libobs sizes a transition only in its tick. Put on the output between a tick and the frame's render it
+	// draws nothing for that frame (black), so it is put there on the graphics thread, after the frame.
+	obs_queue_task(
+		OBS_TASK_GRAPHICS, [](void *source) { obs_set_output_source(0, static_cast<obs_source_t *>(source)); },
+		t.Get(), true);
 	transition_ = t.Get(); // the old one is released (it holds no scene once replaced on channel 0)
 	transition_type_ = type;
 	duration_ms_ = duration_ms;
@@ -668,7 +892,7 @@ bool SceneCatalog::set_transition(const std::string &type, uint32_t duration_ms,
 bool SceneCatalog::start_transition(const std::string &id)
 {
 	obs_scene_t *scene = find(id);
-	if (!scene || !transition_)
+	if (!scene || !transition_ || is_group_id(id))
 		return false;
 	transitioning_.store(true);
 	const bool ok = obs_transition_start(transition_, OBS_TRANSITION_MODE_AUTO, duration_ms_, obs_scene_get_source(scene));
@@ -755,6 +979,10 @@ bool SceneCatalog::set_studio(bool enabled)
 
 bool SceneCatalog::set_preview(const std::string &id, CatalogError &err)
 {
+	if (is_group_id(id)) {
+		err = make_error("not_found", "not_found", "scene");
+		return false;
+	}
 	if (!studio_) {
 		err = make_error("rejected", "studio_off");
 		return false;
@@ -809,11 +1037,11 @@ bool SceneCatalog::scene_shows(const std::string &scene_id, obs_source_t *target
 		if (std::find(seen.begin(), seen.end(), s) != seen.end())
 			continue;
 		seen.push_back(s);
-		for (obs_sceneitem_t *it : list_items(obs_scene_from_source(s))) {
+		for (obs_sceneitem_t *it : list_items(inner_scene(s))) {
 			obs_source_t *child = obs_sceneitem_get_source(it);
 			if (child == target)
 				return true;
-			if (obs_source_is_scene(child))
+			if (is_container(child))
 				stack.push_back(child);
 		}
 	}
@@ -841,9 +1069,9 @@ void SceneCatalog::collect_inputs(obs_source_t *scene_source, std::vector<obs_so
 		if (std::find(seen.begin(), seen.end(), s) != seen.end())
 			continue;
 		seen.push_back(s);
-		for (obs_sceneitem_t *it : list_items(obs_scene_from_source(s))) {
+		for (obs_sceneitem_t *it : list_items(inner_scene(s))) {
 			obs_source_t *child = obs_sceneitem_get_source(it);
-			if (obs_source_is_scene(child))
+			if (is_container(child))
 				stack.push_back(child);
 			else if (std::find(out.begin(), out.end(), child) == out.end())
 				out.push_back(child);
@@ -894,7 +1122,7 @@ std::string SceneCatalog::current_scene_id() const
 bool SceneCatalog::select(const std::string &id)
 {
 	obs_scene_t *scene = find(id);
-	if (!scene || !transition_)
+	if (!scene || !transition_ || is_group_id(id))
 		return false;
 	if (transitioning_.load()) {
 		// Repeated input during a transition: no restart (libobs would jump the
@@ -941,7 +1169,8 @@ bool SceneCatalog::remove_scene(const std::string &id, std::vector<std::string> 
 	}
 	obs_source_t *scene_source = obs_scene_get_source(it->scene);
 	std::string users;
-	for (const auto &e : scenes_) {
+	for (const auto *list : {&scenes_, &groups_})
+	for (const auto &e : *list) {
 		if (e.id == id)
 			continue;
 		for (obs_sceneitem_t *item : list_items(e.scene))
@@ -959,9 +1188,10 @@ bool SceneCatalog::remove_scene(const std::string &id, std::vector<std::string> 
 	if (transition_ && transitioning_.load()) {
 		// Phase 5.5: a running transition may still draw the scene (as its
 		// "from" side): cut to its destination first, then decide what is shown.
-		// (obs_transition_force_stop only signals; obs_transition_set ends it.)
+		// obs_transition_set ends it; force_stop then lets the plugin finish (the stinger releases its video).
 		OBSSourceAutoRelease dest = obs_transition_get_active_source(transition_);
 		obs_transition_set(transition_, dest);
+		obs_transition_force_stop(transition_);
 		transitioning_.store(false);
 	}
 	if (current_scene_id() == id && transition_) {
@@ -995,7 +1225,7 @@ bool SceneCatalog::remove_scene(const std::string &id, std::vector<std::string> 
 bool SceneCatalog::duplicate_scene(const std::string &id, const std::string &name, std::string &out_id, CatalogError &err)
 {
 	obs_scene_t *from = find(id);
-	if (!from) {
+	if (!from || is_group_id(id)) {
 		err = make_error("not_found", "not_found", "scene");
 		return false;
 	}
@@ -1045,6 +1275,10 @@ SceneItemInfo SceneCatalog::describe(obs_sceneitem_t *item) const
 	info.locked = obs_sceneitem_locked(item);
 	info.has_audio = (obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO) != 0;
 	info.is_scene = obs_source_is_scene(src);
+	info.is_group = obs_source_is_group(src);
+	info.blend_mode = name_of(kBlendModes, obs_sceneitem_get_blending_mode(item));
+	info.blend_method = name_of(kBlendMethods, obs_sceneitem_get_blending_method(item));
+	info.scale_filter = name_of(kScaleFilters, obs_sceneitem_get_scale_filter(item));
 	info.uses = uses_of(src);
 	info.width = obs_source_get_width(src);
 	info.height = obs_source_get_height(src);
@@ -1183,7 +1417,7 @@ bool SceneCatalog::create_input(const std::string &scene_id, const std::string &
 		obs_source_remove(src);
 		return false;
 	}
-	obs_sceneitem_t *item = obs_scene_add(scene, src);
+	obs_sceneitem_t *item = add_item(scene, src);
 	if (!item) {
 		obs_source_remove(src);
 		err = make_error("rejected", "create_failed", type);
@@ -1200,7 +1434,7 @@ bool SceneCatalog::would_cycle(const std::string &scene_id, const std::string &s
 {
 	obs_scene_t *target = find(scene_id);
 	obs_source_t *src = source(source_id);
-	if (!target || !src || !obs_source_is_scene(src))
+	if (!target || !src || !is_container(src))
 		return false;
 	obs_source_t *target_source = obs_scene_get_source(target);
 	// Does `src` (a scene) show `target`, directly or through nested scenes?
@@ -1214,9 +1448,9 @@ bool SceneCatalog::would_cycle(const std::string &scene_id, const std::string &s
 		if (std::find(seen.begin(), seen.end(), s) != seen.end())
 			continue;
 		seen.push_back(s);
-		for (obs_sceneitem_t *it : list_items(obs_scene_from_source(s))) {
+		for (obs_sceneitem_t *it : list_items(inner_scene(s))) {
 			obs_source_t *child = obs_sceneitem_get_source(it);
-			if (obs_source_is_scene(child))
+			if (is_container(child))
 				stack.push_back(child);
 		}
 	}
@@ -1236,7 +1470,11 @@ bool SceneCatalog::add_existing(const std::string &scene_id, const std::string &
 		err = make_error("rejected", "cycle", obs_source_get_name(src));
 		return false;
 	}
-	obs_sceneitem_t *item = obs_scene_add(scene, src); // libobs checks cycles too
+	if (obs_source_is_group(src) && (is_group_id(scene_id) || shows_group(scene, src))) {
+		err = make_error("rejected", is_group_id(scene_id) ? "group_in_group" : "group_twice");
+		return false;
+	}
+	obs_sceneitem_t *item = add_item(scene, src); // libobs checks cycles too
 	if (!item) {
 		err = make_error("rejected", "cycle", obs_source_get_name(src));
 		return false;
@@ -1248,6 +1486,21 @@ bool SceneCatalog::add_existing(const std::string &scene_id, const std::string &
 void SceneCatalog::remove_orphans(const std::vector<obs_source_t *> &candidates, std::vector<std::string> &removed)
 {
 	for (obs_source_t *c : candidates) {
+		auto g = std::find_if(groups_.begin(), groups_.end(),
+				      [&](const Scene &e) { return obs_scene_get_source(e.scene) == c; });
+		if (g != groups_.end()) {
+			if (uses_of(c) > 0)
+				continue;
+			std::vector<obs_source_t *> children;
+			for (obs_sceneitem_t *child : list_items(g->scene))
+				children.push_back(obs_sceneitem_get_source(child));
+			OBSScene keep = g->scene;
+			removed.push_back(g->id);
+			groups_.erase(g);
+			obs_source_remove(c);
+			remove_orphans(children, removed);
+			continue;
+		}
 		auto it = std::find_if(inputs_.begin(), inputs_.end(), [&](const Input &i) { return i.source.Get() == c; });
 		if (it == inputs_.end() || uses_of(c) > 0)
 			continue;
@@ -1272,6 +1525,502 @@ bool SceneCatalog::remove_item(const std::string &scene_id, int64_t item_id, std
 	return true;
 }
 
+OBSSource SceneCatalog::copy_of(obs_source_t *src, const std::string &name, std::string &out_id, CatalogError &err)
+{
+	if (obs_source_is_scene(src) || obs_source_is_group(src) ||
+	    (obs_source_get_output_flags(src) & OBS_SOURCE_DO_NOT_DUPLICATE)) {
+		err = make_error("rejected", "not_duplicable", obs_source_get_name(src));
+		return {};
+	}
+	if (inputs_.size() >= kMaxSources) {
+		err = make_error("rejected", "limit", std::to_string(kMaxSources));
+		return {};
+	}
+	// A deep copy of the settings (obs_source_duplicate shares nested objects such as fonts).
+	OBSDataAutoRelease settings = obs_source_get_settings(src);
+	OBSDataAutoRelease copy = obs_data_create_from_json(obs_data_get_json(settings));
+	OBSSourceAutoRelease dup = obs_source_create(obs_source_get_id(src), free_name(name).c_str(), copy, nullptr);
+	if (!dup) {
+		err = make_error("rejected", "create_failed", obs_source_get_id(src));
+		return {};
+	}
+	obs_source_set_volume(dup, obs_source_get_volume(src));
+	obs_source_set_muted(dup, obs_source_muted(src));
+	audio_source::apply(dup, audio_source::read(src)); // Phase 5.4: monitoring, tracks, ... and filters
+	OBSDataArrayAutoRelease filters = source_filters::save_filters(src);
+	source_filters::load_filters(dup, filters);
+	out_id = new_id("src");
+	inputs_.push_back({out_id, dup.Get()});
+	return OBSSource(dup.Get());
+}
+
+// ---------------------------------------------------------------- groups
+
+// Items moved into a group keep the id they had, so ids assigned by the group
+// itself would collide with them: ours come from a range no scene counter reaches.
+// OBS allows one item of a group per scene: a second one would drift when an item inside changes.
+bool SceneCatalog::shows_group(obs_scene_t *scene, obs_source_t *source) const
+{
+	if (!obs_source_is_group(source))
+		return false;
+	for (obs_sceneitem_t *it : list_items(scene))
+		if (obs_sceneitem_get_source(it) == source)
+			return true;
+	return false;
+}
+
+int64_t SceneCatalog::free_group_item_id(obs_scene_t *group, const obs_sceneitem_t *except)
+{
+	int64_t id = next_group_item_id_;
+	for (obs_sceneitem_t *it : list_items(group))
+		if (it != except)
+			id = std::max(id, obs_sceneitem_get_id(it) + 1);
+	next_group_item_id_ = id + 1;
+	return id;
+}
+
+obs_sceneitem_t *SceneCatalog::add_item(obs_scene_t *scene, obs_source_t *src)
+{
+	obs_sceneitem_t *item = obs_scene_add(scene, src);
+	if (item && obs_source_is_group(obs_scene_get_source(scene)))
+		obs_sceneitem_set_id(item, free_group_item_id(scene, item));
+	return item;
+}
+
+void SceneCatalog::add_group_entry(const std::string &id, obs_scene_t *scene)
+{
+	groups_.push_back(Scene{id, scene}); // OBSScene takes its own reference
+}
+
+bool SceneCatalog::group_items(const std::string &scene_id, const std::vector<int64_t> &item_ids, const std::string &name,
+			       std::string &out_group_id, int64_t &out_item_id, CatalogError &err)
+{
+	obs_scene_t *scene = find(scene_id);
+	if (!scene || is_group_id(scene_id)) {
+		err = make_error("not_found", "not_found", "scene");
+		return false;
+	}
+	std::vector<obs_sceneitem_t *> chosen; // bottom to top, as libobs links them
+	for (obs_sceneitem_t *it : list_items(scene))
+		if (std::find(item_ids.begin(), item_ids.end(), obs_sceneitem_get_id(it)) != item_ids.end()) {
+			if (obs_sceneitem_is_group(it)) {
+				err = make_error("rejected", "group_in_group");
+				return false;
+			}
+			chosen.push_back(it);
+		}
+	if (chosen.empty() || chosen.size() != item_ids.size()) {
+		err = make_error("not_found", "not_found", "item");
+		return false;
+	}
+	if (groups_.size() >= kMaxScenes) { // the loader keeps no more than this
+		err = make_error("rejected", "limit", "groups");
+		return false;
+	}
+	std::string clean;
+	if (!check_name(name, clean, err))
+		return false;
+	obs_sceneitem_t *group = obs_scene_insert_group2(scene, free_name(clean).c_str(), chosen.data(), chosen.size(), true);
+	if (!group) {
+		err = make_error("rejected", "create_failed", "group");
+		return false;
+	}
+	out_group_id = new_id("group");
+	add_group_entry(out_group_id, obs_sceneitem_group_get_scene(group));
+	out_item_id = obs_sceneitem_get_id(group);
+	host_log::info("scenes: group '%s' of %zu item(s)", out_group_id.c_str(), chosen.size());
+	return true;
+}
+
+bool SceneCatalog::ungroup(const std::string &scene_id, int64_t item_id, std::vector<std::string> &removed_sources,
+			   CatalogError &err)
+{
+	obs_sceneitem_t *item = find_item(scene_id, item_id);
+	if (!item || !obs_sceneitem_is_group(item)) {
+		err = make_error("not_found", "not_found", "group");
+		return false;
+	}
+	OBSSource group = obs_sceneitem_get_source(item);
+	// libobs moves copies of the items into the scene and leaves the group itself untouched
+	// for other scenes that show it.
+	obs_sceneitem_group_ungroup2(item, true);
+	remove_orphans({group.Get()}, removed_sources);
+	return true;
+}
+
+bool SceneCatalog::move_into_group(const std::string &scene_id, int64_t group_item_id, int64_t item_id, CatalogError &err)
+{
+	obs_sceneitem_t *group = find_item(scene_id, group_item_id);
+	obs_sceneitem_t *item = find_item(scene_id, item_id);
+	if (!group || !item || !obs_sceneitem_is_group(group)) {
+		err = make_error("not_found", "not_found", "item");
+		return false;
+	}
+	if (obs_sceneitem_is_group(item)) {
+		err = make_error("rejected", "group_in_group");
+		return false;
+	}
+	const std::string group_id = id_of(obs_sceneitem_get_source(group));
+	const std::string child = id_of(obs_sceneitem_get_source(item));
+	if (would_cycle(group_id, child)) {
+		err = make_error("rejected", "cycle", obs_source_get_name(obs_sceneitem_get_source(item)));
+		return false;
+	}
+	// libobs (33.0.3) keeps the numbers as they were, now read relative to the group: put the
+	// item where it was on screen by taking the group's own transform out of them.
+	obs_transform_info info;
+	obs_sceneitem_get_info2(item, &info);
+	matrix4 draw, inverse;
+	obs_sceneitem_get_draw_transform(group, &draw);
+	matrix4_inv(&inverse, &draw);
+	vec3 pos;
+	vec3_set(&pos, info.pos.x, info.pos.y, 0.0f);
+	vec3_transform(&pos, &pos, &inverse);
+	const float sx = std::hypot(draw.x.x, draw.x.y), sy = std::hypot(draw.y.x, draw.y.y);
+	info.pos.x = pos.x;
+	info.pos.y = pos.y;
+	if (sx > 0.0f && sy > 0.0f) {
+		info.scale.x /= sx;
+		info.scale.y /= sy;
+		info.bounds.x /= sx;
+		info.bounds.y /= sy;
+	}
+	info.rot -= obs_sceneitem_get_rot(group);
+	obs_sceneitem_defer_group_resize_begin(group);
+	obs_sceneitem_group_add_item(group, item);
+	obs_sceneitem_set_id(item, free_group_item_id(obs_sceneitem_group_get_scene(group), item));
+	obs_sceneitem_set_info2(item, &info);
+	obs_sceneitem_defer_group_resize_end(group);
+	return true;
+}
+
+bool SceneCatalog::move_out_of_group(const std::string &scene_id, int64_t group_item_id, int64_t item_id, CatalogError &err)
+{
+	obs_sceneitem_t *group = find_item(scene_id, group_item_id);
+	if (!group || !obs_sceneitem_is_group(group)) {
+		err = make_error("not_found", "not_found", "group");
+		return false;
+	}
+	const std::string group_id = id_of(obs_sceneitem_get_source(group));
+	obs_sceneitem_t *item = find_item(group_id, item_id);
+	if (!item) {
+		err = make_error("not_found", "not_found", "item");
+		return false;
+	}
+	obs_sceneitem_group_remove_item(group, item);
+	// Back in the scene: keep its id clear of the scene's own items.
+	int64_t id = next_moved_item_id_;
+	for (obs_sceneitem_t *it : list_items(find(scene_id)))
+		if (it != item)
+			id = std::max(id, obs_sceneitem_get_id(it) + 1);
+	next_moved_item_id_ = id + 1;
+	obs_sceneitem_set_id(item, id);
+	return true;
+}
+
+std::string SceneCatalog::group_of(obs_sceneitem_t *item) const
+{
+	obs_source_t *src = item ? obs_sceneitem_get_source(item) : nullptr;
+	return src && obs_source_is_group(src) ? id_of(src) : std::string();
+}
+
+std::vector<std::pair<std::string, int64_t>> SceneCatalog::group_uses(const std::string &group_id) const
+{
+	std::vector<std::pair<std::string, int64_t>> out;
+	obs_source_t *group = source(group_id);
+	for (const auto &e : scenes_)
+		for (obs_sceneitem_t *it : list_items(e.scene))
+			if (group && obs_sceneitem_get_source(it) == group)
+				out.emplace_back(e.id, obs_sceneitem_get_id(it));
+	return out;
+}
+
+obs_data_t *SceneCatalog::layout(const std::string &scene_id) const
+{
+	obs_scene_t *scene = find(scene_id);
+	if (!scene || is_group_id(scene_id))
+		return nullptr;
+	const auto items_of = [this](obs_scene_t *s, obs_data_array_t *out) {
+		for (obs_sceneitem_t *it : list_items(s)) {
+			OBSDataAutoRelease one = save_item(it, id_of(obs_sceneitem_get_source(it)));
+			obs_data_set_int(one, "id", obs_sceneitem_get_id(it));
+			obs_data_array_push_back(out, one);
+		}
+	};
+	obs_data_t *d = obs_data_create();
+	OBSDataArrayAutoRelease items = obs_data_array_create();
+	items_of(scene, items);
+	obs_data_set_array(d, "items", items);
+	OBSDataArrayAutoRelease groups = obs_data_array_create();
+	for (obs_sceneitem_t *it : list_items(scene)) {
+		const std::string gid = group_of(it);
+		if (gid.empty())
+			continue;
+		OBSDataAutoRelease g = obs_data_create();
+		obs_data_set_string(g, "id", gid.c_str());
+		obs_data_set_string(g, "name", obs_source_get_name(obs_sceneitem_get_source(it)));
+		OBSDataArrayAutoRelease inner = obs_data_array_create();
+		items_of(find(gid), inner);
+		obs_data_set_array(g, "items", inner);
+		// Where other scenes show the group: a change of its items moves those too.
+		OBSDataArrayAutoRelease uses = obs_data_array_create();
+		for (const auto &[sc, one] : group_uses(gid)) {
+			if (sc == scene_id)
+				continue;
+			if (obs_sceneitem_t *other = find_item(sc, one)) {
+				OBSDataAutoRelease u = save_item(other, gid);
+				obs_data_set_string(u, "scene", sc.c_str());
+				obs_data_set_int(u, "id", one);
+				obs_data_array_push_back(uses, u);
+			}
+		}
+		obs_data_set_array(g, "uses", uses);
+		obs_data_array_push_back(groups, g);
+	}
+	obs_data_set_array(d, "groups", groups);
+	return d;
+}
+
+std::string SceneCatalog::layout_members(obs_data_t *layout)
+{
+	std::vector<std::string> refs, groups;
+	const auto add = [&](obs_data_t *holder) {
+		OBSDataArrayAutoRelease items = obs_data_get_array(holder, "items");
+		for (size_t i = 0; i < obs_data_array_count(items); ++i) {
+			OBSDataAutoRelease it = obs_data_array_item(items, i);
+			refs.emplace_back(obs_data_get_string(it, "source"));
+		}
+	};
+	add(layout);
+	OBSDataArrayAutoRelease grps = obs_data_get_array(layout, "groups");
+	for (size_t i = 0; i < obs_data_array_count(grps); ++i) {
+		OBSDataAutoRelease g = obs_data_array_item(grps, i);
+		groups.emplace_back(obs_data_get_string(g, "id"));
+		add(g);
+	}
+	std::erase_if(refs, [&](const std::string &r) { return std::find(groups.begin(), groups.end(), r) != groups.end(); });
+	std::sort(refs.begin(), refs.end());
+	std::string out;
+	for (const auto &r : refs)
+		out += r + ";";
+	return out;
+}
+
+bool SceneCatalog::restore_layout(const std::string &scene_id, obs_data_t *layout)
+{
+	obs_scene_t *scene = find(scene_id);
+	if (!scene || is_group_id(scene_id) || !layout)
+		return false;
+	// The new items are added before the old ones go, so no source stops being shown in between
+	// (a media source would start over, a browser source would reload).
+	// Visibility and lock are not undone. An item keeps them even when the undo moves it into or out of a
+	// group (it gets another id there), so they are remembered by source.
+	std::map<obs_source_t *, std::pair<bool, bool>> now; // visible, locked
+	const auto remember = [&now](obs_scene_t *s) {
+		for (obs_sceneitem_t *it : list_items(s))
+			now[obs_sceneitem_get_source(it)] = {obs_sceneitem_visible(it), obs_sceneitem_locked(it)};
+	};
+	remember(scene);
+	for (obs_sceneitem_t *it : list_items(scene))
+		if (obs_sceneitem_is_group(it))
+			remember(obs_sceneitem_group_get_scene(it));
+	const auto replace = [this, &now](obs_scene_t *s, obs_data_t *holder) {
+		const auto old = list_items(s);
+		std::vector<std::pair<obs_sceneitem_t *, OBSData>> added;
+		OBSDataArrayAutoRelease items = obs_data_get_array(holder, "items");
+		for (size_t i = 0; i < obs_data_array_count(items); ++i) {
+			OBSDataAutoRelease it = obs_data_array_item(items, i);
+			obs_source_t *src = source(obs_data_get_string(it, "source"));
+			if (obs_sceneitem_t *item = src ? obs_scene_add(s, src) : nullptr)
+				added.emplace_back(item, OBSData(it.Get()));
+		}
+		for (obs_sceneitem_t *item : old)
+			obs_sceneitem_remove(item);
+		for (auto &[item, state] : added) {
+			const auto kept = now.find(obs_sceneitem_get_source(item));
+			if (kept == now.end())
+				continue;
+			obs_data_set_bool(state, "visible", kept->second.first);
+			obs_data_set_bool(state, "locked", kept->second.second);
+		}
+		for (auto &[item, state] : added) {
+			const bool group = obs_source_is_group(obs_sceneitem_get_source(item));
+			if (group)
+				obs_sceneitem_defer_group_resize_begin(item);
+			obs_sceneitem_set_id(item, obs_data_get_int(state, "id"));
+			load_item_state(item, state);
+			if (group)
+				obs_sceneitem_defer_group_resize_end(item);
+		}
+	};
+	std::vector<obs_source_t *> before;
+	for (obs_sceneitem_t *it : list_items(scene))
+		if (obs_sceneitem_is_group(it))
+			before.push_back(obs_sceneitem_get_source(it));
+	std::vector<OBSSource> held(before.begin(), before.end()); // until the orphan check below
+	// No frame between the steps: libobs resizes groups while it renders, around half-restored items.
+	struct Graphics {
+		Graphics() { obs_enter_graphics(); }
+		~Graphics() { obs_leave_graphics(); }
+	} hold;
+	OBSDataArrayAutoRelease groups = obs_data_get_array(layout, "groups");
+	for (size_t i = 0; i < obs_data_array_count(groups); ++i) {
+		OBSDataAutoRelease g = obs_data_array_item(groups, i);
+		const std::string gid = obs_data_get_string(g, "id");
+		if (!is_group_id(gid)) {
+			if (source(gid))
+				return false;
+			OBSSourceAutoRelease src =
+				obs_source_create("group", free_name(obs_data_get_string(g, "name")).c_str(), nullptr, nullptr);
+			if (!src)
+				return false;
+			add_group_entry(gid, obs_group_from_source(src));
+		}
+		std::vector<obs_sceneitem_t *> shown; // resize of the group waits until its items are back
+		for (const auto &[sc, one] : group_uses(gid))
+			if (obs_sceneitem_t *it = find_item(sc, one)) {
+				obs_sceneitem_defer_group_resize_begin(it);
+				obs_sceneitem_addref(it);
+				shown.push_back(it);
+			}
+		replace(find(gid), g);
+		for (obs_sceneitem_t *it : shown) {
+			obs_sceneitem_defer_group_resize_end(it);
+			obs_sceneitem_release(it);
+		}
+	}
+	replace(scene, layout);
+	for (size_t i = 0; i < obs_data_array_count(groups); ++i) {
+		OBSDataAutoRelease g = obs_data_array_item(groups, i);
+		OBSDataArrayAutoRelease uses = obs_data_get_array(g, "uses");
+		for (size_t j = 0; j < obs_data_array_count(uses); ++j) {
+			OBSDataAutoRelease u = obs_data_array_item(uses, j);
+			if (obs_sceneitem_t *it = find_item(obs_data_get_string(u, "scene"), obs_data_get_int(u, "id"))) {
+				obs_sceneitem_defer_group_resize_begin(it);
+				load_item_state(it, u);
+				obs_sceneitem_defer_group_resize_end(it);
+			}
+		}
+	}
+	std::vector<std::string> removed;
+	remove_orphans(before, removed); // groups no scene shows any more
+	return true;
+}
+
+// ---------------------------------------------------------------- compositing and clipboard
+
+bool SceneCatalog::set_item_blend(const std::string &scene_id, int64_t item_id, const std::string &mode,
+				  const std::string &method, const std::string &scale, CatalogError &err)
+{
+	obs_sceneitem_t *item = find_item(scene_id, item_id);
+	if (!item) {
+		err = make_error("not_found", "not_found", "item");
+		return false;
+	}
+	const int m = index_of(kBlendModes, mode.c_str()), k = index_of(kBlendMethods, method.c_str()),
+		  s = index_of(kScaleFilters, scale.c_str());
+	if ((!mode.empty() && m < 0) || (!method.empty() && k < 0) || (!scale.empty() && s < 0)) {
+		err = make_error("invalid_params", "invalid", "blend");
+		return false;
+	}
+	if (m >= 0)
+		obs_sceneitem_set_blending_mode(item, static_cast<obs_blending_type>(m));
+	if (k >= 0)
+		obs_sceneitem_set_blending_method(item, static_cast<obs_blending_method>(k));
+	if (s >= 0)
+		obs_sceneitem_set_scale_filter(item, static_cast<obs_scale_type>(s));
+	return true;
+}
+
+bool SceneCatalog::copy_item(const std::string &scene_id, int64_t item_id, CatalogError &err)
+{
+	obs_sceneitem_t *item = find_item(scene_id, item_id);
+	if (!item) {
+		err = make_error("not_found", "not_found", "item");
+		return false;
+	}
+	clip_source_ = id_of(obs_sceneitem_get_source(item));
+	OBSDataAutoRelease state = save_item(item, clip_source_);
+	clip_state_ = state.Get();
+	return true;
+}
+
+bool SceneCatalog::paste_item(const std::string &scene_id, bool independent, std::string &out_source_id,
+			      int64_t &out_item_id, CatalogError &err)
+{
+	obs_scene_t *scene = find(scene_id);
+	obs_source_t *src = clip_source_.empty() ? nullptr : source(clip_source_);
+	if (!scene || !src) {
+		err = scene ? make_error("rejected", "clipboard_empty") : make_error("not_found", "not_found", "scene");
+		return false;
+	}
+	OBSSource target = src;
+	if (independent) {
+		target = copy_of(src, obs_source_get_name(src), out_source_id, err);
+		if (!target)
+			return false;
+	} else {
+		if (would_cycle(scene_id, clip_source_)) {
+			err = make_error("rejected", "cycle", obs_source_get_name(src));
+			return false;
+		}
+		if (shows_group(scene, src)) {
+			err = make_error("rejected", "group_twice");
+			return false;
+		}
+		out_source_id = clip_source_;
+	}
+	obs_sceneitem_t *item = obs_source_is_group(target) && is_group_id(scene_id) ? nullptr : add_item(scene, target);
+	if (!item) {
+		std::vector<std::string> ignore;
+		remove_orphans({target.Get()}, ignore);
+		err = make_error("rejected", "create_failed", "item");
+		return false;
+	}
+	load_item_state(item, clip_state_);
+	out_item_id = obs_sceneitem_get_id(item);
+	return true;
+}
+
+bool SceneCatalog::paste_transform(const std::string &scene_id, int64_t item_id, CatalogError &err)
+{
+	obs_sceneitem_t *item = find_item(scene_id, item_id);
+	if (!item || !clip_state_) {
+		err = item ? make_error("rejected", "clipboard_empty") : make_error("not_found", "not_found", "item");
+		return false;
+	}
+	// Position, size, rotation, crop and bounds only; visibility, lock and blending stay.
+	OBSDataAutoRelease only = obs_data_create_from_json(obs_data_get_json(clip_state_));
+	for (const char *key : {"visible", "locked", "animate", "blendMode", "blendMethod", "scaleFilter"})
+		obs_data_erase(only, key);
+	load_item_state(item, only);
+	return true;
+}
+
+bool SceneCatalog::copy_filters(const std::string &source_id, CatalogError &err)
+{
+	obs_source_t *src = source(source_id);
+	if (!src || obs_source_filter_count(src) == 0) {
+		err = src ? make_error("rejected", "no_filters") : make_error("not_found", "not_found", "source");
+		return false;
+	}
+	OBSDataArrayAutoRelease filters = source_filters::save_filters(src);
+	clip_filters_ = filters.Get();
+	return true;
+}
+
+bool SceneCatalog::paste_filters(const std::string &source_id, CatalogError &err)
+{
+	obs_source_t *src = source(source_id);
+	if (!src || !clip_filters_) {
+		err = src ? make_error("rejected", "clipboard_empty") : make_error("not_found", "not_found", "source");
+		return false;
+	}
+	// Appended after the filters it already has; names that exist get a number.
+	source_filters::load_filters(src, clip_filters_);
+	return true;
+}
+
 bool SceneCatalog::duplicate_item(const std::string &scene_id, int64_t item_id, bool independent, const std::string &name,
 				  std::string &out_source_id, int64_t &out_item_id, CatalogError &err)
 {
@@ -1284,37 +2033,20 @@ bool SceneCatalog::duplicate_item(const std::string &scene_id, int64_t item_id, 
 	obs_source_t *src = obs_sceneitem_get_source(item);
 	OBSSource target = src;
 	if (independent) {
-		if (obs_source_is_scene(src) || (obs_source_get_output_flags(src) & OBS_SOURCE_DO_NOT_DUPLICATE)) {
-			err = make_error("rejected", "not_duplicable", obs_source_get_name(src));
-			return false;
-		}
-		if (inputs_.size() >= kMaxSources) {
-			err = make_error("rejected", "limit", std::to_string(kMaxSources));
-			return false;
-		}
 		std::string clean;
 		if (!check_name(name.empty() ? std::string(obs_source_get_name(src)) : name, clean, err))
 			return false;
-		// A deep copy of the settings (obs_source_duplicate shares nested objects such as fonts).
-		OBSDataAutoRelease settings = obs_source_get_settings(src);
-		OBSDataAutoRelease copy = obs_data_create_from_json(obs_data_get_json(settings));
-		OBSSourceAutoRelease dup = obs_source_create(obs_source_get_id(src), free_name(clean).c_str(), copy, nullptr);
-		if (!dup) {
-			err = make_error("rejected", "create_failed", obs_source_get_id(src));
+		target = copy_of(src, clean, out_source_id, err);
+		if (!target)
+			return false;
+	} else {
+		if (shows_group(scene, src)) {
+			err = make_error("rejected", "group_twice");
 			return false;
 		}
-		obs_source_set_volume(dup, obs_source_get_volume(src));
-		obs_source_set_muted(dup, obs_source_muted(src));
-		audio_source::apply(dup, audio_source::read(src)); // Phase 5.4: monitoring, tracks, ... and filters
-		OBSDataArrayAutoRelease filters = source_filters::save_filters(src);
-		source_filters::load_filters(dup, filters);
-		out_source_id = new_id("src");
-		inputs_.push_back({out_source_id, dup.Get()});
-		target = dup.Get();
-	} else {
 		out_source_id = id_of(src);
 	}
-	obs_sceneitem_t *copy = obs_scene_add(scene, target);
+	obs_sceneitem_t *copy = add_item(scene, target);
 	if (!copy) {
 		std::vector<std::string> ignore;
 		remove_orphans({target.Get()}, ignore);
@@ -1385,6 +2117,14 @@ void SceneCatalog::release_all()
 	for (auto &e : scenes_)
 		obs_source_remove(obs_scene_get_source(e.scene));
 	scenes_.clear();
+	for (const auto &g : groups_)
+		obs_source_remove(obs_scene_get_source(g.scene));
+	groups_.clear();
+	next_group_item_id_ = 1000000;
+	next_moved_item_id_ = 2000000;
+	clip_source_.clear();
+	clip_state_ = nullptr;
+	clip_filters_ = nullptr;
 	for (auto &i : inputs_)
 		obs_source_remove(i.source);
 	inputs_.clear();

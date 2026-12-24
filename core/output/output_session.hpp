@@ -100,6 +100,7 @@ public:
 	bool can_pause() const; // running, and no encoder shared with another output
 	bool split_now();       // closes the current file and continues in a new one
 	bool save_replay();
+	bool encoder_paused() const; // shared with a paused recording: nothing is encoded
 	// Files written by the current or last recording session, oldest first.
 	const std::vector<std::string> &files() const { return files_; }
 	const std::string &last_replay() const { return last_replay_; }
@@ -176,6 +177,7 @@ private:
 	std::vector<std::string> files_;
 	std::string last_replay_;
 	uint64_t replays_saved_ = 0;
+	uint64_t pause_frame_ = 0; // video frame time of the last pause
 	bool releasing_ = false;
 	bool video_shared_ = false;
 	bool audio_shared_ = false;

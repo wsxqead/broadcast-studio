@@ -1,5 +1,9 @@
 #include "output_session.hpp"
 
+#include <atomic>
+#include <thread>
+
+#include "encoder_options.hpp"
 #include "host_log.hpp"
 
 #include <cstdio>
@@ -53,7 +57,7 @@ bool record_format_info(const std::string &format, RecordFormat &out)
 bool record_format_supports(const std::string &format, const std::string &video_kind)
 {
 	// mov_output accepts h264;hevc;prores (mp4-output.c). AV1 in MOV is not offered.
-	if (video_kind == "av1")
+	if (encoder_options::is_av1(video_kind))
 		return format == "mkv" || format == "mp4" || format == "fragmented_mp4";
 	RecordFormat f;
 	return record_format_info(format, f);
@@ -106,6 +110,15 @@ void push_host_event(EventQueue *queue, const std::string &dest, uint64_t genera
 	e.detail = std::move(detail);
 	e.source_thread = GetCurrentThreadId();
 	queue->push(std::move(e));
+}
+
+// OBS plugin error texts carry markup ("<br>"); ours are plain text.
+std::string plain_text(const char *text)
+{
+	std::string s = text;
+	for (size_t i = s.find("<br>"); i != std::string::npos; i = s.find("<br>", i))
+		s.replace(i, 4, " ");
+	return s;
 }
 
 } // namespace
@@ -291,10 +304,23 @@ bool OutputSession::start()
 		// The "starting" signal fires synchronously inside this call.
 		if (!obs_output_start(rt->output)) {
 			const char *err = obs_output_get_last_error(rt->output);
-			push_host_event(q, dest, rt->generation, "host.start_failed", 0.0, err ? err : "(no error text)");
+			push_host_event(q, dest, rt->generation, "host.start_failed", 0.0, err ? plain_text(err) : "(no error text)");
 		}
 	});
 	return true;
+}
+
+// libobs leaves an output in "stopping" for good when it is resumed or stopped within the video frame in
+// which it was paused (the pause window of the encoders is then empty). Wait until the video has moved past
+// that frame (a few frames at most; the limit only covers a stalled video thread).
+static void wait_past_pause(uint64_t paused_frame)
+{
+	if (!paused_frame)
+		return;
+	const uint64_t until = paused_frame + 3 * obs_get_frame_interval_ns();
+	const auto deadline = Clock::now() + std::chrono::milliseconds(500);
+	while (obs_get_video_frame_time() < until && Clock::now() < deadline)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
 bool OutputSession::stop()
@@ -330,7 +356,8 @@ bool OutputSession::stop()
 	// directly, which joins the connect thread and then signals "stop".
 	const bool before_active = from == SessionState::Starting || from == SessionState::Connecting;
 	const bool force = destination_.use_force_stop || before_active;
-	worker_.post([rt, q, dest, force, from]() {
+	worker_.post([rt, q, dest, force, from, paused_frame = pause_frame_]() {
+		wait_past_pause(paused_frame); // obs_output_stop resumes a paused output itself
 		const auto t0 = Clock::now();
 		if (force)
 			obs_output_force_stop(rt->output);
@@ -417,7 +444,7 @@ void OutputSession::handle(const EngineEvent &e)
 			const char *err = obs_output_get_last_error(o);
 			last_stop_code_ = static_cast<int>(e.code);
 			error_kind_ = error_kind_of(last_stop_code_);
-			last_error_ = "code " + std::to_string(e.code) + (err ? std::string(": ") + err : "");
+			last_error_ = "code " + std::to_string(e.code) + (err ? ": " + plain_text(err) : "");
 			host_log::error("%s stopped with %s", destination_.id.c_str(), last_error_.c_str());
 			set_state(SessionState::Failed, "stop with error code");
 		}
@@ -571,11 +598,21 @@ bool OutputSession::paused() const
 	return runtime_ && obs_output_paused(runtime_->output);
 }
 
+bool OutputSession::encoder_paused() const
+{
+	return runtime_ && runtime_->video_encoder && obs_encoder_paused(runtime_->video_encoder);
+}
+
 bool OutputSession::set_paused(bool paused)
 {
 	if (!runtime_ || (paused && !can_pause()) || (!paused && !this->paused()))
 		return false;
-	return obs_output_pause(runtime_->output, paused);
+	if (!paused)
+		wait_past_pause(pause_frame_);
+	const bool ok = obs_output_pause(runtime_->output, paused);
+	if (ok && paused)
+		pause_frame_ = obs_get_video_frame_time();
+	return ok;
 }
 
 bool OutputSession::split_now()
@@ -593,6 +630,14 @@ bool OutputSession::save_replay()
 {
 	if (!runtime_ || destination_.kind != "replay" || state_ != SessionState::Streaming)
 		return false;
+	// libobs overwrites an existing replay file and names it by the second: every save after the first of
+	// this run gets a number (libobs reads the format when it writes the file).
+	static std::atomic<unsigned> saves{0};
+	if (const unsigned n = saves++) {
+		OBSDataAutoRelease s = obs_data_create();
+		obs_data_set_string(s, "format", (destination_.split_pattern + "-" + std::to_string(n + 1)).c_str());
+		obs_output_update(runtime_->output, s);
+	}
 	calldata_t cd = {0};
 	const bool ok = proc_handler_call(obs_output_get_proc_handler(runtime_->output), "save", &cd);
 	calldata_free(&cd);

@@ -8,13 +8,13 @@ import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { nextName } from './ScenePanel';
 
-const CAPTURE: readonly SourceCategory[] = ['display', 'window', 'game', 'camera'];
+const CAPTURE: readonly SourceCategory[] = ['display', 'window', 'game', 'camera', 'decklink', 'aja'];
 // Phase 5.4: sources that capture a real device's or program's sound.
 const AUDIO_DEVICE: readonly SourceCategory[] = ['audioInput', 'audioOutput'];
 
 /** Picker groups (Phase 12): by what the user wants to show, not by libobs plugin. */
 const GROUPS: { id: 'capture' | 'media' | 'web' | 'audio' | 'other'; categories: readonly SourceCategory[] }[] = [
-  { id: 'capture', categories: ['display', 'window', 'game', 'camera'] },
+  { id: 'capture', categories: ['display', 'window', 'game', 'camera', 'decklink', 'aja'] },
   { id: 'media', categories: ['image', 'slideshow', 'media', 'text', 'color'] },
   { id: 'web', categories: ['browser'] },
   { id: 'audio', categories: ['audioInput', 'audioOutput', 'audioProcess'] },

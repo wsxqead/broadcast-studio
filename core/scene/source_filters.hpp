@@ -34,6 +34,7 @@ constexpr size_t kMaxFilters = 16;
 const char *kind_name(Kind k); // "audio" | "video"
 std::vector<FilterType> filter_types(); // the whole allow-list
 bool filter_type_allowed(const std::string &id);
+bool vst_path_allowed(const std::string &path); // a file inside one of the standard VST folders
 // The type is allowed, registered and applies to this source (video/audio flags).
 bool applies(obs_source_t *source, const std::string &type);
 std::vector<FilterInfo> filters(obs_source_t *source); // top (first applied) first

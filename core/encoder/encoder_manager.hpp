@@ -13,15 +13,18 @@
 // Video and audio are compared separately: two destinations may share the
 // audio encoder while needing different video encoders.
 struct EncoderProfile {
-	std::string video_kind = "nvenc"; // nvenc | hevc | av1 (NVENC) | x264
+	std::string video_kind = "nvenc"; // encoder_options kinds: nvenc | hevc | av1 | x264 | qsv... | amf...
 	uint32_t width = 1920;            // encoded size; scaled on the GPU if it differs from the canvas output
 	uint32_t height = 1080;
 	uint32_t fps_divisor = 1; // libobs only supports integer divisors of the canvas fps
 	int video_bitrate_kbps = 6000;
-	std::string rate_control = "cbr"; // cbr | vbr | cqp (constant quality: NVENC CQP, x264 CRF)
+	std::string rate_control = "cbr"; // cbr | vbr | cqp (constant quality) | cqvbr | lossless | abr
 	int cq_level = 23;                // cqp only: lower = better quality, bigger file
 	int keyint_sec = 2;
-	std::string preset = "p5"; // NVENC preset; x264 always uses "veryfast" here
+	// Further encoder settings chosen by the user (JSON object, encoder_options), and the same in
+	// canonical form for the key. Without them: NVENC preset p5, x264 veryfast.
+	std::string options_json;
+	std::string options_key;
 	int audio_bitrate_kbps = 160;
 	size_t audio_track = 0; // libobs mixer index
 	// Scale on the GPU (obs_encoder_set_gpu_scale_type) instead of libobs' CPU

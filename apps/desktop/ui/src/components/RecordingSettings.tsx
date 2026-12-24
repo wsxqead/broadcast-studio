@@ -1,3 +1,4 @@
+import { EncoderAdvanced, RateControlSelect, useEncoderProperties } from './EncoderOptions';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
@@ -33,7 +34,7 @@ export function formatExtension(format: RecordFormat | undefined): string {
 
 /** Formats that can hold the codec (no AV1 in MOV; same rule as the host). */
 export function formatSupports(format: RecordFormat, encoder: VideoEncoderKind): boolean {
-  return encoder !== 'av1' || format === 'mkv' || format === 'mp4' || format === 'fragmented_mp4';
+  return !encoder.endsWith('av1') || format === 'mkv' || format === 'mp4' || format === 'fragmented_mp4';
 }
 
 /** The name a recording started at `when` would get (before " (2)" for a taken name). */
@@ -184,6 +185,7 @@ export function RecordingFields({
   const rc: RateControl = v.rateControl ?? 'cbr';
   const list = encoders && encoders.length > 0 ? encoders : FALLBACK_ENCODERS;
   const video = (patch: Partial<RecordingVideo>) => set({ ...doc, video: { ...v, ...patch } });
+  const encoderDesc = useEncoderProperties(v.encoder, rc, v.settings);
   const tracks = new Set((doc.audio.tracks ?? [{ track: 1 }]).map((x) => x.track));
   const setTrack = (n: number, on: boolean) => {
     const next = new Set(tracks);
@@ -250,7 +252,7 @@ export function RecordingFields({
       ) : (
         <>
           <Field label={t('cfg.encoder')}>
-            <select value={v.encoder} onChange={(e) => video({ encoder: e.target.value as VideoEncoderKind })}>
+            <select value={v.encoder} onChange={(e) => video({ encoder: e.target.value as VideoEncoderKind, rateControl: 'cbr', settings: {} })}>
               {list.map((enc) => (
                 <option key={enc.kind} value={enc.kind}>
                   {enc.name}
@@ -290,13 +292,9 @@ export function RecordingFields({
           </div>
           <div className="cfg-row">
             <Field label={t('rec.rateControl')} hint={t(`rec.rc.${rc}Hint` as MessageKey)}>
-              <select value={rc} onChange={(e) => video({ rateControl: e.target.value as RateControl })}>
-                <option value="cbr">{t('rec.rc.cbr')}</option>
-                <option value="vbr">{t('rec.rc.vbr')}</option>
-                <option value="cqp">{t('rec.rc.cqp')}</option>
-              </select>
+              <RateControlSelect value={rc} desc={encoderDesc} onChange={(rateControl) => video({ rateControl })} />
             </Field>
-            {rc === 'cqp' ? (
+            {rc === 'lossless' ? null : rc === 'cqp' || rc === 'cqvbr' ? (
               <Field label={t('rec.cqLevel')}>
                 <input type="number" min={1} max={51} value={v.cqLevel ?? 23} onChange={(e) => video({ cqLevel: Number(e.target.value) })} />
               </Field>
@@ -309,6 +307,7 @@ export function RecordingFields({
               <input type="number" min={1} max={10} value={v.keyintSec} onChange={(e) => video({ keyintSec: Number(e.target.value) })} />
             </Field>
           </div>
+          <EncoderAdvanced desc={encoderDesc} settings={v.settings} onChange={(settings) => video({ settings })} />
           <Field label={t('cfg.audioBitrate')}>
             <select value={doc.audio.bitrateKbps} onChange={(e) => set({ ...doc, audio: { ...doc.audio, bitrateKbps: Number(e.target.value) } })}>
               {[96, 128, 160, 192, 256, 320].map((b) => (

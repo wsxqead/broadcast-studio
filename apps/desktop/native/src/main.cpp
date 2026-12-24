@@ -158,8 +158,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		const bool has_value = i + 1 < args.size();
 		if ((a == L"--ui-dir" || a == L"--assets" || a == L"--data-dir" || a == L"--settings-dir" || a == L"--recordings") && has_value)
 			forward_args.insert(forward_args.end(), {a, args[i + 1]});
-		else if (a == L"--qt")
+		else if (a == L"--qt" || a == L"--no-browser")
 			forward_args.push_back(a);
+		else if (a == L"--obs-config-dir" && has_value)
+			forward_args.insert(forward_args.end(), {a, args[i + 1]});
 		if (a == L"--instance" && has_value)
 			instance = args[++i];
 		else if (a == L"--ui-dir" && has_value)
@@ -258,9 +260,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	if (!settings_now.has_filename()) // a trailing separator would make parent_path() the folder itself
 		settings_now = settings_now.parent_path();
 	const fs::path settings_base = settings_now.parent_path();
+	const fs::path recordings_base = fs::path(std::u8string(opt.recordings_dir.begin(), opt.recordings_dir.end()));
+	const fs::path data_base = data_root; // before a named instance moves into its own folder
 	if (!instance.empty()) {
 		if (!instances::valid_name(instance)) {
 			MessageBoxW(nullptr, L"The instance name is not valid (letters, digits, space, _ and -; 32 at most).",
+				    product::kDisplayNameW, MB_ICONERROR);
+			return 2;
+		}
+		// Instances are made in the program (or by launching one that exists): a shortcut with an old or
+		// mistyped name must not quietly start an empty one.
+		std::error_code missing_ec;
+		if (!fs::is_directory(settings_base / L"instances" / instance, missing_ec)) {
+			MessageBoxW(nullptr, L"There is no instance with this name. Create it from the program first.",
 				    product::kDisplayNameW, MB_ICONERROR);
 			return 2;
 		}
@@ -272,6 +284,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		opt.instance_name = instance;
 	}
 	opt.instances.settings_base = settings_base;
+	opt.instances.recordings_base = recordings_base;
+	opt.instances.data_base = data_base;
 	opt.instances.current_settings = settings_now;
 	opt.instances.current = instance;
 	opt.instances.base_mutex = base_mutex;

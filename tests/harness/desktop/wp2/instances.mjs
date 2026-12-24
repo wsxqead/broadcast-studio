@@ -122,13 +122,53 @@ try {
   if (gone) childPid = 0;
   check('its log and web data are its own', existsSync(`${data}/instances/empty/logs/desktop.log`) && existsSync(`${data}/instances/empty/webview-data`));
 
+  // rename and delete
+  const refused = async (cmd, params, code) => {
+    const r = await a.raw(cmd, params);
+    return !r.ok && r.error.message.startsWith(`${code}|`);
+  };
+  check('the default instance cannot be renamed or deleted', !(await a.raw('instance.delete', { name: '' })).ok && !(await a.raw('instance.rename', { name: '', newName: 'z' })).ok);
+  const b2 = await launch(data, { port: 9224, args: ['--instance', '게임 B'] });
+  apps.push(b2);
+  check('a running instance cannot be deleted', await refused('instance.delete', { name: '게임 B' }, 'instance_running'));
+  check('nor renamed', await refused('instance.rename', { name: '게임 B', newName: 'x' }, 'instance_running'));
+  await b2.quit();
+  check('a name in use is refused', await refused('instance.rename', { name: '게임 B', newName: 'EMPTY' }, 'instance_exists'));
+  check('a bad new name is refused', await refused('instance.rename', { name: '게임 B', newName: '../x' }, 'instance_name'));
+  await sleep(2000); // the browser processes of the closed instance let go of its folder
+  const scope = json(`${bDir}/app.json`).credentialScope;
+  await a.req('instance.rename', { name: '게임 B', newName: '게임 C' });
+  const cDir = `${data}/instances/게임 C`;
+  check('renamed: the folder moved with its settings and key scope', !existsSync(`${data}/instances/게임 B`) && json(`${cDir}/settings/app.json`).credentialScope === scope);
+  const c = await launch(data, { port: 9224, args: ['--instance', '게임 C'] });
+  apps.push(c);
+  const cOut = (await c.req('output.list')).outputs.find((o) => o.name.startsWith('Local B'));
+  const started = await c.raw('output.start', { id: cOut.id });
+  check('the renamed instance still has its stream key and scenes', started.ok && (await c.req('scene.list')).scenes.some((s) => s.name === 'only-b'), JSON.stringify(started.error));
+  await c.req('output.stop', { id: cOut.id });
+  await c.quit();
+  check('its default recording folder follows the new name', !existsSync(`${data}/recordings/게임 B`) && existsSync(`${data}/recordings/게임 C`));
+  const recordings = existsSync(`${data}/recordings/게임 C`) ? readdirSync(`${data}/recordings/게임 C`).length : 0;
+  writeFileSync(`${data}/instances/empty/keep.mkv`, 'x');
+  check('a folder holding a recording is not deleted', (await refused('instance.delete', { name: 'empty' }, 'instance_recordings')) && existsSync(`${data}/instances/empty/keep.mkv`));
+  await sleep(2000);
+  await a.req('instance.delete', { name: '게임 C' });
+  check('deleted: its folder is gone', !existsSync(cDir) && !(await a.req('instance.list')).instances.some((i) => i.name === '게임 C'));
+  check('its stored key is removed', /instance deleted \(folders to the Recycle Bin, 1 stored key/.test(readFileSync(`${data}/logs/desktop.log`, 'utf8')));
+  check('its recordings and the default data stay', recordings > 0 && readdirSync(`${data}/recordings/게임 C`).length === recordings && existsSync(`${data}/settings/app.json`));
+  const unknown = spawnSync(EXE, ['--data-dir', win32(data), '--instance', 'no such'], { cwd: `${PREVIEW}/runtime/bin/64bit`, timeout: 6000 });
+  check('a name that does not exist does not create an instance', (unknown.status === 2 || unknown.error?.code === 'ETIMEDOUT') && !existsSync(`${data}/instances/no such`), `status=${unknown.status} ${unknown.error?.code ?? ''}`);
+
   // the UI
   await a.evaluate(`(() => { const b = [...document.querySelectorAll('.topbar__menus button')][0]; b.click(); })()`);
   await sleep(600);
   await a.click('[role=menuitem], .menu__item, button', '인스턴스');
   await sleep(1500);
   const rows = await a.evaluate(`[...document.querySelectorAll('[data-testid=instance-row]')].map((e) => e.textContent).join(' / ')`);
-  check('the instance dialog lists them', rows.includes('게임 B') && rows.includes('기본 인스턴스'), rows);
+  check('the instance dialog lists them', rows.includes('empty') && rows.includes('기본 인스턴스'), rows);
+  await a.click('[data-testid=instance-delete]', '삭제');
+  await sleep(600);
+  check('deleting asks first', await a.evaluate(`!!document.querySelector('[data-testid=instance-delete-ok]')`));
   const shot = await a.shot();
   writeFileSync(`${work}/dialog.png`, Buffer.from(shot, 'base64'));
   check('default instance exits', (await a.quit()) === 0);
@@ -138,7 +178,7 @@ try {
   for (const app of apps) await app.quit();
   if (childPid) process.kill(childPid); // the instance this run started
   servers.forEach((s) => s.kill());
-  for (const d of [data, `${data}/instances/게임 B`, `${data}/instances/empty`]) if (existsSync(`${d}/settings/app.json`)) purgeKeys(d);
+  for (const d of [data, `${data}/instances/게임 B`, `${data}/instances/게임 C`, `${data}/instances/empty`]) if (existsSync(`${d}/settings/app.json`)) purgeKeys(d);
 }
 console.log(`INSTANCES passed=${pass}/${pass + fail}`);
 process.exit(fail ? 1 : 0);

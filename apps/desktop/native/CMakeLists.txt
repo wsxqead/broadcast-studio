@@ -85,6 +85,8 @@ add_executable(broadcast-studio-desktop WIN32
   src/hotkeys.cpp
   src/remux.cpp
   src/instances.cpp
+  src/cef_switches.cpp
+  src/script_host.cpp
   src/obs_import.cpp
   src/preview_host.cpp
   src/protocol.cpp
@@ -112,6 +114,12 @@ target_include_directories(broadcast-studio-desktop SYSTEM PRIVATE "${BS_WEBVIEW
 target_link_libraries(broadcast-studio-desktop PRIVATE bs_core bcrypt winhttp dbghelp
   "${BS_WEBVIEW2_SDK}/build/native/x64/WebView2LoaderStatic.lib" version ole32 shell32 advapi32 comdlg32)
 set_property(TARGET broadcast-studio-desktop PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+
+# Lua scripts (WP2): OBS's scripting library, loaded only when the user has a script.
+target_include_directories(broadcast-studio-desktop SYSTEM PRIVATE "${OBS_SOURCE_DIR}/shared/obs-scripting")
+target_link_libraries(broadcast-studio-desktop PRIVATE
+  "${OBS_BUILD_DIR}/shared/obs-scripting/${OBS_BUILD_CONFIG}/obs-scripting.lib" delayimp)
+target_link_options(broadcast-studio-desktop PRIVATE /DELAYLOAD:obs-scripting.dll)
 
 if(BS_QT_PREFIX)
   list(APPEND CMAKE_PREFIX_PATH "${BS_QT_PREFIX}")

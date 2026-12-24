@@ -49,6 +49,9 @@ Get-ChildItem $srcBin -Directory | Where-Object { $RuntimeProfile -ne 'no-qt' } 
 
 Add-RuntimeTree (Join-Path $ObsRundir 'core') (Join-Path $Dest 'core')
 Add-RuntimeTree (Join-Path $ObsRundir 'data\libobs') (Join-Path $Dest 'data\libobs')
+if (Test-Path (Join-Path $ObsRundir 'data\obs-scripting')) { # Lua script support (WP2)
+	Add-RuntimeTree (Join-Path $ObsRundir 'data\obs-scripting') (Join-Path $Dest 'data\obs-scripting')
+}
 
 if ($BrowserDll) {
 	$target = Join-Path $Dest 'core\obs-browser\obs-browser.dll'

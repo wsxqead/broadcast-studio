@@ -1,29 +1,27 @@
 #include "encoder_manager.hpp"
 
+#include "encoder_options.hpp"
 #include "host_log.hpp"
 
 #include <cstdio>
 
 const char *EncoderManager::video_encoder_id(const std::string &kind)
 {
-	if (kind == "hevc")
-		return "obs_nvenc_hevc_tex";
-	if (kind == "av1")
-		return "obs_nvenc_av1_tex"; // registered only when the GPU can encode AV1
-	if (kind == "x264")
-		return "obs_x264";
-	return "obs_nvenc_h264_tex";
+	return encoder_options::encoder_id(kind); // hardware kinds are registered only when the GPU has them
 }
 
 std::string EncoderProfile::video_key() const
 {
 	char buf[256];
-	const std::string rc = rate_control == "cqp" ? "cqp" + std::to_string(cq_level) : rate_control;
-	std::snprintf(buf, sizeof(buf), "%s|%ux%u|div%u|%dk|%s|kf%d|%s|%s", video_kind.c_str(), width, height,
-		      fps_divisor, video_bitrate_kbps, rc.c_str(), keyint_sec,
-		      video_kind == "x264" ? "veryfast" : preset.c_str(),
+	const std::string rc = rate_control == "cqp" || rate_control == "cqvbr" ? rate_control + std::to_string(cq_level)
+										: rate_control;
+	std::snprintf(buf, sizeof(buf), "%s|%ux%u|div%u|%dk|%s|kf%d|%s", video_kind.c_str(), width, height, fps_divisor,
+		      video_bitrate_kbps, rc.c_str(), keyint_sec,
 		      (gpu_scale && video_kind != "x264") ? "gpuscale" : "cpuscale");
-	return own_tag.empty() ? std::string(buf) : std::string(buf) + "|own:" + own_tag;
+	std::string key = buf;
+	if (!options_key.empty())
+		key += "|opt:" + options_key;
+	return own_tag.empty() ? key : key + "|own:" + own_tag;
 }
 
 std::string EncoderProfile::audio_key() const
@@ -48,22 +46,17 @@ obs_encoder_t *EncoderManager::create_video(const EncoderProfile &p)
 	OBSDataAutoRelease s = obs_data_create();
 	obs_data_set_int(s, "bitrate", p.video_bitrate_kbps);
 	obs_data_set_int(s, "keyint_sec", p.keyint_sec);
-	// Rate control names of the plugins (OBS 33.0.3): NVENC "CBR"/"VBR"/"CQP"
-	// (+ "cqp", "max_bitrate"), x264 "CBR"/"VBR"/"CRF" (+ "crf"). NVENC
-	// compares "CBR" case-sensitively for H.264 buffering SEI (nvenc.c), so the
-	// upper-case name is sent (Phase 5.3 and earlier sent "cbr": same rate
-	// control mode, without that SEI).
-	const bool vbr = p.rate_control == "vbr", cq = p.rate_control == "cqp";
-	if (p.video_kind == "x264") {
-		obs_data_set_string(s, "rate_control", cq ? "CRF" : vbr ? "VBR" : "CBR");
-		obs_data_set_int(s, "crf", p.cq_level);
+	encoder_options::apply_rate(s, p.video_kind, p.rate_control, p.cq_level, p.video_bitrate_kbps);
+	if (p.video_kind == "x264")
 		obs_data_set_string(s, "preset", "veryfast");
-	} else {
-		obs_data_set_string(s, "rate_control", cq ? "CQP" : vbr ? "VBR" : "CBR");
-		obs_data_set_int(s, "cqp", p.cq_level);
-		if (vbr)
-			obs_data_set_int(s, "max_bitrate", p.video_bitrate_kbps * 3 / 2);
-		obs_data_set_string(s, "preset", p.preset.c_str());
+	else if (encoder_options::is_nvenc(p.video_kind))
+		obs_data_set_string(s, "preset", "p5");
+	if (!p.options_json.empty()) {
+		OBSDataAutoRelease chosen = obs_data_create_from_json(p.options_json.c_str());
+		if (chosen) {
+			encoder_options::strip_reserved(chosen); // a stored file must not override the preset fields
+			obs_data_apply(s, chosen);
+		}
 	}
 	const std::string name = "ms_video_" + std::to_string(++created_);
 	obs_encoder_t *enc = obs_video_encoder_create(video_encoder_id(p.video_kind), name.c_str(), s, nullptr);

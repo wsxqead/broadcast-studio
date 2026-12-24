@@ -52,6 +52,16 @@ export const COMMANDS = [
   'source.remove',
   'source.rename',
   'source.duplicate',
+  'source.group',
+  'source.ungroup',
+  'source.moveToGroup',
+  'source.removeFromGroup',
+  'source.setBlend',
+  'source.copy',
+  'source.paste',
+  'source.pasteTransform',
+  'source.copyFilters',
+  'source.pasteFilters',
   'source.setLocked',
   'source.move',
   'source.getProperties',
@@ -89,9 +99,12 @@ export const COMMANDS = [
   'transition.setProperties',
   'source.media',
   'source.mediaControl',
+  'encoder.getProperties',
   'instance.list',
   'instance.create',
   'instance.launch',
+  'instance.rename',
+  'instance.delete',
   // Phase 16: recording files
   'recording.list',
   'recording.open',
@@ -113,6 +126,14 @@ export const COMMANDS = [
   'hotkey.get',
   'hotkey.set',
   'platform.list',
+  'service.list',
+  'script.list',
+  'script.add',
+  'script.remove',
+  'script.reload',
+  'script.getProperties',
+  'script.setProperties',
+  'script.pressButton',
   'preset.check',
   'video.check',
   'preflight.run',
@@ -289,6 +310,12 @@ export interface SceneItem {
   locked: boolean;
   hasAudio: boolean;
   /** A nested scene (scene source). */
+  /** WP2: a group; its items are in `children` and their commands name `sourceId` as the scene. */
+  isGroup?: boolean;
+  children?: SceneItem[];
+  blendMode?: string;
+  blendMethod?: string;
+  scaleFilter?: string;
   isScene: boolean;
   /** Scene items (in every scene) that show this source. */
   uses: number;
@@ -370,6 +397,7 @@ export type TransformAction = (typeof TRANSFORM_ACTIONS)[number];
 export interface SourcesData {
   sceneId: string;
   items: SceneItem[];
+  canPaste?: boolean;
 }
 
 /** Device of a WASAPI audio source (Phase 5.4). status from the host's device list (every 3 s). */
@@ -695,7 +723,12 @@ export interface ConfigDoc {
   updatedAt?: string;
 }
 export interface VideoEncoding {
-  encoder: 'nvenc' | 'x264';
+  /** H.264 encoders (streams); the hardware ones exist only where the runtime registered them. */
+  encoder: 'nvenc' | 'x264' | 'qsv' | 'amf';
+  rateControl?: RateControl;
+  cqLevel?: number;
+  /** WP2: further settings of the encoder (encoder.getProperties). */
+  settings?: Record<string, unknown>;
   width: number;
   height: number;
   fpsDivisor: number;
@@ -746,12 +779,14 @@ export interface StreamPresetDoc extends ConfigDoc {
 }
 export const RECORD_FORMATS = ['mkv', 'mp4', 'fragmented_mp4', 'mov', 'fragmented_mov'] as const;
 export type RecordFormat = (typeof RECORD_FORMATS)[number];
-export type VideoEncoderKind = 'nvenc' | 'hevc' | 'av1' | 'x264';
-export type RateControl = 'cbr' | 'vbr' | 'cqp';
+export type VideoEncoderKind = 'nvenc' | 'hevc' | 'av1' | 'x264' | 'qsv' | 'qsv_hevc' | 'qsv_av1' | 'amf' | 'amf_hevc' | 'amf_av1';
+export type RateControl = 'cbr' | 'vbr' | 'cqp' | 'cqvbr' | 'lossless' | 'abr';
+export interface EncoderProperties {
+  properties: SourceProperty[];
+  rateControls: { value: RateControl }[];
+}
 export interface RecordingVideo extends Omit<VideoEncoding, 'encoder'> {
   encoder: VideoEncoderKind;
-  rateControl?: RateControl;
-  cqLevel?: number;
 }
 export interface RecordingPresetDoc extends ConfigDoc {
   fileNamePattern: string;
@@ -837,7 +872,9 @@ export type SourceCategory =
   | 'audioInput'
   | 'audioOutput'
   | 'audioProcess'
-  | 'slideshow';
+  | 'slideshow'
+  | 'decklink'
+  | 'aja';
 
 export interface SourceType {
   category: SourceCategory;

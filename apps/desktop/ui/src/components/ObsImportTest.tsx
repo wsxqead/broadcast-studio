@@ -84,12 +84,12 @@ export function ObsImportTest({ mode }: { mode: number }) {
       // ---- preview (nothing is saved)
       const before = await counts();
       const pv = await req<ObsImportResult>('obs.preview', { path: obsDir, profile, collection: show });
-      add('preview converts scenes and sources', pv.summary.scenes === 3 && pv.summary.sources === 6 && pv.summary.profile && pv.summary.collection, JSON.stringify(pv.summary));
+      add('preview converts scenes and sources', pv.summary.scenes === 2 && pv.summary.sources === 6 && pv.summary.profile && pv.summary.collection, JSON.stringify(pv.summary));
       add('preview: unsupported plugin source', has(pv, 'unsupported', 'type_unsupported|ndi_source'));
       add('preview: missing media files', pv.entries.filter((e) => e.note.startsWith('file_missing|')).length === 2);
-      add('preview: unsupported filter', has(pv, 'unsupported', 'filter_unsupported|vst_filter'));
+      add('preview: unsupported filter', has(pv, 'unsupported', 'filter_unsupported|nvidia_audiofx_filter'));
       add('preview: token parameter removed from the browser URL', has(pv, 'partial', 'url_secret_removed'));
-      add('preview: group became a scene', has(pv, 'partial', 'group_as_scene'));
+      add('preview: the OBS group is kept as a group', pv.entries.some((e) => e.area === 'scene' && e.item === 'Grp' && e.status === 'ok'));
       add('preview: HEVC stream encoder falls back, reported', pv.entries.some((e) => e.area === 'encoder' && e.status === 'partial'));
       add('preview: server address kept, key not imported', has(pv, 'manual', 'key_not_imported'));
       add('preview: recording folder is information only', has(pv, 'manual', 'recording_folder|'));
@@ -125,12 +125,12 @@ export function ObsImportTest({ mode }: { mode: number }) {
       await req('profile.apply', { id: imp.profileId });
       const st = await state();
       const names = st.scenes?.scenes.map((s) => s.name) ?? [];
-      add('applied: scenes of the OBS collection', ['Main', 'Lower', 'Grp'].every((n) => names.includes(n)) && st.scenes?.scenes[0]?.name === 'Main', names.join(','));
+      add('applied: scenes of the OBS collection', ['Main', 'Lower'].every((n) => names.includes(n)) && !names.includes('Grp') && st.scenes?.scenes[0]?.name === 'Main', names.join(','));
       add('applied: current scene and canvas', st.scenes?.scenes.find((s) => s.id === st.scenes?.currentSceneId)?.name === 'Main' && st.video?.baseWidth === 1920 && Math.round(st.video?.fps ?? 0) === 30, JSON.stringify(st.video));
       add('applied: transition fade 400 ms', st.transition?.type === 'fade_transition' && st.transition?.durationMs === 400);
       const main = st.scenes?.scenes.find((s) => s.name === 'Main')?.id ?? '';
-      const items = (await req<{ items: { name: string; visible: boolean; locked: boolean; isScene: boolean }[] }>('source.list', { sceneId: main })).items;
-      add('applied: 7 scene items (the plugin item is left out), nested scene and group scene kept', items.length === 7 && items.some((i) => i.name === 'Lower' && i.isScene) && items.some((i) => i.name === 'Grp' && i.isScene), items.map((i) => i.name).join(','));
+      const items = (await req<{ items: { name: string; visible: boolean; locked: boolean; isScene: boolean; isGroup?: boolean; children?: unknown[] }[] }>('source.list', { sceneId: main })).items;
+      add('applied: 7 scene items (the plugin item is left out), nested scene and group kept', items.length === 7 && items.some((i) => i.name === 'Lower' && i.isScene) && items.some((i) => i.name === 'Grp' && i.isGroup && (i.children?.length ?? 0) > 0), items.map((i) => i.name).join(','));
       add('applied: hidden and locked flags', items.some((i) => i.name === 'Lower' && i.visible === false) && items.some((i) => i.name === 'bg' && i.locked));
       const outs = await req<OutputsData>('output.list');
       const o = outs.outputs.find((x) => x.name === 'OBS: Test Profile');
@@ -169,7 +169,7 @@ export function ObsImportTest({ mode }: { mode: number }) {
       add('restored: the imported profile is active', active?.name === 'OBS: Test Profile', active?.name);
       const st = await state();
       const names = st.scenes?.scenes.map((s) => s.name) ?? [];
-      add('restored: scenes', ['Main', 'Lower', 'Grp'].every((n) => names.includes(n)), names.join(','));
+      add('restored: scenes', ['Main', 'Lower'].every((n) => names.includes(n)), names.join(','));
       add('restored: transition', st.transition?.type === 'fade_transition' && st.transition?.durationMs === 400);
       const main = st.scenes?.scenes.find((s) => s.name === 'Main')?.id ?? '';
       add('restored: scene items', ((await req<{ items: unknown[] }>('source.list', { sceneId: main })).items.length) === 7);

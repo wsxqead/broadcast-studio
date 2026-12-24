@@ -16,6 +16,8 @@ using Props = std::unique_ptr<obs_properties_t, PropsDeleter>;
 // Buttons that may be pressed from the UI: {source type, button name}.
 constexpr const char *kButtons[][2] = {
 	{"browser_source", "refreshnocache"},
+	{"vst_filter", "open_vst_settings"},
+	{"vst_filter", "close_vst_settings"},
 };
 
 constexpr size_t kMaxText = 60 * 1024; // the protocol message limit is 64 KiB
@@ -220,7 +222,7 @@ void describe_all(obs_properties_t *props, obs_data_t *settings, obs_source_t *s
 		}
 		case OBS_PROPERTY_BUTTON:
 			obs_data_set_string(d, "type", "button");
-			obs_data_set_bool(d, "allowed", obs_property_button_type(p) == OBS_BUTTON_DEFAULT && button_allowed(source, name));
+			obs_data_set_bool(d, "allowed", source && obs_property_button_type(p) == OBS_BUTTON_DEFAULT && button_allowed(source, name));
 			break;
 		case OBS_PROPERTY_GROUP: {
 			obs_data_set_string(d, "type", "group");
@@ -490,6 +492,39 @@ bool apply(obs_source_t *source, obs_data_t *changes, std::string &code, std::st
 			    p ? safe(obs_property_description(p)) : pending.front());
 	}
 	obs_source_update(source, upd);
+	return true;
+}
+
+obs_data_array_t *describe_properties(obs_properties_t *props, obs_data_t *settings)
+{
+	obs_data_array_t *arr = obs_data_array_create();
+	describe_all(props, settings, nullptr, arr);
+	return arr;
+}
+
+bool check_properties(obs_properties_t *props, obs_data_t *changes, obs_data_t *out, std::string &code,
+		      std::string &message, bool paths)
+{
+	OBSDataAutoRelease work = obs_data_create();
+	int count = 0;
+	for (obs_data_item_t *it = obs_data_first(changes); it; obs_data_item_next(&it)) {
+		const char *name = obs_data_item_get_name(it);
+		obs_property_t *p = find(props, name);
+		bool ok = false;
+		if (++count > 64)
+			fail(code, message, "invalid_params", "limit", "settings");
+		else if (!p)
+			fail(code, message, "invalid_params", "unknown_property", name);
+		else if (obs_property_get_type(p) == OBS_PROPERTY_BUTTON || obs_property_get_type(p) == OBS_PROPERTY_FRAME_RATE ||
+			 (obs_property_get_type(p) == OBS_PROPERTY_PATH && !paths))
+			fail(code, message, "invalid_params", "unsupported_property", name);
+		else
+			ok = check_value(p, it, name, out, work, code, message);
+		if (!ok) {
+			obs_data_item_release(&it);
+			return false;
+		}
+	}
 	return true;
 }
 

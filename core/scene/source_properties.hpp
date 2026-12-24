@@ -31,6 +31,14 @@ obs_data_t *describe(obs_source_t *source); // caller releases
 // On failure: code = protocol error code, message = "reason|detail".
 bool apply(obs_source_t *source, obs_data_t *changes, std::string &code, std::string &message);
 
+// The same description and checks for properties that belong to no source (encoder settings, WP2).
+obs_data_array_t *describe_properties(obs_properties_t *props, obs_data_t *settings); // caller releases
+// Checks each key of `changes` (type, range, list item; hidden ones allowed, they depend on other
+// settings) and writes the accepted values to `out`.
+// `paths`: file paths are accepted too (script settings; never for stored or imported settings).
+bool check_properties(obs_properties_t *props, obs_data_t *changes, obs_data_t *out, std::string &code,
+		      std::string &message, bool paths = false);
+
 // Runs an allow-listed button (e.g. browser_source "refreshnocache").
 bool press_button(obs_source_t *source, const std::string &name, std::string &code, std::string &message);
 

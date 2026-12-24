@@ -13,6 +13,7 @@
 #include "hotkeys.hpp"
 #include "panel_windows.hpp"
 #include "preview_host.hpp"
+#include "script_host.hpp"
 #include "update_service.hpp"
 #include "webview_host.hpp"
 
@@ -98,6 +99,8 @@ private:
 	WebViewHost web_;
 	std::unique_ptr<EngineController> engine_;
 	std::unique_ptr<ConfigService> config_;
+	std::unique_ptr<ScriptHost> scripts_; // exists while the engine runs
+	std::filesystem::path settings_root_;
 	DockHost docks_;           // after config_: destroyed first (its windows are children of hwnd_)
 	PanelWindows panels_;      // Phase 15: detached panel windows (owned by hwnd_)
 	hotkeys::Service hotkeys_;

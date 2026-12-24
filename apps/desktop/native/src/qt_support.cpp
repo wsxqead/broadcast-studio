@@ -4,6 +4,7 @@
 
 #ifdef BS_WITH_QT
 #include <QApplication>
+#include <QEvent>
 #include <QTimer>
 
 #include <windows.h>
@@ -20,6 +21,15 @@ int g_argc = 1;
 char g_arg0[] = "broadcast-studio-desktop";
 char *g_argv[] = {g_arg0, nullptr};
 QApplication *g_app = nullptr;
+
+// (singleShot, not a QTimer object: Qt is delay-loaded, so no data symbol such as staticMetaObject may be used)
+void sweep_deferred()
+{
+	QTimer::singleShot(500, []() {
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+		sweep_deferred();
+	});
+}
 } // namespace
 
 bool available()
@@ -46,6 +56,9 @@ bool start()
 		host_log::info("qt: event loop alive (QTimer fired after %lld ms inside the Win32 loop)",
 			       static_cast<long long>(ms));
 	});
+	// Objects released with deleteLater() (VST plugin instances) are otherwise never deleted: Qt only does
+	// that from an event loop of its own, and ours is the Win32 one.
+	sweep_deferred();
 	return true;
 }
 

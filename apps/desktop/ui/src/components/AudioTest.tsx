@@ -315,7 +315,7 @@ export function AudioTest({ mode }: { mode: number }) {
       await req('filter.update', { sourceId: toneId, name: 'Expander', index: 0 });
       fl = await filters(toneId);
       add('filter moved to the top', fl.filters[0]?.name === 'Expander');
-      await refused('unsupported filter type refused', 'filter.add', { sourceId: toneId, type: 'vst_filter', name: 'x' }, 'unsupported_type');
+      await refused('unsupported filter type refused', 'filter.add', { sourceId: toneId, type: 'nvidia_audiofx_filter', name: 'x' }, 'unsupported_type');
       await refused('duplicate filter name refused', 'filter.add', { sourceId: toneId, type: 'gain_filter', name: 'Expander' }, 'name_taken');
       await refused('filter of a missing source refused', 'filter.list', { sourceId: 'no-such-source' }, 'not_found');
       await req('filter.remove', { sourceId: toneId, name: 'Expander' });

@@ -5,6 +5,7 @@
 #include <media-io/media-remux.h>
 
 #include <filesystem>
+#include <regex>
 
 #include <windows.h>
 
@@ -55,6 +56,56 @@ std::string remux_one(const std::string &source, std::atomic<bool> &cancel)
 }
 
 } // namespace
+
+// True while the process that was writing the file may still be running (same program as this one).
+static bool owner_alive(DWORD pid)
+{
+	if (pid == GetCurrentProcessId())
+		return true;
+	HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+	if (!p)
+		return GetLastError() == ERROR_ACCESS_DENIED;
+	wchar_t theirs[MAX_PATH] = L"", ours[MAX_PATH] = L"";
+	DWORD n = MAX_PATH, code = 0;
+	const bool running = GetExitCodeProcess(p, &code) && code == STILL_ACTIVE;
+	const bool named = QueryFullProcessImageNameW(p, 0, theirs, &n) != 0;
+	CloseHandle(p);
+	GetModuleFileNameW(nullptr, ours, MAX_PATH);
+	return running && (!named || std::filesystem::path(theirs).filename() == std::filesystem::path(ours).filename());
+}
+
+static const std::wregex &unfinished_pattern()
+{
+	static const std::wregex pattern(L"^(.+)\\.remux-([0-9]{1,9})\\.mp4$", std::regex::icase);
+	return pattern;
+}
+
+bool Remuxer::is_unfinished(const std::filesystem::path &file)
+{
+	return std::regex_match(file.filename().wstring(), unfinished_pattern());
+}
+
+void Remuxer::remove_leftovers(const std::string &folder)
+{
+	std::error_code ec;
+	for (std::filesystem::directory_iterator it(path_of(folder), std::filesystem::directory_options::skip_permission_denied, ec), end;
+	     !ec && it != end; it.increment(ec)) {
+		const std::wstring name = it->path().filename().wstring();
+		std::wsmatch m;
+		if (!std::regex_match(name, m, unfinished_pattern()) || owner_alive(static_cast<DWORD>(std::stoul(m[2].str()))))
+			continue;
+		bool has_source = false;
+		for (const wchar_t *ext : {L".mkv", L".mov", L".mp4", L".flv", L".ts"}) {
+			std::error_code e2;
+			has_source = has_source || std::filesystem::is_regular_file(it->path().parent_path() / (m[1].str() + ext), e2);
+		}
+		std::error_code e3;
+		if (has_source && std::filesystem::remove(it->path(), e3))
+			host_log::info("remux: removed an unfinished copy left by an earlier run");
+		else
+			host_log::info("remux: an unfinished copy was left in place (%s)", has_source ? "in use" : "its source is gone");
+	}
+}
 
 void Remuxer::add(const std::string &source)
 {

@@ -182,7 +182,7 @@ obs_data_array_t *check(obs_data_t *preset, bool has_key, int others_same, int c
 		const int keyint = static_cast<int>(obs_data_get_int(v, "keyintSec"));
 		const std::string enc = obs_data_get_string(v, "encoder");
 		const int fps = canvas_fps > 0 ? canvas_fps / div : 30;
-		if (enc == "nvenc" || enc == "x264" || enc.empty()) {
+		if (enc.empty() || enc == "nvenc" || enc == "x264" || enc == "qsv" || enc == "amf") { // all H.264
 			if (const YtRow *r = youtube_row(h, fps >= 48)) {
 				if (kbps < r->min_kbps)
 					add(out, "warn", "bitrate_below_min", std::to_string(r->min_kbps), std::to_string(kbps));

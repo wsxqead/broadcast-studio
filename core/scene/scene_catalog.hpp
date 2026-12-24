@@ -34,6 +34,8 @@ struct SceneItemInfo {
 	bool locked = false;
 	bool has_audio = false;
 	bool is_scene = false;
+	bool is_group = false; // source_id is then the group; its items are listed with items(group id)
+	std::string blend_mode = "normal", blend_method = "default", scale_filter = "disable";
 	int uses = 1; // scene items (in every scene) that show this source
 	uint32_t width = 0, height = 0; // source size now (0 = no video yet, e.g. audio only or loading)
 };
@@ -109,6 +111,7 @@ public:
 	bool set_transition(const std::string &type, uint32_t duration_ms, CatalogError &err);
 	const std::string &transition_type() const { return transition_type_; }
 	uint32_t transition_duration() const { return duration_ms_; }
+	void settle_transition(); // after its settings were edited: wait until they are in effect
 	obs_source_t *transition_source() const { return transition_; } // borrowed; its properties are editable
 	bool transition_running() const { return transitioning_.load(); }
 	bool transitioning() const { return transitioning_.load(); }
@@ -183,6 +186,38 @@ public:
 	// true: a new input with a copy of the settings.
 	bool duplicate_item(const std::string &scene_id, int64_t item_id, bool independent, const std::string &name,
 			    std::string &out_source_id, int64_t &out_item_id, CatalogError &err);
+	// ---- groups (WP2): a libobs group is a container like a scene, but not listed as one.
+	// Items given in any order; they must belong to `scene_id` and not be groups.
+	bool group_items(const std::string &scene_id, const std::vector<int64_t> &item_ids, const std::string &name,
+			 std::string &out_group_id, int64_t &out_item_id, CatalogError &err);
+	bool ungroup(const std::string &scene_id, int64_t item_id, std::vector<std::string> &removed_sources, CatalogError &err);
+	// Moves an item of `scene_id` into a group shown there, or out of it again.
+	bool move_into_group(const std::string &scene_id, int64_t group_item_id, int64_t item_id, CatalogError &err);
+	bool move_out_of_group(const std::string &scene_id, int64_t group_item_id, int64_t item_id, CatalogError &err);
+	bool is_group_id(const std::string &id) const;
+	std::string group_of(obs_sceneitem_t *item) const; // id of the group an item shows, or empty
+	// Every item of every scene that shows this group.
+	std::vector<std::pair<std::string, int64_t>> group_uses(const std::string &group_id) const;
+	// Undo of group operations: the items of a scene (ids, order, placement) with the groups it shows.
+	obs_data_t *layout(const std::string &scene_id) const;
+	static std::string layout_members(obs_data_t *layout); // which sources it places (restore needs the same ones)
+	bool restore_layout(const std::string &scene_id, obs_data_t *layout);
+
+	// ---- compositing (WP2): blend mode, blend method and scale filter of one item.
+	// An empty string leaves that setting as it is.
+	bool set_item_blend(const std::string &scene_id, int64_t item_id, const std::string &mode, const std::string &method,
+			    const std::string &scale, CatalogError &err);
+
+	// ---- clipboard (WP2), kept while the program runs.
+	bool copy_item(const std::string &scene_id, int64_t item_id, CatalogError &err);
+	bool has_copied_item() const { return !clip_source_.empty() && source(clip_source_) != nullptr; }
+	// independent=false: another item of the copied source; true: a new source with its settings.
+	bool paste_item(const std::string &scene_id, bool independent, std::string &out_source_id, int64_t &out_item_id,
+			CatalogError &err);
+	bool paste_transform(const std::string &scene_id, int64_t item_id, CatalogError &err);
+	bool copy_filters(const std::string &source_id, CatalogError &err);
+	bool paste_filters(const std::string &source_id, CatalogError &err);
+
 	bool set_item_visible(const std::string &scene_id, int64_t item_id, bool visible);
 	bool set_item_locked(const std::string &scene_id, int64_t item_id, bool locked);
 	bool move_item(const std::string &scene_id, int64_t item_id, size_t index, CatalogError &err); // index: top first
@@ -220,6 +255,16 @@ private:
 
 	std::vector<Input> inputs_;
 	std::vector<Scene> scenes_;
+	std::vector<Scene> groups_;
+	std::string clip_source_; // id of the copied item's source
+	OBSData clip_state_;      // its transform, crop, visibility, blending
+	OBSDataArray clip_filters_;
+	void add_group_entry(const std::string &id, obs_scene_t *scene);
+	int64_t free_group_item_id(obs_scene_t *group, const obs_sceneitem_t *except);
+	bool shows_group(obs_scene_t *scene, obs_source_t *source) const;
+	int64_t next_group_item_id_ = 1000000, next_moved_item_id_ = 2000000;
+	obs_sceneitem_t *add_item(obs_scene_t *scene, obs_source_t *source); // unique ids inside groups
+	OBSSource copy_of(obs_source_t *source, const std::string &name, std::string &out_id, CatalogError &err);
 	bool start_transition(const std::string &id);
 	void connect_transition(bool connect);
 	static void on_transition_stop(void *data, calldata_t *cd);

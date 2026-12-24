@@ -6,6 +6,7 @@ import { fitInside } from '../app/resolution';
 import { useLang, useT, type MessageKey } from '../i18n';
 import type { PlatformInfo, ProfileDoc, StreamPresetDoc } from '../protocol/types';
 import { PresetFindings, usePlatforms } from './PlatformFields';
+import { ServicePicker } from './ServicePicker';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
@@ -168,6 +169,9 @@ export function ChannelAddDialog({ onClose, defaults }: { onClose: () => void; d
               </span>
             )}
           </label>
+          <div className="cfg-field">
+            <ServicePicker onPick={setServer} />
+          </div>
           <label className="cfg-field">
             <span className="cfg-field__label small muted">{t('cfg.key')}</span>
             <input type="password" autoComplete="off" value={key} placeholder={t('cfg.keyPlaceholder')} data-testid="channel-add-key" onChange={(e) => setKey(e.target.value)} />

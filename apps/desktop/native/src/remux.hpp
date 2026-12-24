@@ -1,5 +1,7 @@
 #pragma once
 
+#include <filesystem>
+
 // Remux a finished recording into MP4 (no re-encoding, libobs media_remux),
 // on one worker thread. The source file is never changed or removed; the
 // target is written under a temporary name and never replaces a file.
@@ -21,6 +23,10 @@ public:
 
 	// Queues one file (UTF-8 path). Each job ends with an EngineEvent
 	// {output "REMUX", signal "remux.done", code 1 = ok, detail = "source\ntarget"}.
+	// Removes unfinished copies (<name>.remux-<pid>.mp4) of a run that ended abnormally. Only when the
+	// recording they were made from is still there and no running program of ours owns them.
+	static void remove_leftovers(const std::string &folder);
+	static bool is_unfinished(const std::filesystem::path &file); // a conversion still being written, or left behind
 	void add(const std::string &source);
 	bool busy() const { return pending_ > 0; }
 	bool has(const std::string &source);

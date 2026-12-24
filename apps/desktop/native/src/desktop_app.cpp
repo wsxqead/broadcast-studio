@@ -89,6 +89,7 @@ bool DesktopApp::create()
 	// A named instance is a normal user's instance although it has its own settings folder.
 	env.dev_template = !options_.first_run &&
 			   ((options_.instance_name.empty() && !options_.settings_dir.empty()) || options_.dev_template);
+	settings_root_ = env.root;
 	config_ = std::make_unique<ConfigService>(env, [this](const char *event, obs_data_t *data) { emit(event, data); });
 	config_->load();
 
@@ -218,6 +219,8 @@ void DesktopApp::init_engine()
 	if (ok) {
 		// Phase 5.3: finished editor edits are saved like command edits; the
 		// editing overlay is drawn in the preview display callback (graphics thread).
+		scripts_ = std::make_unique<ScriptHost>(settings_root_ / L"scripts.json");
+		scripts_->start(); // after the sources exist, so a script finds them
 		engine_->editor().set_changed_callback([this]() {
 			if (config_)
 				config_->content_changed();
@@ -373,7 +376,8 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			obs_data_set_obj(result, "crash", c);
 		}
 		ok = true;
-	} else if (req.cmd == "instance.list" || req.cmd == "instance.create" || req.cmd == "instance.launch") {
+	} else if (req.cmd == "instance.list" || req.cmd == "instance.create" || req.cmd == "instance.launch" ||
+		   req.cmd == "instance.rename" || req.cmd == "instance.delete") {
 		ok = handle_instance_command(req, result, err);
 	} else if (req.cmd == "diag.ping") {
 		double t = 0;
@@ -551,6 +555,12 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		}
 	} else if (!engine_) {
 		err = {"not_ready", "engine is starting"};
+	} else if (ScriptHost::owns(req.cmd)) {
+		if (!scripts_) {
+			err = {"not_ready", "engine is starting"};
+		} else {
+			ok = scripts_->handle(req, result, err);
+		}
 	} else {
 		// Structural scene edits need a writable scene collection file (selection,
 		// visibility and volume keep working; they are just not saved, as before).
@@ -1012,6 +1022,7 @@ void DesktopApp::finish_shutdown()
 	}
 	long leaks = 0;
 	if (engine_) {
+		scripts_.reset(); // scripts may hold sources: unload them before the content goes
 		engine_->release();
 		leaks = engine_->shutdown_runtime();
 		engine_.reset();
@@ -1124,7 +1135,7 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 
 // ---- Phase 7: updates (docs/35) ----
 
-// WP2: list, create and start named instances. Nothing is ever deleted here.
+// WP2: list, create, start, rename and delete named instances. Recordings are never touched.
 bool DesktopApp::handle_instance_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
 {
 	if (req.cmd != "instance.list") {
@@ -1141,6 +1152,13 @@ bool DesktopApp::handle_instance_command(const protocol::Request &req, OBSDataAu
 			if (!protocol::get_bool(req.params, "copy", copy, err))
 				return false;
 			ok = instances::create(options_.instances, wide, copy, error);
+		} else if (req.cmd == "instance.rename") {
+			std::string to;
+			if (!protocol::get_string(req.params, "newName", to, err, 128))
+				return false;
+			ok = instances::rename(options_.instances, wide, widen(to), error);
+		} else if (req.cmd == "instance.delete") {
+			ok = instances::remove(options_.instances, wide, error);
 		} else {
 			ok = instances::launch(options_.instances, wide, error);
 		}

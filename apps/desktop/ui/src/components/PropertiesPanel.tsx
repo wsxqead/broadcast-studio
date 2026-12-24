@@ -52,6 +52,7 @@ export function PropertiesPanel({
   filter,
   embedded = false,
   transition = false,
+  script,
   onClose,
 }: {
   sourceId: string;
@@ -62,6 +63,8 @@ export function PropertiesPanel({
   embedded?: boolean;
   /** WP2: edit the current scene transition instead of a source (sourceId is unused). */
   transition?: boolean;
+  /** WP2: edit the settings of this Lua script instead of a source (sourceId is unused). */
+  script?: string;
   onClose: () => void;
 }) {
   const { bridge, dispatch, run } = useApp();
@@ -82,17 +85,21 @@ export function PropertiesPanel({
 
   const read = useCallback(
     () =>
-      transition
+      script
+        ? bridge.request<SourceProperties>('script.getProperties', { id: script })
+        : transition
         ? bridge.request<SourceProperties>('transition.getProperties')
         : bridge.request<SourceProperties>('source.getProperties', { sourceId, ...target }),
-    [bridge, transition, sourceId, target],
+    [bridge, script, transition, sourceId, target],
   );
   const write = useCallback(
     (settings: Values) =>
-      transition
+      script
+        ? bridge.request<SourceProperties>('script.setProperties', { id: script, settings })
+        : transition
         ? bridge.request<SourceProperties>('transition.setProperties', { settings })
         : bridge.request<SourceProperties>('source.setProperties', { sourceId, ...target, settings }),
-    [bridge, transition, sourceId, target],
+    [bridge, script, transition, sourceId, target],
   );
 
   const load = useCallback(
@@ -389,7 +396,7 @@ export function PropertiesPanel({
               title={p.allowed ? p.longDescription : t('props.buttonBlocked')}
               onClick={() =>
                 void inflight.current
-                  .then(() => bridge.request<SourceProperties>('source.pressButton', { sourceId, ...target, name: p.name }))
+                  .then(() => (script ? bridge.request<SourceProperties>('script.pressButton', { id: script, name: p.name }) : bridge.request<SourceProperties>('source.pressButton', { sourceId, ...target, name: p.name })))
                   .then(load)
                   .catch((e: unknown) => setError(describeError(lang, e)))
               }
