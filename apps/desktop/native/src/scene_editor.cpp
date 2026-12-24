@@ -691,6 +691,41 @@ void SceneEditor::record_layout(const std::string &scene, const std::string &lab
 	push(std::move(e));
 }
 
+void SceneEditor::record_content(const std::string &scene, const std::string &label, OBSData before, OBSData after)
+{
+	Entry e;
+	e.kind = Entry::Kind::Content;
+	e.scene = scene;
+	e.label = label;
+	e.layout_before = std::move(before);
+	e.layout_after = std::move(after);
+	e.at_ms = now_ms();
+	push(std::move(e));
+}
+
+void SceneEditor::record_input(const std::string &source, const std::string &label, OBSData before, OBSData after)
+{
+	if (std::string(obs_data_get_json(before)) == obs_data_get_json(after))
+		return;
+	Entry *last = undo_.empty() ? nullptr : &undo_.back();
+	Entry e;
+	e.kind = Entry::Kind::Input;
+	e.scene = source;
+	e.label = label;
+	e.layout_after = std::move(after);
+	e.at_ms = now_ms();
+	if (last && redo_.empty() && last->kind == Entry::Kind::Input && last->scene == source && last->label == label &&
+	    e.at_ms - last->at_ms < kNudgeMergeMs) {
+		last->layout_after = std::move(e.layout_after);
+		last->at_ms = e.at_ms;
+		if (changed_)
+			changed_();
+		return;
+	}
+	e.layout_before = std::move(before);
+	push(std::move(e));
+}
+
 SceneEditor::Blend SceneEditor::blend_of(const std::string &scene, int64_t id) const
 {
 	SceneItemInfo info;
@@ -725,7 +760,7 @@ bool SceneEditor::step(bool redo)
 		from.pop_back();
 		if ((applied = apply_entry(e, redo)))
 			to.push_back(e);
-		else if (e.kind == Entry::Kind::Layout)
+		else if (e.kind == Entry::Kind::Layout || e.kind == Entry::Kind::Content)
 			break; // do not silently take back something older than what the button names
 	}
 	emit_state();
@@ -744,6 +779,33 @@ bool SceneEditor::apply_entry(const Entry &e, bool forward)
 		group_.clear();
 		selected_ = hover_ = 0;
 		publish();
+		if (layout_changed_)
+			layout_changed_();
+		if (changed_)
+			changed_();
+		return true;
+	}
+	if (e.kind == Entry::Kind::Content) {
+		OBSDataAutoRelease now = scenes_.layout(e.scene);
+		obs_data_t *expected = forward ? e.layout_before : e.layout_after;
+		std::vector<std::string> gone;
+		if (!now || SceneCatalog::layout_members(now) != SceneCatalog::layout_members(expected) ||
+		    !scenes_.restore_content(e.scene, forward ? e.layout_after : e.layout_before, gone))
+			return false;
+		group_.clear();
+		selected_ = hover_ = 0;
+		publish();
+		if (removed_)
+			removed_(gone);
+		if (layout_changed_)
+			layout_changed_();
+		if (changed_)
+			changed_();
+		return true;
+	}
+	if (e.kind == Entry::Kind::Input) {
+		if (!scenes_.apply_input(forward ? e.layout_after : e.layout_before))
+			return false;
 		if (layout_changed_)
 			layout_changed_();
 		if (changed_)

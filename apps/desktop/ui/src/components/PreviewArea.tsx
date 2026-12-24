@@ -12,7 +12,7 @@ import { StudioControls, StudioStatus } from './StudioBar';
 import { Panel } from './ui/Panel';
 import { Tooltip } from './ui/Tooltip';
 
-type EditorOp = 'move' | 'resize' | 'crop' | 'rotate' | 'nudge' | 'transform' | 'group' | 'ungroup' | 'moveToGroup' | 'removeFromGroup' | 'blend';
+type EditorOp = 'move' | 'resize' | 'crop' | 'rotate' | 'nudge' | 'transform' | 'group' | 'ungroup' | 'moveToGroup' | 'removeFromGroup' | 'blend' | 'order' | 'sourceAdd' | 'sourceRemove' | 'properties' | 'filter';
 
 /**
  * Reserves the rectangle where the native GPU preview window is placed.
@@ -141,6 +141,12 @@ export function PreviewArea() {
       separator: true,
       onSelect: () => setPreviewEnabled(!previewEnabled),
     },
+    ...([1, 2, 4] as const).map((zoom, i) => ({
+      label: zoom === 1 ? t('preview.zoomFit') : t('preview.zoomTo', { n: zoom * 100 }),
+      disabled: !state.engineReady || !!state.scenes?.studio?.enabled,
+      separator: i === 0,
+      onSelect: () => void run('preview.zoom', zoom === 1 ? { zoom, panX: 0, panY: 0 } : { zoom }),
+    })),
     {
       label: t(detached ? 'preview.attach' : 'preview.detach'),
       disabled: !state.engineReady,

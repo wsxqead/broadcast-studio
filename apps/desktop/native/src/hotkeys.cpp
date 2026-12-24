@@ -15,11 +15,20 @@ const std::vector<std::string> kActions = {"stream.start", "stream.stop",      "
 					   "studio.toggle", "studio.transition",
 					   "record.pause", "record.unpause", "record.split",
 					   "replay.start", "replay.stop", "replay.save",
-					   "media.playPause", "media.restart"};
+					   "media.playPause", "media.restart",
+					   "audio.pushToTalk", "audio.pushToMute",
+					   "source.toggle", "filter.toggle", "record.chapter",
+					   "screenshot.program", "screenshot.source"};
+
+bool is_push(const std::string &action)
+{
+	return action.rfind("audio.pushTo", 0) == 0;
+}
 
 bool needs_arg(const std::string &action)
 {
-	return action == "scene.select" || action == "audio.toggleMute" || action.rfind("media.", 0) == 0;
+	return action == "scene.select" || action == "audio.toggleMute" || action.rfind("media.", 0) == 0 || is_push(action) || action == "source.toggle" ||
+	       action == "filter.toggle" || action == "screenshot.source";
 }
 
 // KeyboardEvent.code -> virtual key. Arrows, Escape, Tab, Enter, Backspace and
@@ -117,7 +126,7 @@ bool parse(obs_data_array_t *list, std::vector<Binding> &out, std::string &error
 			error = fail("unknown_action", b.action);
 			return false;
 		}
-		if (needs_arg(b.action) ? (b.arg.empty() || b.arg.size() > 128) : !b.arg.empty()) {
+		if (needs_arg(b.action) ? (b.arg.empty() || b.arg.size() > 384) : !b.arg.empty()) {
 			error = fail("invalid", "arg");
 			return false;
 		}
@@ -128,7 +137,7 @@ bool parse(obs_data_array_t *list, std::vector<Binding> &out, std::string &error
 		}
 		// A plain key would fire while typing anywhere (global) or steal common
 		// keys: Ctrl or Alt is required, except for the function keys.
-		if (!b.ctrl && !b.alt && !is_function_key(b.vk)) {
+		if (!b.ctrl && !b.alt && !is_function_key(b.vk) && !is_push(b.action)) {
 			error = fail("needs_modifier", chord(b));
 			return false;
 		}
@@ -180,7 +189,7 @@ std::vector<std::string> Service::apply(const std::vector<Binding> &list)
 	results_.assign(list_.size(), "");
 	for (size_t i = 0; i < list_.size(); ++i) {
 		const Binding &b = list_[i];
-		if (!b.global || !hwnd_)
+		if (!b.global || !hwnd_ || is_push(b.action))
 			continue;
 		const UINT mods = MOD_NOREPEAT | (b.ctrl ? MOD_CONTROL : 0) | (b.alt ? MOD_ALT : 0) | (b.shift ? MOD_SHIFT : 0);
 		const int id = static_cast<int>(i) + 1;
@@ -199,7 +208,7 @@ std::vector<std::string> Service::apply(const std::vector<Binding> &list)
 bool Service::on_hotkey(WPARAM id)
 {
 	const size_t i = static_cast<size_t>(id) - 1;
-	if (id == 0 || i >= list_.size() || !list_[i].global)
+	if (id == 0 || i >= list_.size() || !list_[i].global || is_push(list_[i].action))
 		return false;
 	if (on_trigger_)
 		on_trigger_(list_[i], "global");
@@ -209,12 +218,44 @@ bool Service::on_hotkey(WPARAM id)
 bool Service::on_preview_key(UINT vk, bool shift, bool ctrl, bool alt)
 {
 	for (const auto &b : list_)
-		if (!b.global && b.vk == vk && b.ctrl == ctrl && b.alt == alt && b.shift == shift) {
+		if (!b.global && !is_push(b.action) && b.vk == vk && b.ctrl == ctrl && b.alt == alt && b.shift == shift) {
 			if (on_trigger_)
 				on_trigger_(b, "preview");
 			return true;
 		}
 	return false;
+}
+
+bool Service::has_push() const
+{
+	return std::any_of(list_.begin(), list_.end(), [](const Binding &b) { return is_push(b.action); });
+}
+
+std::map<std::string, bool> Service::push_mutes(bool focused) const
+{
+	const auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+	// Several keys may name one channel: muted while any mute key is held, or
+	// while it has talk keys and none of them is held.
+	struct Keys {
+		bool talk_bound = false, talking = false, muting = false;
+	};
+	std::map<std::string, Keys> keys;
+	for (const auto &b : list_) {
+		if (!is_push(b.action))
+			continue;
+		// The binding's modifiers must be held; others held along do not matter.
+		const bool held = (b.global || focused) && down(static_cast<int>(b.vk)) && (!b.ctrl || down(VK_CONTROL)) &&
+				  (!b.alt || down(VK_MENU)) && (!b.shift || down(VK_SHIFT));
+		Keys &k = keys[b.arg];
+		if (b.action == "audio.pushToTalk")
+			k.talk_bound = true, k.talking = k.talking || held;
+		else
+			k.muting = k.muting || held;
+	}
+	std::map<std::string, bool> muted;
+	for (const auto &[channel, k] : keys)
+		muted[channel] = k.muting || (k.talk_bound && !k.talking);
+	return muted;
 }
 
 int self_test()
@@ -251,6 +292,7 @@ int self_test()
 		      e.rfind("duplicate|", 0) == 0,
 	      "duplicate chord refused");
 	check(run(R"({"l":[{"action":"scene.select","code":"F6"}]})", e) < 0 && e == "invalid|arg", "scene.select needs a scene");
+	check(run(R"({"l":[{"action":"audio.pushToTalk","arg":"global:mic","code":"KeyV"}]})", e) == 1, "push key needs no modifier");
 	check(run(R"({"l":[{"action":"app.quit","code":"F6"}]})", e) < 0 && e.rfind("unknown_action|", 0) == 0,
 	      "action allow-list");
 	return failures;

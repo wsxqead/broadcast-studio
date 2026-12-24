@@ -19,6 +19,8 @@ struct Destination {
 	std::string name;
 	std::string server; // rtmp://host:port/app
 	std::string key;    // test key for the local server; never logged
+	std::string auth_user;     // RTMP account name (not secret)
+	std::string auth_password; // RTMP account password or SRT passphrase; never logged
 	EncoderProfile profile;
 	int retry_count = 25;
 	int retry_delay_s = 2;
@@ -49,6 +51,8 @@ struct Destination {
 	// it is only set for a destination with its own encoder.
 	bool dynamic_bitrate = false;
 	bool low_latency = false; // new socket loop + low-latency mode
+	std::string ip_family;    // "" (any) | "IPv4" | "IPv6"
+	std::string bind_ip;      // "" = the system's choice, else a local address
 };
 
 // libobs output id and muxer settings of a recording format, the file
@@ -60,6 +64,8 @@ struct RecordFormat {
 };
 bool record_format_info(const std::string &format, RecordFormat &out);
 bool record_format_supports(const std::string &format, const std::string &video_kind);
+// Which audio codecs a recording container takes here: AAC everywhere, the others only where players cope.
+bool record_format_takes_audio(const std::string &format, const std::string &audio_codec);
 
 enum class SessionState { Idle, Starting, Connecting, Streaming, Reconnecting, Stopping, Failed };
 const char *to_string(SessionState state);

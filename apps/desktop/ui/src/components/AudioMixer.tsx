@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { channelPref, setChannelPref, showAllChannels, useMixerPrefs } from '../state/mixerPrefs';
 import { useApp } from '../app/context';
 import { formatDb } from '../app/format';
 import { useT, type MessageKey } from '../i18n';
@@ -46,7 +47,8 @@ function Channel({ ch, onMenu }: { ch: AudioChannel; onMenu: (ch: AudioChannel, 
 
   const engineDb = Math.max(SLIDER_MIN_DB, ch.volumeDb);
   const value = draft ?? engineDb;
-  const name = channelLabel(t, ch);
+  const own = channelPref(useMixerPrefs(), ch.id).name;
+  const name = own || channelLabel(t, ch);
   return (
     <div className={`mixer__channel${ch.muted ? ' mixer__channel--muted' : ''}`} data-channel={ch.id}>
       <div className="mixer__head">
@@ -109,6 +111,14 @@ export function AudioMixer() {
   const t = useT();
   const [menu, setMenu] = useState<{ ch: AudioChannel; x: number; y: number } | null>(null);
   const info = state.audioInfo;
+  const { bridge } = useApp();
+  const prefs = useMixerPrefs(bridge);
+  const shown = state.audio.filter((ch) => !channelPref(prefs, ch.id).hidden);
+  const hidden = state.audio.length - shown.length;
+  const rename = (ch: AudioChannel) => {
+    const name = window.prompt(t('audio.renamePrompt'), channelPref(prefs, ch.id).name || channelLabel(t, ch));
+    if (name !== null) setChannelPref(bridge, ch.id, { name: name.trim().slice(0, 128) });
+  };
   const audioPresetId = state.config?.items.profile.find((p) => p.id === state.config?.activeProfileId) as
     | { audioPresetId?: string }
     | undefined;
@@ -122,6 +132,8 @@ export function AudioMixer() {
   const items = (ch: AudioChannel): MenuItem[] => [
     { label: t('audio.advanced'), onSelect: () => openAudioAdvanced(ch.id) },
     { label: t('audio.filters'), onSelect: () => openFilters(ch.id) },
+    { label: t('audio.rename'), onSelect: () => rename(ch) },
+    { label: t('audio.hide'), onSelect: () => setChannelPref(bridge, ch.id, { hidden: true }) },
     {
       label: ch.monitoring ? t('audio.monitorOff') : t('audio.monitorOn'),
       onSelect: () => void actions.audioSetMonitoring(ch.id, !ch.monitoring),
@@ -140,12 +152,17 @@ export function AudioMixer() {
         </Button>
       }
     >
-      <div className="mixer">
-        {state.audio.map((ch) => (
+      <div className={`mixer${prefs.vertical ? ' mixer--vertical' : ''}`}>
+        {shown.map((ch) => (
           <Channel key={ch.id} ch={ch} onMenu={(c, x, y) => setMenu({ ch: c, x, y })} />
         ))}
         {state.audio.length === 0 && <p className="small muted">{t('audio.empty')}</p>}
       </div>
+      {hidden > 0 && (
+        <button type="button" className="link-button small" data-testid="mixer-show-all" onClick={() => showAllChannels(bridge)}>
+          {t('audio.showHidden', { n: hidden })}
+        </button>
+      )}
       <div className="small muted mixer__devices">
         <span>
           {t('audio.role.desktop')}: {deviceName('desktop')} · {t('audio.role.mic')}: {deviceName('mic')}

@@ -17,21 +17,21 @@ const std::vector<std::string> &commands()
 		"app.getInfo",   "app.quit",          "engine.getState", "scene.list",      "scene.select",
 		"source.list",   "source.setVisible", "audio.list",      "audio.setVolume", "audio.setMuted",
 		"recording.start", "recording.stop",  "output.list",     "output.start",    "output.stop",
-		"output.startAll", "output.stopAll",  "preview.setBounds", "preview.detach", "preview.showMenu", "diag.ping",
+		"output.startAll", "output.stopAll",  "preview.setBounds", "preview.detach", "preview.showMenu", "preview.zoom", "diag.ping",
 		"settings.get",     "settings.set",     "workspace.get",     "workspace.save",  "config.list",
 		"config.create",    "config.update",    "config.rename",     "config.duplicate", "config.delete",
 		"profile.apply",    "secret.set",       "secret.clear",      "config.export",   "config.import",
 		// Phase 5.2: scenes and sources
 		"scene.create",     "scene.remove",     "scene.rename",      "scene.duplicate", "scene.move", "scene.createPortrait", "scene.linkPortrait", "scene.editPortrait",
 		"source.types",     "source.listAll",   "source.create",     "source.addExisting", "source.remove",
-		"source.rename",    "source.duplicate", "source.group", "source.ungroup", "source.moveToGroup", "source.removeFromGroup", "source.setBlend", "source.setDeinterlace", "source.setItemExtras", "source.missingFiles", "source.copy", "source.paste", "source.pasteTransform", "source.copyFilters", "source.pasteFilters", "source.setLocked",  "source.move",     "source.getProperties",
+		"source.rename",    "source.duplicate", "source.group", "source.ungroup", "source.moveToGroup", "source.removeFromGroup", "source.setBlend", "source.setDeinterlace", "source.setItemExtras", "source.removeMany", "source.moveMany", "scene.setTransition", "source.missingFiles", "source.copy", "source.paste", "source.pasteTransform", "source.copyFilters", "source.pasteFilters", "source.setLocked",  "source.move",     "source.getProperties",
 		"source.setProperties", "source.pressButton", "dialog.openFile", "diag.log",
 		// Phase 5.3: preview editor
 		"editor.set",       "editor.select",    "editor.undo",       "editor.redo",     "source.getTransform",
 		"source.setTransform", "source.transformAction", "diag.previewInput", "diag.resizeWindow", "diag.checkBoxes",
 		// Phase 5.4: audio devices, advanced audio, filters, recording folder check
 		"audio.devices",    "audio.setAdvanced", "filter.list",      "filter.add",      "filter.remove",
-		"filter.update",    "recording.check", "recording.pause", "recording.resume", "recording.split", "recording.addChapter", "recording.remux",
+		"filter.update",    "recording.check", "recording.pause", "recording.resume", "recording.split", "recording.addChapter", "recording.remux", "recording.remuxPick",
 		"replay.start", "replay.stop", "replay.save",
 		"transition.getProperties", "transition.setProperties", "source.media", "source.mediaControl",
 		"encoder.getProperties", "instance.list", "instance.create", "instance.launch", "instance.rename", "instance.delete",
@@ -44,7 +44,7 @@ const std::vector<std::string> &commands()
 		// Phase 6: platform adapters
 		"platform.list",    "service.list",    
 		"virtualcam.get",  "virtualcam.start", "virtualcam.stop",
-		"screenshot.take",  "diag.export",
+		"screenshot.take", "projector.open", "projector.close", "projector.list",  "diag.export",
 		"plugin.list",      "plugin.add",      "plugin.remove",
 		"websocket.get",    "websocket.set",   "websocket.setPassword",
 		"script.setPython", "script.list",      "script.add",      "script.remove",   "script.reload",

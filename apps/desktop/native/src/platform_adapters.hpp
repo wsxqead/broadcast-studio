@@ -17,6 +17,10 @@ obs_data_array_t *catalog(); // caller releases
 // Server address rules shared by sanitize() and check(): rtmp(s)://host[:port]/path,
 // no spaces, no user:password@ and no query string (those could carry a key into
 // the settings file, an export or a log). Returns "" if fine, else the reason code.
+// H.264 goes everywhere; HEVC and AV1 only to a custom server or YouTube (Enhanced RTMP).
+bool codec_allowed(obs_data_t *preset, const std::string &video_kind);
+// "rtmp" (also RTMPS), "srt" or "whip", by the address.
+std::string protocol_of(const std::string &server);
 std::string server_problem(const std::string &server);
 
 // Findings for a (draft) stream preset: [{level: error|warn|info, code, a, b}].

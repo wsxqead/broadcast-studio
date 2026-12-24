@@ -67,13 +67,18 @@ bool ObsRuntime::start(const std::string &module_config_dir, const VideoSettings
 		return false;
 
 	obs_audio_info2 oai = {};
-	oai.samples_per_sec = 48000;
-	oai.speakers = SPEAKERS_STEREO;
+	oai.samples_per_sec = sample_rate_;
+	oai.speakers = static_cast<speaker_layout>(speakers_);
+	if (low_latency_) { // as OBS' "low latency audio buffering"
+		oai.fixed_buffering = true;
+		oai.max_buffering_ms = 20;
+	}
 	if (!obs_reset_audio2(&oai)) {
 		host_log::error("obs_reset_audio2 failed");
 		return false;
 	}
-	host_log::info("obs_reset_audio2 ok: 48000 Hz stereo");
+	host_log::info("obs_reset_audio2 ok: %u Hz, %d channel(s)%s", sample_rate_, static_cast<int>(get_audio_channels(oai.speakers)),
+		       low_latency_ ? ", low latency" : "");
 
 	// The safe-module list is libobs' allow-list (also used by OBS Safe Mode).
 	// Modules not on it are skipped before their DLL is loaded; libobs only

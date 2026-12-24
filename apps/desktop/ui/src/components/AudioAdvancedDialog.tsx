@@ -35,6 +35,54 @@ export function parseSyncOffset(raw: string): number | null {
   return n;
 }
 
+/** Volume as a percentage of unity gain, as OBS shows it. */
+export function volumePercent(db: number): number {
+  return db <= -96 ? 0 : Math.round(10 ** (db / 20) * 100);
+}
+
+function GainInput({ ch }: { ch: AudioChannel }) {
+  const { actions } = useApp();
+  const t = useT();
+  const [draft, setDraft] = useState<string | null>(null);
+  const apply = () => {
+    if (draft === null) return;
+    const v = Number(draft);
+    if (draft.trim() !== '' && Number.isFinite(v)) void actions.audioSetVolume(ch.id, Math.min(26, Math.max(-96, v)));
+    setDraft(null);
+  };
+  return (
+    <>
+      <input
+        type="number"
+        className="ui-input adv-audio__sync"
+        min={-96}
+        max={26}
+        step={0.5}
+        data-testid="adv-gain"
+        value={draft ?? String(Math.round(ch.volumeDb * 10) / 10)}
+        aria-label={t('audio.adv.gain')}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={apply}
+        onKeyDown={(e) => e.key === 'Enter' && apply()}
+      />{' '}
+      <span className="mono muted">{volumePercent(ch.volumeDb)}%</span>
+    </>
+  );
+}
+
+export type MonitorMode = 'off' | 'only' | 'both';
+
+/** libobs has no separate "monitor only": it is monitoring with no output track. */
+export function monitorMode(ch: Pick<AudioChannel, 'monitoring' | 'tracks'>): MonitorMode {
+  return !ch.monitoring ? 'off' : ch.tracks.length === 0 ? 'only' : 'both';
+}
+
+export function monitorParams(mode: MonitorMode, ch: Pick<AudioChannel, 'tracks'>): Record<string, unknown> {
+  if (mode === 'only') return { monitoring: true, tracks: [] };
+  const tracks = ch.tracks.length ? ch.tracks.map((t) => ({ track: t.track })) : [{ track: 1 }];
+  return { monitoring: mode === 'both', tracks };
+}
+
 function SyncInput({ ch }: { ch: AudioChannel }) {
   const { run } = useApp();
   const t = useT();
@@ -93,6 +141,7 @@ export function AudioAdvancedDialog({ focus, onClose }: { focus?: string; onClos
           <thead>
             <tr>
               <th>{t('audio.adv.name')}</th>
+              <th>{t('audio.adv.gain')}</th>
               <th>{t('audio.adv.mono')}</th>
               <th>{t('audio.adv.balance')}</th>
               <th>{t('audio.adv.sync')}</th>
@@ -101,6 +150,7 @@ export function AudioAdvancedDialog({ focus, onClose }: { focus?: string; onClos
             </tr>
             <tr>
               <th />
+              <th className="muted">dB</th>
               <th />
               <th />
               <th className="muted">ms</th>
@@ -119,6 +169,9 @@ export function AudioAdvancedDialog({ focus, onClose }: { focus?: string; onClos
                 <tr key={ch.id} className={ch.id === focus ? 'adv-audio__row--focus' : undefined}>
                   <td className="adv-audio__name" title={ch.device?.name || ch.name}>
                     {channelLabel(t, ch)} {ch.device?.status === 'not_found' && <Badge tone="danger">{t('audio.deviceMissing')}</Badge>}
+                  </td>
+                  <td>
+                    <GainInput ch={ch} />
                   </td>
                   <td>
                     <input type="checkbox" checked={ch.mono} aria-label={t('audio.adv.mono')} onChange={(e) => set(ch, { mono: e.target.checked })} />
@@ -140,13 +193,19 @@ export function AudioAdvancedDialog({ focus, onClose }: { focus?: string; onClos
                     <SyncInput ch={ch} />
                   </td>
                   <td>
-                    <input
-                      type="checkbox"
-                      checked={ch.monitoring}
+                    <select
+                      value={monitorMode(ch)}
                       disabled={!monitoringOk}
+                      data-testid="adv-monitor"
                       aria-label={t('audio.adv.monitor')}
-                      onChange={(e) => set(ch, { monitoring: e.target.checked })}
-                    />
+                      onChange={(e) => set(ch, monitorParams(e.target.value as MonitorMode, ch))}
+                    >
+                      {(['off', 'only', 'both'] as const).map((m) => (
+                        <option key={m} value={m}>
+                          {t(`audio.monitorMode.${m}`)}
+                        </option>
+                      ))}
+                    </select>
                   </td>
                   {AUDIO_TRACKS.map((n) => (
                     <td key={n}>

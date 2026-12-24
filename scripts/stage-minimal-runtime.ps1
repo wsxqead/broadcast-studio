@@ -24,7 +24,7 @@ $binFiles = @(
 	'swresample-6.dll', 'swscale-9.dll', 'libx264-164.dll', 'srt.dll', 'librist.dll', 'libcurl.dll',
 	'obs-nvenc-test.exe', 'obs-qsv-test.exe', 'obs-amf-test.exe', 'obs-ffmpeg-mux.exe')
 $allowed = @('image-source', 'nv-filters', 'obs-ffmpeg', 'obs-filters', 'obs-nvenc', 'obs-outputs', 'obs-qsv11',
-	'obs-text', 'obs-transitions', 'obs-x264', 'rtmp-services', 'text-freetype2', 'win-capture', 'win-dshow', 'win-wasapi')
+	'obs-text', 'obs-webrtc', 'obs-transitions', 'obs-x264', 'rtmp-services', 'text-freetype2', 'win-capture', 'win-dshow', 'win-wasapi')
 
 function Add-RuntimeFile([string]$Source, [string]$Target) {
 	New-Item -ItemType Directory -Force (Split-Path $Target -Parent) | Out-Null

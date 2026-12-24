@@ -7,6 +7,8 @@ import { CHANNEL_DEFAULTS_KEY, parseChannelDefaults } from './app/channelDefault
 import { ChannelAddDialog } from './components/ChannelAddDialog';
 import { DiagExportDialog } from './components/DiagExportDialog';
 import { ScreenshotDialog } from './components/ScreenshotDialog';
+import { ProjectorDialog } from './components/ProjectorDialog';
+import { toggleFilter, toggleSource } from './app/toggles';
 import { FeatureGuide } from './components/FeatureGuide';
 import { SetupWizard, type ChannelDefaults } from './components/SetupWizard';
 import { WelcomeDialog, type WelcomeChoice } from './components/WelcomeDialog';
@@ -115,7 +117,7 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
   const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
-  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'missing' | 'remote' | 'plugins' | 'vcam' | 'screenshot' | 'diag' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'missing' | 'remote' | 'plugins' | 'vcam' | 'screenshot' | 'projector' | 'diag' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
   const [takenAtStart, setTakenAtStart] = useState(0);
   // Phase 14: first-run state (host onboarding), the feature guide and the wizard's channel defaults.
   const [onboarding, setOnboarding] = useState<AppSettings['onboarding']>('');
@@ -486,7 +488,15 @@ export function App() {
     if (prevDocks.current !== null && visibleDocks > prevDocks.current) updateLayout((l) => showPanel(l, 'docks'));
     prevDocks.current = visibleDocks;
   }, [visibleDocks, state.docks, updateLayout]);
-  const actions = useMemo(() => createActions(run), [run]);
+  const actions = useMemo(
+    () =>
+      createActions(run, async (setting, go) => {
+        const settings = await bridge.request<AppSettings>('settings.get').catch(() => undefined);
+        if (settings?.[setting] && !window.confirm(translate(lang, `auto.confirm.${setting}`))) return false;
+        return go();
+      }),
+    [run, lang],
+  );
   const ctx: AppContextValue = useMemo(
     () => ({
       bridge,
@@ -524,6 +534,7 @@ export function App() {
     (action: HotkeyAction, arg: string | undefined) => {
       const s = stateRef.current;
       if (!s.engineReady || s.shutdown) return;
+      if (action.startsWith('audio.pushTo')) return; // held keys: the host does them
       const label = translate(lang, `hotkeys.a.${action}`);
       dispatch({ type: 'notice', level: 'info', text: translate(lang, 'hotkeys.ran', { action: label }), at: Date.now() });
       switch (action) {
@@ -571,6 +582,21 @@ export function App() {
           break;
         case 'preview.toggle':
           setPreviewEnabled((on) => !on);
+          break;
+        case 'source.toggle':
+          if (arg) void toggleSource(bridge, run, arg);
+          break;
+        case 'filter.toggle':
+          if (arg) void toggleFilter(bridge, run, arg);
+          break;
+        case 'record.chapter':
+          void run('recording.addChapter');
+          break;
+        case 'screenshot.program':
+          void run('screenshot.take');
+          break;
+        case 'screenshot.source':
+          if (arg) void run('screenshot.take', { source: arg });
           break;
         case 'studio.toggle':
           void run('studio.set', { enabled: !s.scenes?.studio?.enabled });
@@ -664,6 +690,7 @@ export function App() {
               onPlugins={() => setDialog('plugins')}
               onVirtualCamera={() => setDialog('vcam')}
               onScreenshot={() => setDialog('screenshot')}
+              onProjector={() => setDialog('projector')}
               onDiagExport={() => setDialog('diag')}
               instance={state.info?.instance}
               onObsImport={() => setDialog('obsImport')}
@@ -730,6 +757,7 @@ export function App() {
           {dialog === 'instances' && <InstanceDialog onClose={() => setDialog(null)} />}
           {dialog === 'vcam' && <VirtualCameraDialog onClose={() => setDialog(null)} />}
           {dialog === 'screenshot' && <ScreenshotDialog onClose={() => setDialog(null)} />}
+          {dialog === 'projector' && <ProjectorDialog onClose={() => setDialog(null)} />}
           {dialog === 'diag' && <DiagExportDialog onClose={() => setDialog(null)} />}
           {dialog === 'plugins' && <PluginsDialog onClose={() => setDialog(null)} />}
           {dialog === 'remote' && <RemoteControlDialog onClose={() => setDialog(null)} />}

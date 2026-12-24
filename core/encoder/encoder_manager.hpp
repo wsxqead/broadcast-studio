@@ -28,6 +28,7 @@ struct EncoderProfile {
 	std::string options_key;
 	int audio_bitrate_kbps = 160;
 	size_t audio_track = 0; // libobs mixer index
+	std::string audio_codec = "aac"; // recordings also take opus | flac | pcm
 	// Scale on the GPU (obs_encoder_set_gpu_scale_type) instead of libobs' CPU
 	// scaler. Only used for NVENC/HEVC and only when width/height differ from
 	// the canvas output. Phase 3 measurement (OBS 33.0.3): NVENC with CPU
@@ -35,6 +36,7 @@ struct EncoderProfile {
 	// UNSCALED 1920x1080 frames; GPU scaling delivers the requested size.
 	// Set false only to reproduce that finding.
 	bool gpu_scale = true;
+	std::string scale_filter = "bicubic"; // GPU scaling: bicubic | bilinear | lanczos | area
 	// Phase 13: non-empty = this destination keeps its own video encoder (the tag
 	// makes the key unique, so nothing else can share it). Empty = share when equal.
 	std::string own_tag;

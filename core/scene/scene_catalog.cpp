@@ -590,52 +590,7 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 	OBSDataArrayAutoRelease srcs = obs_data_get_array(collection, "sources");
 	for (size_t i = 0; i < obs_data_array_count(srcs) && inputs_.size() < kMaxSources; ++i) {
 		OBSDataAutoRelease s = obs_data_array_item(srcs, i);
-		const std::string id = obs_data_get_string(s, "id");
-		const std::string type = obs_data_get_string(s, "type");
-		if (id.empty() || type.empty() || source(id))
-			continue;
-		if (!offered_type(type)) {
-			host_log::info("scenes: source type %s not available in this runtime, skipped", type.c_str());
-			continue;
-		}
-		OBSDataAutoRelease given = obs_data_get_obj(s, "settings");
-		OBSDataAutoRelease empty = obs_data_create();
-		OBSDataAutoRelease settings = map_strings(given ? given.Get() : empty.Get(), resolve);
-		std::string name = trim(obs_data_get_string(s, "name"));
-		name = free_name(name.empty() ? id : name);
-		OBSSourceAutoRelease src = obs_source_create(type.c_str(), name.c_str(), settings, nullptr);
-		if (!src) {
-			host_log::error("scenes: source create failed: %s '%s'", type.c_str(), name.c_str());
-			continue;
-		}
-		const char *role = obs_data_get_string(s, "role");
-		if (role && *role) {
-			OBSDataAutoRelease p = obs_source_get_private_settings(src);
-			obs_data_set_string(p, "role", role);
-		}
-		if (obs_data_has_user_value(s, "volumeDb")) {
-			const double db = obs_data_get_double(s, "volumeDb");
-			obs_source_set_volume(src, db <= -96.0 ? 0.0f : obs_db_to_mul(static_cast<float>(db)));
-		}
-		obs_source_set_muted(src, obs_data_get_bool(s, "muted"));
-		// Phase 5.4: advanced audio properties and filters (missing = libobs defaults).
-		OBSDataAutoRelease adv = obs_data_get_obj(s, "audio");
-		if (adv) {
-			audio_source::Advanced a = audio_source::read(src);
-			std::string bad;
-			if (audio_source::from_json(adv, a, bad))
-				audio_source::apply(src, a);
-			else
-				host_log::info("scenes: source '%s' audio field '%s' invalid, defaults kept", id.c_str(), bad.c_str());
-		}
-		OBSDataArrayAutoRelease filters = obs_data_get_array(s, "filters");
-		source_filters::load_filters(src, filters);
-		if (const long long mode = obs_data_get_int(s, "deinterlaceMode"); mode > 0 && mode <= OBS_DEINTERLACE_MODE_YADIF_2X) {
-			obs_source_set_deinterlace_mode(src, static_cast<obs_deinterlace_mode>(mode));
-			obs_source_set_deinterlace_field_order(src, obs_data_get_int(s, "deinterlaceFieldOrder") == 1 ? OBS_DEINTERLACE_FIELD_ORDER_BOTTOM
-														: OBS_DEINTERLACE_FIELD_ORDER_TOP);
-		}
-		inputs_.push_back({id, src.Get()});
+		load_input(s, resolve);
 	}
 	// Scenes first (empty), then items: a scene may show another scene.
 	// Scenes and inputs share one id space (an item can show either). Phase 5.1
@@ -714,6 +669,11 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 			continue;
 		OBSDataArrayAutoRelease filters = obs_data_get_array(sc, "filters");
 		source_filters::load_filters(obs_scene_get_source(scene), filters);
+		if (OBSDataAutoRelease own = obs_data_get_obj(sc, "transition")) {
+			CatalogError ignore; // an unknown type or a bad duration leaves the default in use
+			set_scene_transition(sid, obs_data_get_string(own, "type"),
+					     static_cast<uint32_t>(obs_data_get_int(own, "durationMs")), ignore);
+		}
 		OBSDataArrayAutoRelease items = obs_data_get_array(sc, "items");
 		for (size_t j = 0; j < obs_data_array_count(items); ++j) {
 			OBSDataAutoRelease it = obs_data_array_item(items, j);
@@ -764,37 +724,94 @@ void save_scene_filters(obs_source_t *scene, obs_data_t *s)
 }
 } // namespace
 
+bool SceneCatalog::load_input(obs_data_t *s, const PathFn &resolve)
+{
+	const std::string id = obs_data_get_string(s, "id");
+	const std::string type = obs_data_get_string(s, "type");
+	if (id.empty() || type.empty() || source(id))
+		return false;
+	if (!offered_type(type)) {
+		host_log::info("scenes: source type %s not available in this runtime, skipped", type.c_str());
+		return false;
+	}
+	OBSDataAutoRelease given = obs_data_get_obj(s, "settings");
+	OBSDataAutoRelease empty = obs_data_create();
+	OBSDataAutoRelease settings = map_strings(given ? given.Get() : empty.Get(), resolve);
+	std::string name = trim(obs_data_get_string(s, "name"));
+	name = free_name(name.empty() ? id : name);
+	OBSSourceAutoRelease src = obs_source_create(type.c_str(), name.c_str(), settings, nullptr);
+	if (!src) {
+		host_log::error("scenes: source create failed: %s '%s'", type.c_str(), name.c_str());
+		return false;
+	}
+	const char *role = obs_data_get_string(s, "role");
+	if (role && *role) {
+		OBSDataAutoRelease p = obs_source_get_private_settings(src);
+		obs_data_set_string(p, "role", role);
+	}
+	if (obs_data_has_user_value(s, "volumeDb")) {
+		const double db = obs_data_get_double(s, "volumeDb");
+		obs_source_set_volume(src, db <= -96.0 ? 0.0f : obs_db_to_mul(static_cast<float>(db)));
+	}
+	obs_source_set_muted(src, obs_data_get_bool(s, "muted"));
+	// Phase 5.4: advanced audio properties and filters (missing = libobs defaults).
+	OBSDataAutoRelease adv = obs_data_get_obj(s, "audio");
+	if (adv) {
+		audio_source::Advanced a = audio_source::read(src);
+		std::string bad;
+		if (audio_source::from_json(adv, a, bad))
+			audio_source::apply(src, a);
+		else
+			host_log::info("scenes: source '%s' audio field '%s' invalid, defaults kept", id.c_str(), bad.c_str());
+	}
+	OBSDataArrayAutoRelease filters = obs_data_get_array(s, "filters");
+	source_filters::load_filters(src, filters);
+	if (const long long mode = obs_data_get_int(s, "deinterlaceMode"); mode > 0 && mode <= OBS_DEINTERLACE_MODE_YADIF_2X) {
+		obs_source_set_deinterlace_mode(src, static_cast<obs_deinterlace_mode>(mode));
+		obs_source_set_deinterlace_field_order(src, obs_data_get_int(s, "deinterlaceFieldOrder") == 1 ? OBS_DEINTERLACE_FIELD_ORDER_BOTTOM
+													: OBS_DEINTERLACE_FIELD_ORDER_TOP);
+	}
+	inputs_.push_back({id, src.Get()});
+	return true;
+}
+
+obs_data_t *SceneCatalog::save_input(const Input &in, const PathFn &unresolve) const
+{
+	obs_data_t *s = obs_data_create();
+	obs_data_set_string(s, "id", in.id.c_str());
+	obs_data_set_string(s, "name", obs_source_get_name(in.source));
+	obs_data_set_string(s, "type", obs_source_get_id(in.source));
+	OBSDataAutoRelease settings = obs_source_get_settings(in.source);
+	OBSDataAutoRelease mapped = map_strings(settings, unresolve);
+	obs_data_set_obj(s, "settings", mapped);
+	OBSDataAutoRelease p = obs_source_get_private_settings(in.source);
+	const char *role = obs_data_get_string(p, "role");
+	if (role && *role)
+		obs_data_set_string(s, "role", role);
+	if (obs_source_get_output_flags(in.source) & OBS_SOURCE_AUDIO) {
+		const float mul = obs_source_get_volume(in.source);
+		obs_data_set_double(s, "volumeDb", mul <= 0.0f ? -96.0 : std::max(-96.0, static_cast<double>(obs_mul_to_db(mul))));
+		obs_data_set_bool(s, "muted", obs_source_muted(in.source));
+		OBSDataAutoRelease adv = audio_source::to_json(audio_source::read(in.source));
+		obs_data_set_obj(s, "audio", adv);
+	}
+	if (const obs_deinterlace_mode mode = obs_source_get_deinterlace_mode(in.source); mode != OBS_DEINTERLACE_MODE_DISABLE) {
+		obs_data_set_int(s, "deinterlaceMode", mode);
+		obs_data_set_int(s, "deinterlaceFieldOrder", obs_source_get_deinterlace_field_order(in.source));
+	}
+	if (obs_source_filter_count(in.source) > 0) {
+		OBSDataArrayAutoRelease filters = source_filters::save_filters(in.source);
+		obs_data_set_array(s, "filters", filters);
+	}
+	return s;
+}
+
 obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 {
 	obs_data_t *d = obs_data_create();
 	OBSDataArrayAutoRelease srcs = obs_data_array_create();
 	for (const auto &in : inputs_) {
-		OBSDataAutoRelease s = obs_data_create();
-		obs_data_set_string(s, "id", in.id.c_str());
-		obs_data_set_string(s, "name", obs_source_get_name(in.source));
-		obs_data_set_string(s, "type", obs_source_get_id(in.source));
-		OBSDataAutoRelease settings = obs_source_get_settings(in.source);
-		OBSDataAutoRelease mapped = map_strings(settings, unresolve);
-		obs_data_set_obj(s, "settings", mapped);
-		OBSDataAutoRelease p = obs_source_get_private_settings(in.source);
-		const char *role = obs_data_get_string(p, "role");
-		if (role && *role)
-			obs_data_set_string(s, "role", role);
-		if (obs_source_get_output_flags(in.source) & OBS_SOURCE_AUDIO) {
-			const float mul = obs_source_get_volume(in.source);
-			obs_data_set_double(s, "volumeDb", mul <= 0.0f ? -96.0 : std::max(-96.0, static_cast<double>(obs_mul_to_db(mul))));
-			obs_data_set_bool(s, "muted", obs_source_muted(in.source));
-			OBSDataAutoRelease adv = audio_source::to_json(audio_source::read(in.source));
-			obs_data_set_obj(s, "audio", adv);
-		}
-		if (const obs_deinterlace_mode mode = obs_source_get_deinterlace_mode(in.source); mode != OBS_DEINTERLACE_MODE_DISABLE) {
-			obs_data_set_int(s, "deinterlaceMode", mode);
-			obs_data_set_int(s, "deinterlaceFieldOrder", obs_source_get_deinterlace_field_order(in.source));
-		}
-		if (obs_source_filter_count(in.source) > 0) {
-			OBSDataArrayAutoRelease filters = source_filters::save_filters(in.source);
-			obs_data_set_array(s, "filters", filters);
-		}
+		OBSDataAutoRelease s = save_input(in, unresolve);
 		obs_data_array_push_back(srcs, s);
 	}
 	obs_data_set_array(d, "sources", srcs);
@@ -813,6 +830,15 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 		}
 		obs_data_set_array(s, "items", items);
 		save_scene_filters(obs_scene_get_source(e.scene), s);
+		std::string type;
+		uint32_t ms = 0;
+		scene_transition(e.id, type, ms);
+		if (!type.empty()) {
+			OBSDataAutoRelease own = obs_data_create();
+			obs_data_set_string(own, "type", type.c_str());
+			obs_data_set_int(own, "durationMs", ms);
+			obs_data_set_obj(s, "transition", own);
+		}
 		if (e.portrait) {
 			obs_data_set_bool(s, "portrait", true);
 			obs_data_set_int(s, "width", obs_source_get_width(obs_scene_get_source(e.scene)));
@@ -843,8 +869,8 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 	obs_data_set_array(d, "groups", grps);
 	obs_data_set_string(d, "currentSceneId", current_scene_id().c_str());
 	OBSDataAutoRelease tr = obs_data_create();
-	obs_data_set_string(tr, "type", transition_type_.c_str());
-	obs_data_set_int(tr, "durationMs", duration_ms_);
+	obs_data_set_string(tr, "type", default_type_.c_str());
+	obs_data_set_int(tr, "durationMs", default_ms_);
 	OBSDataAutoRelease all = obs_data_create();
 	auto settings = transition_settings_;
 	if (transition_) {
@@ -881,6 +907,9 @@ bool SceneCatalog::attach_output()
 	transition_ = t.Get();
 	transition_type_ = obs_source_get_id(t);
 	duration_ms_ = loaded_duration_ms_;
+	default_type_ = transition_type_;
+	default_ms_ = duration_ms_;
+	next_type_.clear();
 	connect_transition(true);
 	// The document's current scene is shown at once (no transition from the first scene).
 	const Scene *start = &scenes_.front();
@@ -944,12 +973,17 @@ void SceneCatalog::settle_transition()
 	wait_for_stinger(transition_);
 }
 
+bool SceneCatalog::known_transition(const std::string &type)
+{
+	for (const auto &t : transition_types())
+		if (t.id == type)
+			return t.available;
+	return false;
+}
+
 bool SceneCatalog::set_transition(const std::string &type, uint32_t duration_ms, CatalogError &err)
 {
-	bool known = false;
-	for (const auto &t : transition_types())
-		known = known || (t.id == type && t.available);
-	if (!known) {
+	if (!known_transition(type)) {
 		err = make_error("invalid_params", "invalid", "transition");
 		return false;
 	}
@@ -965,10 +999,20 @@ bool SceneCatalog::set_transition(const std::string &type, uint32_t duration_ms,
 		err = make_error("rejected", "transitioning");
 		return false;
 	}
-	if (type == transition_type_) {
-		duration_ms_ = duration_ms;
-		return true;
+	if (!use_transition(type)) {
+		err = make_error("rejected", "create_failed", type);
+		return false;
 	}
+	default_type_ = type;
+	default_ms_ = duration_ms_ = duration_ms;
+	host_log::info("scene catalog: transition %s (%u ms)", type.c_str(), duration_ms);
+	return true;
+}
+
+bool SceneCatalog::use_transition(const std::string &type)
+{
+	if (type == transition_type_)
+		return true;
 	{
 		OBSDataAutoRelease now = obs_source_get_settings(transition_);
 		transition_settings_[transition_type_] = OBSData(now.Get()); // kept when switching back
@@ -976,10 +1020,8 @@ bool SceneCatalog::set_transition(const std::string &type, uint32_t duration_ms,
 	const auto stored = transition_settings_.find(type);
 	OBSSourceAutoRelease t = obs_source_create_private(type.c_str(), "bs_transition",
 							   stored != transition_settings_.end() ? stored->second.Get() : nullptr);
-	if (!t) {
-		err = make_error("rejected", "create_failed", type);
+	if (!t)
 		return false;
-	}
 	wait_for_stinger(t);
 	// Not running: the new transition simply shows the current scene.
 	OBSSourceAutoRelease shown = obs_transition_get_active_source(transition_);
@@ -992,9 +1034,51 @@ bool SceneCatalog::set_transition(const std::string &type, uint32_t duration_ms,
 		t.Get(), true);
 	transition_ = t.Get(); // the old one is released (it holds no scene once replaced on channel 0)
 	transition_type_ = type;
-	duration_ms_ = duration_ms;
 	connect_transition(true);
-	host_log::info("scene catalog: transition %s (%u ms)", type.c_str(), duration_ms);
+	return true;
+}
+
+bool SceneCatalog::set_scene_transition(const std::string &scene_id, const std::string &type, uint32_t duration_ms,
+					CatalogError &err)
+{
+	obs_scene_t *scene = find(scene_id);
+	if (!scene || is_group_id(scene_id) || is_portrait(scene_id)) {
+		err = make_error("not_found", "not_found", "scene");
+		return false;
+	}
+	if (!type.empty() && !known_transition(type)) {
+		err = make_error("invalid_params", "invalid", "transition");
+		return false;
+	}
+	if (!type.empty() && (duration_ms < kMinDurationMs || duration_ms > kMaxDurationMs)) {
+		err = make_error("invalid_params", "invalid", "durationMs");
+		return false;
+	}
+	OBSDataAutoRelease p = obs_source_get_private_settings(obs_scene_get_source(scene));
+	obs_data_set_string(p, "bsTransition", type.c_str());
+	obs_data_set_int(p, "bsTransitionMs", type.empty() ? 0 : duration_ms);
+	return true;
+}
+
+void SceneCatalog::scene_transition(const std::string &scene_id, std::string &type, uint32_t &duration_ms) const
+{
+	type.clear();
+	duration_ms = 0;
+	if (obs_scene_t *scene = find(scene_id)) {
+		OBSDataAutoRelease p = obs_source_get_private_settings(obs_scene_get_source(scene));
+		type = obs_data_get_string(p, "bsTransition");
+		duration_ms = static_cast<uint32_t>(obs_data_get_int(p, "bsTransitionMs"));
+	}
+}
+
+bool SceneCatalog::set_next_transition(const std::string &type, uint32_t duration_ms, CatalogError &err)
+{
+	if (!known_transition(type) || duration_ms < kMinDurationMs || duration_ms > kMaxDurationMs) {
+		err = make_error("invalid_params", "invalid", "transition");
+		return false;
+	}
+	next_type_ = type;
+	next_ms_ = duration_ms;
 	return true;
 }
 
@@ -1003,13 +1087,28 @@ bool SceneCatalog::start_transition(const std::string &id)
 	obs_scene_t *scene = find(id);
 	if (!scene || !transition_ || is_group_id(id))
 		return false;
+	std::string type;
+	uint32_t ms = 0;
+	if (!next_type_.empty()) {
+		type = next_type_;
+		ms = next_ms_;
+		next_type_.clear();
+	} else {
+		scene_transition(id, type, ms);
+	}
+	if (type.empty() || !known_transition(type) || ms < kMinDurationMs || ms > kMaxDurationMs || !use_transition(type)) {
+		use_transition(default_type_);
+		type = transition_type_;
+		ms = default_ms_;
+	}
+	duration_ms_ = ms;
 	transitioning_.store(true);
 	const bool ok = obs_transition_start(transition_, OBS_TRANSITION_MODE_AUTO, duration_ms_, obs_scene_get_source(scene));
 	if (ok)
 		current_ = id;
 	else
 		transitioning_.store(false);
-	host_log::info("scene select '%s': %s", id.c_str(), ok ? "transition started" : "FAILED");
+	host_log::info("scene select '%s': %s (%s %u ms)", id.c_str(), ok ? "transition started" : "FAILED", type.c_str(), ms);
 	return ok;
 }
 
@@ -1025,6 +1124,10 @@ bool SceneCatalog::tick()
 			show_preview(to);
 			changed = true;
 		}
+	}
+	if (!transitioning_.load() && transition_ && pending_.empty() && transition_type_ != default_type_) {
+		use_transition(default_type_); // a scene's own transition is only for the switch to it
+		duration_ms_ = default_ms_;
 	}
 	if (pending_.empty() || transitioning_.load())
 		return changed;
@@ -1368,6 +1471,12 @@ bool SceneCatalog::duplicate_scene(const std::string &id, const std::string &nam
 	{
 		OBSDataArrayAutoRelease filters = source_filters::save_filters(obs_scene_get_source(from));
 		source_filters::load_filters(obs_scene_get_source(to), filters);
+		std::string type;
+		uint32_t ms = 0;
+		scene_transition(id, type, ms);
+		CatalogError ignore;
+		if (!type.empty() && !original->portrait)
+			set_scene_transition(out_id, type, ms, ignore);
 	}
 	// Same sources (shared), same item state; the copy goes right after the original.
 	for (obs_sceneitem_t *item : list_items(from)) {
@@ -1859,6 +1968,82 @@ void SceneCatalog::remove_orphans(const std::vector<obs_source_t *> &candidates,
 		inputs_.erase(it);
 		obs_source_remove(keep); // D-18
 	}
+}
+
+obs_data_t *SceneCatalog::input_state(const std::string &source_id) const
+{
+	for (const auto &in : inputs_)
+		if (in.id == source_id)
+			return save_input(in, [](const std::string &s) { return s; });
+	return nullptr;
+}
+
+bool SceneCatalog::apply_input(obs_data_t *state)
+{
+	obs_source_t *src = state ? source(obs_data_get_string(state, "id")) : nullptr;
+	if (!src)
+		return false;
+	OBSDataAutoRelease settings = obs_data_get_obj(state, "settings");
+	OBSDataAutoRelease copy = obs_data_create_from_json(obs_data_get_json(settings));
+	obs_source_reset_settings(src, copy);
+	std::vector<obs_source_t *> filters;
+	obs_source_enum_filters(
+		src, [](obs_source_t *, obs_source_t *f, void *p) { static_cast<std::vector<obs_source_t *> *>(p)->push_back(f); },
+		&filters);
+	for (obs_source_t *f : filters)
+		obs_source_filter_remove(src, f);
+	OBSDataArrayAutoRelease saved = obs_data_get_array(state, "filters");
+	source_filters::load_filters(src, saved);
+	return true;
+}
+
+obs_data_t *SceneCatalog::content(const std::string &scene_id) const
+{
+	obs_data_t *d = layout(scene_id);
+	if (!d)
+		return nullptr;
+	OBSDataArrayAutoRelease inputs = obs_data_array_create();
+	std::set<std::string> seen;
+	const auto add = [&](obs_data_t *holder) {
+		OBSDataArrayAutoRelease items = obs_data_get_array(holder, "items");
+		for (size_t i = 0; i < obs_data_array_count(items); ++i) {
+			OBSDataAutoRelease it = obs_data_array_item(items, i);
+			const std::string ref = obs_data_get_string(it, "source");
+			if (!seen.insert(ref).second)
+				continue;
+			if (OBSDataAutoRelease state = input_state(ref))
+				obs_data_array_push_back(inputs, state);
+		}
+	};
+	add(d);
+	OBSDataArrayAutoRelease groups = obs_data_get_array(d, "groups");
+	for (size_t i = 0; i < obs_data_array_count(groups); ++i) {
+		OBSDataAutoRelease g = obs_data_array_item(groups, i);
+		add(g);
+	}
+	obs_data_set_array(d, "inputs", inputs);
+	return d;
+}
+
+bool SceneCatalog::restore_content(const std::string &scene_id, obs_data_t *content, std::vector<std::string> &removed_sources)
+{
+	obs_scene_t *scene = find(scene_id);
+	if (!scene || is_group_id(scene_id) || !content)
+		return false;
+	OBSDataArrayAutoRelease inputs = obs_data_get_array(content, "inputs");
+	for (size_t i = 0; i < obs_data_array_count(inputs); ++i) {
+		OBSDataAutoRelease state = obs_data_array_item(inputs, i);
+		if (!source(obs_data_get_string(state, "id")))
+			load_input(state, [](const std::string &s) { return s; });
+	}
+	std::vector<OBSSource> before;
+	for (obs_sceneitem_t *it : list_items(scene))
+		before.emplace_back(obs_sceneitem_get_source(it));
+	if (!restore_layout(scene_id, content))
+		return false;
+	std::vector<obs_source_t *> candidates(before.begin(), before.end());
+	remove_orphans(candidates, removed_sources);
+	return true;
 }
 
 bool SceneCatalog::remove_item(const std::string &scene_id, int64_t item_id, std::vector<std::string> &removed_sources,

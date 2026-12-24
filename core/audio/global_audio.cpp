@@ -10,7 +10,11 @@ const std::vector<GlobalAudio::Slot> &GlobalAudio::slots()
 {
 	static const std::vector<Slot> kSlots = {
 		{"desktop", audio_source::kOutputType, 1, "데스크톱 오디오"},
+		{"desktop2", audio_source::kOutputType, 2, "데스크톱 오디오 2"},
 		{"mic", audio_source::kInputType, 3, "마이크"},
+		{"mic2", audio_source::kInputType, 4, "마이크/AUX 2"},
+		{"mic3", audio_source::kInputType, 5, "마이크/AUX 3"},
+		{"mic4", audio_source::kInputType, 6, "마이크/AUX 4"},
 	};
 	return kSlots;
 }
@@ -70,7 +74,7 @@ bool GlobalAudio::configure(const std::string &slot, const std::string &device, 
 	if (state) {
 		if (obs_data_has_user_value(state, "volumeDb")) {
 			const double db = obs_data_get_double(state, "volumeDb");
-			obs_source_set_volume(src, db <= -96.0 ? 0.0f : obs_db_to_mul(static_cast<float>(std::min(db, 0.0))));
+			obs_source_set_volume(src, db <= -96.0 ? 0.0f : obs_db_to_mul(static_cast<float>(std::min(db, 26.0))));
 		}
 		obs_source_set_muted(src, obs_data_get_bool(state, "muted"));
 		OBSDataAutoRelease adv = obs_data_get_obj(state, "audio");

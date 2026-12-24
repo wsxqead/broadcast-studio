@@ -31,6 +31,11 @@ public:
 	// (frontend-tools, obs-websocket, ...) require the OBS Qt frontend; an
 	// allow-list keeps them from loading. An empty list loads every module.
 	// locale: libobs/plugin text language (e.g. "ko-KR"), fixed until shutdown.
+	// Applied when start() resets the audio engine; a change needs a restart.
+	void set_audio_format(uint32_t sample_rate, int speakers, bool low_latency)
+	{
+		sample_rate_ = sample_rate, speakers_ = speakers, low_latency_ = low_latency;
+	}
 	bool start(const std::string &module_config_dir, const VideoSettings &video, const char *graphics_module,
 		   const std::vector<std::string> &allowed_modules, const char *locale = "en-US",
 		   const std::function<void()> &load_more = {}); // after the core modules, before post-load
@@ -55,4 +60,7 @@ private:
 	bool started_ = false;
 	std::string graphics_module_;
 	bool core_modules_ok_ = false;
+	uint32_t sample_rate_ = 48000;
+	int speakers_ = 2; // speaker_layout (SPEAKERS_STEREO)
+	bool low_latency_ = false;
 };

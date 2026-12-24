@@ -31,6 +31,7 @@ constexpr UINT kUpdateMessage = WM_APP + 13; // UpdateService worker -> UI threa
 constexpr UINT_PTR kTimerTick = 1;   // 100 ms: watchdog, state diff, animation
 constexpr UINT_PTR kTimerLevels = 2; // 50 ms: audio levels
 constexpr UINT_PTR kTimerStats = 3;  // 1 s: engine/output stats, shutdown progress
+constexpr UINT_PTR kTimerPush = 40; // held push-to-talk keys
 
 std::string narrow(const std::wstring &w)
 {
@@ -213,6 +214,8 @@ void DesktopApp::init_engine()
 	// Plugin texts (property labels, source type names) follow the UI language
 	// chosen when the program starts (libobs keeps one locale until shutdown).
 	cfg.locale = config_ && config_->language() == "en" ? "en-US" : "ko-KR";
+	if (config_)
+		config_->startup_audio(cfg);
 	const auto t0 = GetTickCount64();
 	ContentSpec content;
 	std::string spec_error;
@@ -484,6 +487,27 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 				obs_data_set_int(result, "height", b.bottom - b.top);
 			}
 		}
+	} else if (req.cmd == "preview.zoom") {
+		// Reads the zoom, or sets it (zoom 1 = fit). The offset is clamped to the window.
+		PreviewHost::Zoom z = preview_.zoom();
+		const auto number = [&](const char *key, float &out) {
+			if (obs_data_has_user_value(req.params, key))
+				out = static_cast<float>(obs_data_get_double(req.params, key));
+		};
+		number("zoom", z.zoom);
+		number("panX", z.x);
+		number("panY", z.y);
+		if (!std::isfinite(z.zoom) || !std::isfinite(z.x) || !std::isfinite(z.y)) {
+			err = {"invalid_params", "invalid|zoom"};
+		} else {
+			preview_.set_zoom(z.zoom, z.x, z.y);
+			ok = true;
+			z = preview_.zoom();
+			result = obs_data_create();
+			obs_data_set_double(result, "zoom", z.zoom);
+			obs_data_set_double(result, "panX", z.x);
+			obs_data_set_double(result, "panY", z.y);
+		}
 	} else if (req.cmd == "preview.showMenu") {
 		// The detached window has no page to draw a menu in: the UI describes it, Windows shows it. Shown from
 		// a posted message, because a menu runs its own message loop and this is inside a WebView2 event.
@@ -587,6 +611,15 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		pending_files_.push_back(pf);
 		PostMessageW(hwnd_, WM_APP + 12, 0, 0);
 		return; // answered by run_file_command()
+	} else if (req.cmd == "recording.remuxPick") {
+		// Any finished recording: the path comes from a Windows dialog, never from the page.
+		PendingFileCommand pf{req.id, req.cmd, {}, {}, {}, {}};
+		pf.panel = panel;
+		pending_files_.push_back(pf);
+		PostMessageW(hwnd_, WM_APP + 12, 0, 0);
+		return; // answered by run_file_command()
+	} else if (req.cmd.rfind("projector.", 0) == 0) {
+		ok = projector_command(req, result, err);
 	} else if (req.cmd == "screenshot.take") {
 		ok = screenshot_command(req, result, err);
 	} else if (req.cmd == "config.export" || req.cmd == "config.import" || req.cmd == "diag.export") {
@@ -685,6 +718,8 @@ bool DesktopApp::outside_command(const char *cmd, obs_data_t *params, OBSDataAut
 	req.params = params;
 	if (VirtualCamera::owns(req.cmd))
 		return virtualcam_command(req, result, err);
+	if (req.cmd.rfind("projector.", 0) == 0)
+		return projector_command(req, result, err);
 	if (req.cmd == "screenshot.take")
 		return screenshot_command(req, result, err);
 	return engine_command(req, result, err);
@@ -787,6 +822,13 @@ void DesktopApp::apply_hotkeys()
 		list.clear();
 	}
 	hotkeys_.apply(list);
+	if (hotkeys_.has_push())
+		SetTimer(hwnd_, kTimerPush, 30, nullptr);
+	else {
+		KillTimer(hwnd_, kTimerPush);
+		if (engine_ && engine_->ready())
+			engine_->set_push_mutes({});
+	}
 }
 
 bool DesktopApp::handle_hotkey_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
@@ -812,7 +854,7 @@ bool DesktopApp::handle_hotkey_command(const protocol::Request &req, OBSDataAuto
 			err = {"internal", "save_failed|" + e};
 			return false;
 		}
-		hotkeys_.apply(parsed);
+		apply_hotkeys();
 	}
 	result = obs_data_create();
 	OBSDataArrayAutoRelease bindings = hotkeys::to_json(hotkeys_.bindings());
@@ -835,6 +877,31 @@ void DesktopApp::run_file_command()
 		pending_files_.erase(pending_files_.begin());
 		if (pf.cmd == "dialog.openFile") {
 			run_open_dialog(pf);
+			continue;
+		}
+		if (pf.cmd == "recording.remuxPick") {
+			std::wstring picked = options_.dialog_file;
+			if (picked.empty()) {
+				wchar_t buf[MAX_PATH] = L"";
+				OPENFILENAMEW ofn = {sizeof(ofn)};
+				ofn.hwndOwner = hwnd_;
+				ofn.lpstrFilter = L"Video (*.mkv;*.flv;*.ts;*.mov)\0*.mkv;*.flv;*.ts;*.mov\0";
+				ofn.lpstrFile = buf;
+				ofn.nMaxFile = MAX_PATH;
+				ofn.Flags = OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST;
+				if (!GetOpenFileNameW(&ofn)) {
+					send_to(pf.panel, protocol::make_error(pf.id, {"rejected", "cancelled|"}));
+					continue;
+				}
+				picked = buf;
+			}
+			protocol::Error err;
+			if (engine_ && engine_->remux_file(picked, err)) {
+				OBSDataAutoRelease r = obs_data_create();
+				send_to(pf.panel, protocol::make_response(pf.id, r.Get()));
+			} else {
+				send_to(pf.panel, protocol::make_error(pf.id, err));
+			}
 			continue;
 		}
 		const bool is_report = pf.cmd == "diag.export";
@@ -1258,6 +1325,8 @@ void DesktopApp::finish_shutdown()
 	KillTimer(hwnd_, kTimerTick);
 	KillTimer(hwnd_, kTimerLevels);
 	KillTimer(hwnd_, kTimerStats);
+	KillTimer(hwnd_, kTimerPush);
+	projectors_.close_all();
 	preview_.destroy_display();
 	hotkeys_.clear();    // global shortcuts released before the program ends
 	docks_.close_all(); // browser docks before the UI WebView and the window
@@ -1332,6 +1401,15 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		run_file_command();
 		return 0;
 	case WM_TIMER:
+		if (wparam == kTimerTick && projectors_.count() && engine_ && engine_->ready())
+			projectors_.set_state(engine_->projector_state());
+		if (wparam == kTimerPush) {
+			DWORD process = 0;
+			GetWindowThreadProcessId(GetForegroundWindow(), &process);
+			if (engine_ && engine_->ready())
+				engine_->set_push_mutes(hotkeys_.push_mutes(process == GetCurrentProcessId()));
+			return 0;
+		}
 		if (wparam == WebViewHost::kRetryTimerId) {
 			web_.retry_now(); // bounded retry of a transient WebView2 failure (logged)
 			return 0;
@@ -1608,4 +1686,72 @@ void DesktopApp::update_e2e_tick()
 		else
 			finish("apply refused");
 	}
+}
+
+bool DesktopApp::projector_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (!engine_ || !engine_->ready()) {
+		err = {"not_ready", "the engine is not running"};
+		return false;
+	}
+	if (req.cmd == "projector.open") {
+		std::string type, id;
+		if (!protocol::get_string(req.params, "type", type, err, 16))
+			return false;
+		if (obs_data_has_user_value(req.params, "id") && !protocol::get_string(req.params, "id", id, err, 128))
+			return false;
+		const int monitor = obs_data_has_user_value(req.params, "monitor")
+					    ? static_cast<int>(obs_data_get_int(req.params, "monitor"))
+					    : -1;
+		projector::Type kind;
+		if (type == "program")
+			kind = projector::Type::Program;
+		else if (type == "preview")
+			kind = projector::Type::Preview;
+		else if (type == "multiview")
+			kind = projector::Type::Multiview;
+		else if (type == "source")
+			kind = projector::Type::Source;
+		else {
+			err = {"invalid_params", "invalid|type"};
+			return false;
+		}
+		obs_source_t *source = kind == projector::Type::Source ? engine_->projector_source(id) : nullptr;
+		if (kind == projector::Type::Source && !source) {
+			err = {"not_found", "not_found|source"};
+			return false;
+		}
+		const std::wstring title = std::wstring(product::kNameW) + L" — " +
+					   (source ? widen(obs_source_get_name(source)) : widen(type.c_str()));
+		// A click in the multiview runs as the scene shortcut does (studio mode and all).
+		const auto picked = [this](const std::string &scene, bool twice) {
+			OBSDataAutoRelease e = obs_data_create();
+			// Without studio mode the first click already switched Program.
+			if (twice && !engine_->projector_state().studio)
+				return;
+			obs_data_set_string(e, "action", twice ? "studio.transition" : "scene.select");
+			obs_data_set_string(e, "arg", twice ? "" : scene.c_str());
+			obs_data_set_string(e, "source", "multiview");
+			emit("hotkey.triggered", e);
+		};
+		if (!projectors_.open(kind, source, title, monitor, picked)) {
+			err = {"rejected", "projector_failed"};
+			return false;
+		}
+		projectors_.set_state(engine_->projector_state());
+	} else if (req.cmd == "projector.close") {
+		projectors_.close_all();
+	}
+	result = obs_data_create();
+	OBSDataArrayAutoRelease list = obs_data_array_create();
+	for (const auto &m : projector::monitors()) {
+		OBSDataAutoRelease it = obs_data_create();
+		obs_data_set_int(it, "width", m.rect.right - m.rect.left);
+		obs_data_set_int(it, "height", m.rect.bottom - m.rect.top);
+		obs_data_set_bool(it, "primary", m.primary);
+		obs_data_array_push_back(list, it);
+	}
+	obs_data_set_array(result, "monitors", list);
+	obs_data_set_int(result, "open", static_cast<long long>(projectors_.count()));
+	return true;
 }

@@ -1,5 +1,6 @@
 #include "platform_adapters.hpp"
 #include <algorithm>
+#include <cstring>
 #include <cctype>
 
 namespace platform_adapters {
@@ -131,11 +132,12 @@ std::string server_problem(const std::string &server)
 	if (server.empty())
 		return "server_missing";
 	const std::string s = lower(server.substr(0, 8));
-	const bool plain = s.rfind("rtmp://", 0) == 0;
-	const bool tls = s.rfind("rtmps://", 0) == 0;
-	if (!plain && !tls)
+	size_t start = 0;
+	for (const char *scheme : {"rtmp://", "rtmps://", "srt://", "https://", "http://"})
+		if (s.rfind(scheme, 0) == 0)
+			start = std::strlen(scheme);
+	if (!start)
 		return "server_scheme";
-	const size_t start = plain ? 7 : 8;
 	if (server.size() > 512 || server.size() <= start)
 		return "server_invalid";
 	for (unsigned char c : server)
@@ -147,7 +149,33 @@ std::string server_problem(const std::string &server)
 		return authority.empty() ? "server_invalid" : "server_userinfo";
 	if (server.find('?', start) != std::string::npos || server.find('#', start) != std::string::npos)
 		return "server_query";
+	// WHIP sends its token in a header: without TLS only to this computer.
+	if (s.rfind("http://", 0) == 0) {
+		const std::string host = lower(authority.substr(0, authority.rfind(':')));
+		if (host != "127.0.0.1" && host != "localhost" && host != "[::1]")
+			return "server_scheme";
+	}
 	return "";
+}
+
+std::string protocol_of(const std::string &server)
+{
+	const std::string s = lower(server.substr(0, 8));
+	return s.rfind("srt://", 0) == 0 ? "srt" : s.rfind("http", 0) == 0 ? "whip" : "rtmp";
+}
+
+bool codec_allowed(obs_data_t *preset, const std::string &video_kind)
+{
+	const bool av1 = video_kind.find("av1") != std::string::npos;
+	if (video_kind.find("hevc") == std::string::npos && !av1)
+		return true;
+	OBSDataAutoRelease to = obs_data_get_obj(preset, "service");
+	OBSDataAutoRelease set = to ? obs_data_get_obj(to, "settings") : nullptr;
+	if (av1 && set && protocol_of(obs_data_get_string(set, "server")) == "srt")
+		return false; // MPEG-TS has no agreed way to carry AV1
+	OBSDataAutoRelease svc = obs_data_get_obj(preset, "service");
+	const std::string adapter = svc ? obs_data_get_string(svc, "adapter") : "";
+	return adapter.empty() || adapter == "custom-rtmp" || adapter == "youtube";
 }
 
 obs_data_array_t *check(obs_data_t *preset, bool has_key, int others_same, int canvas_fps)
@@ -164,14 +192,22 @@ obs_data_array_t *check(obs_data_t *preset, bool has_key, int others_same, int c
 	const Entry *e = find(adapter);
 
 	const std::string problem = server_problem(server);
+	const std::string protocol = protocol_of(server);
 	if (!problem.empty())
 		add(out, "error", problem.c_str());
+	else if (protocol != "rtmp" && adapter != "custom-rtmp")
+		add(out, "error", "protocol_platform");
+	else if (protocol == "srt")
+		add(out, "warn", "plain_srt");
 	else if (lower(server).rfind("rtmps://", 0) == 0)
 		add(out, "info", "tls"); // certificates are always verified; there is no way to switch that off
 	else
 		add(out, "warn", "plain_rtmp", adapter == "youtube" ? "rec" : "");
 	if (!has_key)
 		add(out, "error", "no_key");
+	const std::string codec = v ? obs_data_get_string(v, "encoder") : "";
+	if (!codec_allowed(preset, codec))
+		add(out, "error", "codec_platform");
 
 	if (e && !e->verified)
 		add(out, "info", "unverified", e->name);

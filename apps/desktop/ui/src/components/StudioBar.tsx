@@ -41,6 +41,13 @@ export function StudioControls() {
               {transitioning ? t('transition.running') : t('studio.transition')}
             </Button>
           </Tooltip>
+          {(['cut_transition', 'fade_transition'] as const).map((type) => (
+            <Tooltip key={type} text={t('studio.quickHint')}>
+              <Button small disabled={!ready || transitioning || same} data-testid={`studio-quick-${type}`} onClick={() => void actions.studioQuickTransition(type, 300)}>
+                {t(`studio.quick.${type}`)}
+              </Button>
+            </Tooltip>
+          ))}
           <Tooltip text={t('studio.swapHint')}>
             <label className="small studio__swap">
               <input type="checkbox" checked={!!studio?.swap} disabled={!ready} onChange={(e) => void actions.studioSetSwap(e.target.checked)} />

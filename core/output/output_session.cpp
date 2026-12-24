@@ -43,6 +43,7 @@ bool record_format_info(const std::string &format, RecordFormat &out)
 		{"mkv", {"ffmpeg_muxer", "", ".mkv"}},
 		{"flv", {"ffmpeg_muxer", "", ".flv"}},
 		{"mpegts", {"ffmpeg_muxer", "", ".ts"}},
+		{"hls", {"ffmpeg_muxer", "", ".m3u8"}}, // playlist plus .ts segments beside it
 		{"mp4", {"mp4_output", "", ".mp4"}},
 		{"mov", {"mov_output", "", ".mov"}},
 		{"fragmented_mp4", {"ffmpeg_muxer", "movflags=frag_keyframe+empty_moov+delay_moov", ".mp4"}},
@@ -66,6 +67,17 @@ bool record_format_supports(const std::string &format, const std::string &video_
 		return !encoder_options::is_av1(video_kind) && video_kind.find("hevc") == std::string::npos;
 	RecordFormat f;
 	return record_format_info(format, f);
+}
+
+bool record_format_takes_audio(const std::string &format, const std::string &audio_codec)
+{
+	if (audio_codec == "aac")
+		return true;
+	if (audio_codec == "opus")
+		return format == "mkv" || format == "mp4" || format == "fragmented_mp4";
+	if (audio_codec == "flac")
+		return format == "mkv" || format == "mp4";
+	return audio_codec == "pcm" && (format == "mkv" || format == "mov");
 }
 
 namespace {
@@ -243,16 +255,37 @@ bool OutputSession::start()
 		OBSOutputAutoRelease output =
 			obs_output_create(replay ? "replay_buffer" : format.output_id, base.c_str(), os, nullptr);
 		rt->output = output.Get();
+	} else if (destination_.server.rfind("http", 0) == 0 || destination_.server.rfind("HTTP", 0) == 0) {
+		// WHIP: the key is the bearer token. whip_output takes Opus (the profile asks for it).
+		OBSDataAutoRelease ss = obs_data_create();
+		obs_data_set_string(ss, "server", destination_.server.c_str());
+		obs_data_set_string(ss, "bearer_token", destination_.key.c_str());
+		OBSServiceAutoRelease service = obs_service_create("whip_custom", (base + "_svc").c_str(), ss, nullptr);
+		OBSOutputAutoRelease output = obs_output_create("whip_output", base.c_str(), nullptr, nullptr);
+		rt->service = service.Get();
+		rt->output = output.Get();
 	} else {
 		OBSDataAutoRelease ss = obs_data_create();
 		obs_data_set_string(ss, "server", destination_.server.c_str());
 		obs_data_set_string(ss, "key", destination_.key.c_str());
+		if (!destination_.auth_password.empty()) {
+			obs_data_set_bool(ss, "use_auth", true);
+			obs_data_set_string(ss, "username", destination_.auth_user.c_str());
+			obs_data_set_string(ss, "password", destination_.auth_password.c_str());
+		}
 		OBSServiceAutoRelease service = obs_service_create("rtmp_custom", (base + "_svc").c_str(), ss, nullptr);
 		OBSDataAutoRelease network = obs_data_create();
 		obs_data_set_bool(network, "dyn_bitrate", destination_.dynamic_bitrate);
 		obs_data_set_bool(network, "new_socket_loop_enabled", destination_.low_latency);
 		obs_data_set_bool(network, "low_latency_mode_enabled", destination_.low_latency);
-		OBSOutputAutoRelease output = obs_output_create("rtmp_output", base.c_str(), network, nullptr);
+		if (!destination_.ip_family.empty())
+			obs_data_set_string(network, "ip_family", destination_.ip_family.c_str());
+		if (!destination_.bind_ip.empty())
+			obs_data_set_string(network, "bind_ip", destination_.bind_ip.c_str());
+		// SRT: MPEG-TS through ffmpeg; the key is the stream id.
+		const bool srt = destination_.server.rfind("srt://", 0) == 0 || destination_.server.rfind("SRT://", 0) == 0;
+		OBSOutputAutoRelease output =
+			obs_output_create(srt ? "ffmpeg_mpegts_muxer" : "rtmp_output", base.c_str(), network, nullptr);
 		rt->service = service.Get(); // OBSService copy adds a reference; the AutoRelease drops the creation one
 		rt->output = output.Get();
 	}

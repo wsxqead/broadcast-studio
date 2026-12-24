@@ -80,6 +80,12 @@ private:
 	Destination stream_destination(obs_data_t *preset, bool enabled, std::string &blocked) const;
 	Destination recording_destination(obs_data_t *preset) const;
 	AudioSpec audio_spec(const std::string &audio_preset_id) const;
+
+public:
+	// Audio engine format of the program settings, read before the engine starts.
+	void startup_audio(EngineConfig &cfg) const;
+
+private:
 	void save_audio_state(); // global channel state -> the active audio preset (only when changed)
 	std::vector<std::string> profiles_using(const std::string &kind, const std::string &id) const;
 	bool in_active_profile(const std::string &stream_preset_id, bool *enabled = nullptr) const;
@@ -100,4 +106,5 @@ private:
 	bool content_dirty_ = false;
 	bool audio_dirty_ = false;
 	std::set<std::string> has_secret_; // stream preset ids with a stored key (presence only)
+	std::set<std::string> has_password_;
 };

@@ -1789,3 +1789,39 @@ textarea.ui-input {
 .color-dot--blue { background: var(--label-blue); }
 .color-dot--purple { background: var(--label-purple); }
 .color-dot--gray { background: var(--label-gray); }
+
+/* Mixer with upright faders, channels side by side. */
+.mixer--vertical {
+  flex-direction: row;
+  align-items: stretch;
+  overflow-x: auto;
+}
+.mixer--vertical .mixer__channel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 0 0 112px;
+  width: 112px;
+  gap: var(--space-1);
+}
+.mixer--vertical .mixer__head {
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+.mixer--vertical .mixer__name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mixer--vertical .mixer__meters {
+  width: 100%;
+}
+.mixer--vertical .mixer__slider {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: auto;
+  height: 96px;
+}

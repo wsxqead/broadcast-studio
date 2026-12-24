@@ -47,7 +47,7 @@ export function isEditableTarget(el: EventTarget | null): boolean {
  * delivers them through WM_HOTKEY (the key never reaches the page).
  */
 export function findBinding(bindings: readonly HotkeyBinding[], chord: Chord): HotkeyBinding | undefined {
-  return bindings.find((b) => !b.global && sameChord(b, chord));
+  return bindings.find((b) => !b.global && !b.action.startsWith('audio.pushTo') && sameChord(b, chord));
 }
 
 /** Same check as the host (needs Ctrl or Alt unless F1–F24); for immediate feedback in the editor. */

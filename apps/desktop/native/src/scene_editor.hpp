@@ -79,6 +79,13 @@ public:
 	};
 	void record_layout(const std::string &scene, const std::string &label, OBSData before, OBSData after);
 	void record_blend(const std::string &scene, int64_t item, const Blend &before, const Blend &after);
+	// Sources added or removed (SceneCatalog::content before and after).
+	void record_content(const std::string &scene, const std::string &label, OBSData before, OBSData after);
+	// One source's properties or filters (SceneCatalog::input_state before and after). A burst of
+	// changes to the same source (a slider being dragged) is one step.
+	void record_input(const std::string &source, const std::string &label, OBSData before, OBSData after);
+	// Sources that an undo or redo took out of the collection.
+	void set_removed_callback(std::function<void(const std::vector<std::string> &)> fn) { removed_ = std::move(fn); }
 	Blend blend_of(const std::string &scene, int64_t item) const;
 	// Called after undo/redo rebuilt the items of a scene (the source list must be read again).
 	void set_layout_callback(std::function<void()> fn) { layout_changed_ = std::move(fn); }
@@ -116,7 +123,7 @@ private:
 		bool moved = false;
 	};
 	struct Entry {
-		enum class Kind { Transform, Blend, Layout } kind = Kind::Transform;
+		enum class Kind { Transform, Blend, Layout, Content, Input } kind = Kind::Transform;
 		std::string scene;
 		int64_t item = 0;
 		std::vector<Placement> before, after;
@@ -170,6 +177,7 @@ private:
 	SceneCatalog &scenes_;
 	EmitFn emit_;
 	std::function<void()> changed_, layout_changed_;
+	std::function<void(const std::vector<std::string> &)> removed_;
 	Mode mode_ = Mode::Edit;
 	bool snap_ = true;
 	std::string scene_; // scene of the selection (the program scene)

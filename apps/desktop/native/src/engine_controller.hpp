@@ -1,5 +1,7 @@
 #pragma once
 
+#include "projector.hpp"
+
 // Application-level engine controller (main thread only).
 // Owns the bs_core engine objects, creates the default test content, executes
 // protocol commands and turns real engine state changes into UI events.
@@ -24,6 +26,10 @@
 #include <vector>
 
 struct EngineConfig {
+	uint32_t audio_sample_rate = 48000;
+	int audio_speakers = 2; // speaker_layout
+	bool audio_low_latency = false;
+	bool audio_no_ducking = false; // tell Windows not to lower our volume for calls
 	std::string assets_dir;
 	std::string recordings_dir;
 	std::string instance; // WP2: name of a named instance, put in front of its recording file names
@@ -39,11 +45,9 @@ struct EngineConfig {
 // no source (nothing opened); "default" follows the Windows default device.
 struct AudioSpec {
 	std::string preset_id; // another preset = the global channels start from its saved state
-	std::string desktop_device = "disabled";
-	std::string mic_device = "disabled";
+	std::map<std::string, std::string> devices; // by GlobalAudio slot; absent = disabled
 	std::string monitoring_device = "default";
-	OBSData desktop_state; // {volumeDb, muted, audio, filters} saved from the last run (may be null)
-	OBSData mic_state;
+	std::map<std::string, OBSData> states; // {volumeDb, muted, audio, filters} saved from the last run
 };
 
 // What the active profile asks the engine to run (Phase 5.1). Built by
@@ -78,6 +82,13 @@ public:
 	bool set_recording(const Destination &d, const std::string &pattern, std::string &error);
 	// Phase 5.4: global audio devices + monitoring device (allowed while on air).
 	void set_audio(const AudioSpec &audio);
+	// What the projectors show now; a scene or input by id (borrowed, may be null).
+	projector::State projector_state() const;
+	obs_source_t *projector_source(const std::string &id) const { return scenes_.source(id); }
+	// Push-to-talk / push-to-mute: what each bound channel's mute should be now.
+	// A channel that drops out of the map gets its earlier mute state back.
+	void set_push_mutes(const std::map<std::string, bool> &wanted);
+	void set_true_peak(bool on) { mixer_.set_true_peak(on); }
 	// {desktop: state|null, mic: state|null} of the global channels (for the audio preset).
 	obs_data_t *global_audio_state() const;
 	// Recording folder (UTF-8). Empty = the default folder (--recordings / run folder).
@@ -107,6 +118,23 @@ public:
 				   p.find("%S") != std::string::npos;
 		return timed ? p : p + "-%H%M%S";
 	}
+public:
+	// What happens around streaming and recording without a further click.
+	struct Automation {
+		bool auto_record = false, auto_replay = false; // start with the first stream
+		int stream_minutes = 0, record_minutes = 0;    // stop after this long (0 = never)
+	};
+	void set_automation(const Automation &a) { automation_ = a; }
+
+private:
+	Automation automation_;
+	bool streams_were_active_ = false;
+	bool auto_recording_ = false; // started by us: stopped with the last stream
+	std::chrono::steady_clock::time_point streams_since_{}, recording_since_{};
+	void run_automation(); // once a second
+
+public:
+	bool remux_file(const std::wstring &path, protocol::Error &err); // to MP4 beside it, in the background
 	std::string recording_folder() const { return recording_folder_.empty() ? config_.recordings_dir : recording_folder_; }
 	// Folder check for the UI and before a recording: {folder, exists, writable, freeBytes, totalBytes}.
 	static obs_data_t *check_folder(const std::string &folder); // caller releases
@@ -188,6 +216,9 @@ private:
 	void emit_audio_list(); // audio.devicesChanged: channels + devices
 	void emit_state_changes();
 	void emit_scene_changed();
+	std::vector<int64_t> item_ids(obs_data_t *params) const;
+	void record_content(const std::string &scene, const char *label, obs_data_t *before);
+	void record_input(const std::string &source, const char *label, obs_data_t *before);
 	void record_layout(const std::string &scene, const char *label, obs_data_t *before); // undo step
 	void emit_source_changed(const std::string &scene_id, int64_t item_id);
 	void emit_audio_changed(const std::string &id);
@@ -226,6 +257,11 @@ private:
 	std::string recording_pattern_ = "rec-%Y%m%d-%H%M%S";
 	std::string recording_folder_;
 	AudioSpec audio_spec_;
+	// A channel with a push key is muted when the user muted it or the key says so.
+	struct Push {
+		bool user = false, key = false;
+	};
+	std::map<std::string, Push> push_;
 	std::vector<audio_source::Device> inputs_, outputs_, monitors_; // device lists (refreshed every 3 s)
 	uint64_t device_ticks_ = 0;
 	std::function<void()> load_more_;

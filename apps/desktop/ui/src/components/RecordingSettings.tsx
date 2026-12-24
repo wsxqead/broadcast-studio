@@ -31,6 +31,8 @@ export function formatExtension(format: RecordFormat | undefined): string {
       return '.flv';
     case 'mpegts':
       return '.ts';
+    case 'hls':
+      return '.m3u8';
     default:
       return '.mp4';
   }
@@ -169,6 +171,37 @@ export function RecordingFolderField({ recordingOn }: { recordingOn: boolean }) 
   );
 }
 
+/** Settings for what happens around streaming and recording; saved as soon as one is changed. */
+export function AutomationFields() {
+  const { bridge } = useApp();
+  const t = useT();
+  const [s, setS] = useState<AppSettings | null>(null);
+  useEffect(() => {
+    void bridge.request<AppSettings>('settings.get').then(setS);
+  }, [bridge]);
+  if (!s) return null;
+  const save = (patch: Partial<AppSettings>) => {
+    setS({ ...s, ...patch });
+    void bridge.request('settings.set', patch).catch(() => undefined);
+  };
+  return (
+    <fieldset className="cfg" data-testid="automation">
+      <legend>{t('auto.title')}</legend>
+      {(['autoRecord', 'autoReplay', 'confirmStreamStart', 'confirmStreamStop'] as const).map((key) => (
+        <label className="small" key={key}>
+          <input type="checkbox" data-testid={`auto-${key}`} checked={!!s[key]} onChange={(e) => save({ [key]: e.target.checked })} /> {t(`auto.${key}`)}
+        </label>
+      ))}
+      {(['streamTimerMinutes', 'recordTimerMinutes'] as const).map((key) => (
+        <label className="cfg-field" key={key}>
+          <span className="cfg-field__label small muted">{t(`auto.${key}`)}</span>
+          <input type="number" min={0} max={1440} data-testid={`auto-${key}`} value={s[key] ?? 0} onChange={(e) => save({ [key]: Math.min(1440, Math.max(0, Math.trunc(Number(e.target.value)) || 0)) })} />
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 /** Recording preset form (Phase 5.4): format, encoder (own or shared with a stream preset), quality, tracks. */
 export function RecordingFields({
   doc,
@@ -296,6 +329,23 @@ export function RecordingFields({
             </Field>
           </div>
           <div className="cfg-row">
+            <Field label={t('rec.quality')} hint={t('rec.qualityHint')}>
+              <select
+                data-testid="rec-quality"
+                value={rc === 'lossless' ? 'lossless' : rc === 'cqp' && v.cqLevel === 18 ? 'high' : rc === 'cqp' && v.cqLevel === 23 ? 'standard' : rc === 'cqp' && v.cqLevel === 28 ? 'small' : ''}
+                onChange={(e) => {
+                  const q = e.target.value;
+                  if (q === 'lossless') video({ rateControl: 'lossless' });
+                  else if (q) video({ rateControl: 'cqp', cqLevel: q === 'high' ? 18 : q === 'standard' ? 23 : 28 });
+                }}
+              >
+                <option value="">{t('rec.q.custom')}</option>
+                <option value="small">{t('rec.q.small')}</option>
+                <option value="standard">{t('rec.q.standard')}</option>
+                <option value="high">{t('rec.q.high')}</option>
+                {encoderDesc?.rateControls.some((r) => r.value === 'lossless') && <option value="lossless">{t('rec.q.lossless')}</option>}
+              </select>
+            </Field>
             <Field label={t('rec.rateControl')} hint={t(`rec.rc.${rc}Hint` as MessageKey)}>
               <RateControlSelect value={rc} desc={encoderDesc} onChange={(rateControl) => video({ rateControl })} />
             </Field>
@@ -314,6 +364,12 @@ export function RecordingFields({
           </div>
           <EncoderAdvanced desc={encoderDesc} settings={v.settings} onChange={(settings) => video({ settings })} />
           <Field label={t('cfg.audioBitrate')}>
+            <select value={doc.audio.codec ?? 'aac'} data-testid="rec-audio-codec" aria-label={t('rec.audioCodec')} onChange={(e) => set({ ...doc, audio: { ...doc.audio, codec: e.target.value as 'aac' | 'opus' | 'flac' | 'pcm' } })}>
+              <option value="aac">AAC</option>
+              <option value="opus">Opus (MKV·MP4)</option>
+              <option value="flac">FLAC (MKV·MP4)</option>
+              <option value="pcm">PCM (MKV·MOV)</option>
+            </select>
             <select value={doc.audio.bitrateKbps} onChange={(e) => set({ ...doc, audio: { ...doc.audio, bitrateKbps: Number(e.target.value) } })}>
               {[96, 128, 160, 192, 256, 320].map((b) => (
                 <option key={b} value={b}>

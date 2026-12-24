@@ -40,6 +40,18 @@ View fit(uint32_t cx, uint32_t cy, uint32_t base_w, uint32_t base_h)
 	return v;
 }
 
+// The fitted picture, enlarged around the window centre and moved by the pan offset.
+View zoomed(View v, const PreviewHost::Zoom &z)
+{
+	const int cx = static_cast<int>(v.cx * z.zoom), cy = static_cast<int>(v.cy * z.zoom);
+	v.x += (v.cx - cx) / 2 + static_cast<int>(z.x);
+	v.y += (v.cy - cy) / 2 + static_cast<int>(z.y);
+	v.cx = cx;
+	v.cy = cy;
+	v.scale *= z.zoom;
+	return v;
+}
+
 // Studio mode: the window is split in two halves with a small gap; the canvas is
 // letterboxed in each (x already in window coordinates).
 constexpr int kStudioGap = 6;
@@ -77,18 +89,55 @@ struct PreviewHost::Area {
 	View view;
 };
 
+PreviewHost::Zoom PreviewHost::zoom() const
+{
+	std::lock_guard<std::mutex> lock(zoom_mutex_);
+	return zoom_;
+}
+
+void PreviewHost::set_zoom(float zoom, float pan_x, float pan_y)
+{
+	RECT rc{};
+	if (hwnd_)
+		GetClientRect(hwnd_, &rc);
+	std::lock_guard<std::mutex> lock(zoom_mutex_);
+	zoom_.zoom = std::clamp(zoom, 1.0f, 8.0f);
+	// Never farther than the enlarged window edge; no offset when it fits.
+	const float mx = (zoom_.zoom - 1.0f) * static_cast<float>(rc.right) / 2.0f;
+	const float my = (zoom_.zoom - 1.0f) * static_cast<float>(rc.bottom) / 2.0f;
+	zoom_.x = std::clamp(pan_x, -mx, mx);
+	zoom_.y = std::clamp(pan_y, -my, my);
+}
+
+void PreviewHost::zoom_at(float factor, int client_x, int client_y)
+{
+	RECT rc{};
+	if (hwnd_)
+		GetClientRect(hwnd_, &rc);
+	const Zoom z = this->zoom();
+	const float next = std::clamp(z.zoom * factor, 1.0f, 8.0f), k = next / z.zoom;
+	const float px = static_cast<float>(client_x) - rc.right / 2.0f, py = static_cast<float>(client_y) - rc.bottom / 2.0f;
+	set_zoom(next, px - (px - z.x) * k, py - (py - z.y) * k);
+}
+
+void PreviewHost::pan_by(float dx, float dy)
+{
+	const Zoom z = zoom();
+	set_zoom(z.zoom, z.x + dx, z.y + dy);
+}
+
 bool PreviewHost::edit_area(uint32_t cx, uint32_t cy, Area &out) const
 {
 	obs_video_info ovi = {};
 	if (!obs_get_video_info(&ovi))
 		return false;
 	if (OBSSourceAutoRelease solo = solo_scene(); solo) {
-		out.view = fit(cx, cy, obs_source_get_width(solo), obs_source_get_height(solo));
+		out.view = zoomed(fit(cx, cy, obs_source_get_width(solo), obs_source_get_height(solo)), zoom());
 	} else if (studio_.load()) {
 		View right;
 		studio_views(cx, cy, ovi.base_width, ovi.base_height, out.view, right);
 	} else {
-		out.view = fit(cx, cy, ovi.base_width, ovi.base_height);
+		out.view = zoomed(fit(cx, cy, ovi.base_width, ovi.base_height), zoom());
 	}
 	return true;
 }
@@ -371,7 +420,7 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 	const float bw = static_cast<float>(ovi.base_width), bh = static_cast<float>(ovi.base_height);
 	if (OBSSourceAutoRelease solo = self->solo_scene(); solo) {
 		const uint32_t sw = obs_source_get_width(solo), sh = obs_source_get_height(solo);
-		const View v = fit(cx, cy, sw, sh);
+		const View v = zoomed(fit(cx, cy, sw, sh), self->zoom());
 		gs_viewport_push();
 		gs_projection_push();
 		gs_ortho(0.0f, static_cast<float>(sw), 0.0f, static_cast<float>(sh), -100.0f, 100.0f);
@@ -388,7 +437,7 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 		return;
 	}
 	if (!self->studio_.load()) {
-		const View v = fit(cx, cy, ovi.base_width, ovi.base_height);
+		const View v = zoomed(fit(cx, cy, ovi.base_width, ovi.base_height), self->zoom());
 		gs_viewport_push();
 		gs_projection_push();
 		gs_ortho(0.0f, bw, 0.0f, bh, -100.0f, 100.0f);
@@ -458,9 +507,45 @@ LRESULT CALLBACK PreviewHost::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
 	}
 	auto *self = reinterpret_cast<PreviewHost *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 	switch (msg) {
+	case WM_MOUSEWHEEL:
+		if (self && !self->studio_.load()) {
+			const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
+			POINT at{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+			ScreenToClient(hwnd, &at);
+			if (GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL)
+				self->zoom_at(std::pow(1.25f, notches), at.x, at.y);
+			else if (GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT)
+				self->pan_by(notches * 80.0f, 0.0f);
+			else
+				self->pan_by(0.0f, notches * 80.0f);
+			return 0;
+		}
+		break;
+	case WM_MBUTTONDOWN: // dragging with the wheel button moves a zoomed picture
+		if (self) {
+			self->pan_from_ = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+			self->panning_ = true;
+			SetCapture(hwnd);
+			return 0;
+		}
+		break;
+	case WM_MBUTTONUP:
+		if (self && self->panning_) {
+			self->panning_ = false;
+			ReleaseCapture();
+			return 0;
+		}
+		break;
 	case WM_ERASEBKGND:
 		return 1; // libobs paints the whole client area
 	case WM_MOUSEMOVE:
+		if (self && self->panning_ && (wparam & MK_MBUTTON)) {
+			const POINT now{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+			self->pan_by(static_cast<float>(now.x - self->pan_from_.x), static_cast<float>(now.y - self->pan_from_.y));
+			self->pan_from_ = now;
+			return 0;
+		}
+		[[fallthrough]];
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONUP:
 	case WM_RBUTTONDOWN:

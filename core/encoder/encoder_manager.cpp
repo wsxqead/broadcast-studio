@@ -23,13 +23,16 @@ std::string EncoderProfile::video_key() const
 		key += canvas_fit ? "|canvas:fit" : "|canvas:fill" + std::to_string(canvas_position);
 	if (!options_key.empty())
 		key += "|opt:" + options_key;
-	return own_tag.empty() ? key : key + "|own:" + own_tag;
+	std::string full = key;
+	if (scale_filter != "bicubic")
+		full += "|scale:" + scale_filter;
+	return own_tag.empty() ? full : full + "|own:" + own_tag;
 }
 
 std::string EncoderProfile::audio_key() const
 {
 	char buf[64];
-	std::snprintf(buf, sizeof(buf), "aac|%dk|track%zu", audio_bitrate_kbps, audio_track);
+	std::snprintf(buf, sizeof(buf), "%s|%dk|track%zu", audio_codec.c_str(), audio_bitrate_kbps, audio_track);
 	return audio_tag.empty() ? std::string(buf) : std::string(buf) + "|own:" + audio_tag;
 }
 
@@ -75,7 +78,10 @@ obs_encoder_t *EncoderManager::create_video(const EncoderProfile &p)
 		canvas_bound(p, enc);
 	obs_encoder_set_scaled_size(enc, p.width, p.height); // ignored (disabled) if equal to the canvas output
 	if (p.gpu_scale && p.video_kind != "x264")
-		obs_encoder_set_gpu_scale_type(enc, OBS_SCALE_BICUBIC);
+		obs_encoder_set_gpu_scale_type(enc, p.scale_filter == "bilinear" ? OBS_SCALE_BILINEAR
+						    : p.scale_filter == "lanczos" ? OBS_SCALE_LANCZOS
+						    : p.scale_filter == "area"    ? OBS_SCALE_AREA
+										  : OBS_SCALE_BICUBIC);
 	if (p.fps_divisor > 1 && !obs_encoder_set_frame_rate_divisor(enc, p.fps_divisor)) {
 		host_log::error("frame rate divisor %u rejected for %s", p.fps_divisor, name.c_str());
 		obs_encoder_release(enc);
@@ -91,11 +97,15 @@ obs_encoder_t *EncoderManager::create_audio(const EncoderProfile &p)
 	OBSDataAutoRelease s = obs_data_create();
 	obs_data_set_int(s, "bitrate", p.audio_bitrate_kbps);
 	const std::string name = "ms_audio_" + std::to_string(++created_);
-	obs_encoder_t *enc = obs_audio_encoder_create("ffmpeg_aac", name.c_str(), s, p.audio_track, nullptr);
+	const char *id = p.audio_codec == "opus"   ? "ffmpeg_opus"
+			 : p.audio_codec == "flac" ? "ffmpeg_flac"
+			 : p.audio_codec == "pcm"  ? "ffmpeg_pcm_s16le"
+						   : "ffmpeg_aac";
+	obs_encoder_t *enc = obs_audio_encoder_create(id, name.c_str(), s, p.audio_track, nullptr);
 	if (!enc)
 		return nullptr;
 	obs_encoder_set_audio(enc, obs_get_audio());
-	host_log::info("encoder created: %s id=ffmpeg_aac key=%s", name.c_str(), p.audio_key().c_str());
+	host_log::info("encoder created: %s id=%s key=%s", name.c_str(), id, p.audio_key().c_str());
 	return enc;
 }
 

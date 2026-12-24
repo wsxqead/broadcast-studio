@@ -23,7 +23,7 @@ import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { Tabs } from './ui/Tabs';
 import { ServicePicker } from './ServicePicker';
-import { RecordingFields, RecordingFolderField } from './RecordingSettings';
+import { AutomationFields, RecordingFields, RecordingFolderField } from './RecordingSettings';
 import { AudioPresetFields } from './AudioDeviceSettings';
 import { PlatformSelect, PresetFindings } from './PlatformFields';
 import { ProfileVideoFields, ResolutionFields } from './VideoSettings';
@@ -60,7 +60,7 @@ function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: 
   const rc = v.rateControl ?? 'cbr';
   const encoderDesc = useEncoderProperties(v.encoder, rc, v.settings);
   const { state } = useApp();
-  const registered = (state.capabilities?.videoEncoders ?? []).filter((e) => e.kind === 'qsv' || e.kind === 'amf');
+  const registered = (state.capabilities?.videoEncoders ?? []).filter((e) => e.kind !== 'nvenc' && e.kind !== 'x264'); // HEVC/AV1 go out as Enhanced RTMP
   const video = (patch: Partial<VideoEncoding>) => set({ ...draft, video: { ...v, ...patch } });
   return (
     <>
@@ -74,6 +74,7 @@ function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: 
             </option>
           ))}
         </select>
+        {/hevc|av1/.test(v.encoder) && <span className="small muted">{t('cfg.enhancedRtmpHint')}</span>}
       </Field>
       <div className="cfg-field">
         <span className="cfg-field__label small muted">{t('cfg.outputSize')}</span>
@@ -84,6 +85,15 @@ function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: 
         <select value={v.encoderMode ?? 'shared'} data-testid="encoder-mode" onChange={(e) => video({ encoderMode: e.target.value as 'shared' | 'own' })}>
           <option value="shared">{t('p13.encoder.shared')}</option>
           <option value="own">{t('p13.encoder.own')}</option>
+        </select>
+      </Field>
+      <Field label={t('cfg.scaleFilter')} hint={t('cfg.scaleFilterHint')}>
+        <select data-testid="cfg-scale-filter" value={v.scaleFilter ?? 'bicubic'} onChange={(e) => video({ scaleFilter: e.target.value as 'bicubic' | 'bilinear' | 'lanczos' | 'area' })}>
+          {(['bicubic', 'bilinear', 'lanczos', 'area'] as const).map((f) => (
+            <option key={f} value={f}>
+              {t(`cfg.scale.${f}`)}
+            </option>
+          ))}
         </select>
       </Field>
       <Field label={t('cfg.fpsDivisor')}>
@@ -151,6 +161,10 @@ export function ConfigManager({
   const doc = draft ?? (current as unknown as Draft | undefined);
   const readOnly = !!current && !!cfg?.readOnly.some((r) => r.kind === kind && r.id === current.id);
   const hasKey = (id: string) => !!cfg?.secrets.some((s) => s.id === id);
+  // Bound to the channel it was typed for: it is never saved to another, however the selection changed.
+  const [typed, setTyped] = useState({ id: '', value: '' });
+  const passwordInput = typed.id === current?.id ? typed.value : '';
+  const setPasswordInput = (value: string) => setTyped({ id: current?.id ?? '', value });
 
   const call = async <T,>(cmd: Command, params: Record<string, unknown>, ok?: MessageKey, timeoutMs = 15000) => {
     setBusy(true);
@@ -171,6 +185,7 @@ export function ConfigManager({
     setRenaming(null);
     setConfirmDelete(false);
     setKeyInput('');
+    setPasswordInput('');
   };
   const set = (d: Draft) => setDraft(d);
 
@@ -258,11 +273,11 @@ export function ConfigManager({
               value={s.service.settings.server}
               spellCheck={false}
               data-testid="server-input"
-              onChange={(e) => set({ ...doc, service: { ...s.service, settings: { server: e.target.value } } })}
+              onChange={(e) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, server: e.target.value } } })}
             />
           </Field>
           <Field label={t('service.pick')}>
-            <ServicePicker onPick={(server) => set({ ...doc, service: { ...s.service, settings: { server } } })} />
+            <ServicePicker onPick={(server) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, server } } })} />
           </Field>
           <Field label={t('cfg.key')} hint={hasKey(current.id) ? t('cfg.keyStored') : t('cfg.keyMissing')}>
             <div className="cfg-row">
@@ -285,6 +300,28 @@ export function ConfigManager({
                 {t('cfg.keySave')}
               </Button>
               <Button small disabled={busy || !hasKey(current.id)} onClick={() => void call('secret.clear', { presetId: current.id })}>
+                {t('cfg.keyClear')}
+              </Button>
+            </div>
+          </Field>
+          <Field label={t('cfg.authUser')} hint={t('cfg.authHint')}>
+            <input data-testid="cfg-auth-user" value={s.service.settings.username ?? ''} maxLength={128} autoComplete="off" onChange={(e) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, username: e.target.value } } })} />
+          </Field>
+          <Field label={t('cfg.authPassword')}>
+            <div className="cfg-row">
+              <input type="password" data-testid="cfg-auth-password" autoComplete="off" value={passwordInput} placeholder={cfg?.passwords?.some((x) => x.id === current.id) ? t('cfg.authSaved') : ''} onChange={(e) => setPasswordInput(e.target.value)} />
+              <Button
+                small
+                disabled={busy || !passwordInput}
+                onClick={() => {
+                  const value = passwordInput;
+                  setPasswordInput(''); // the password does not stay in the UI
+                  void call('secret.set', { presetId: current.id, value, kind: 'password' }, 'cfg.keySaved');
+                }}
+              >
+                {t('cfg.keySave')}
+              </Button>
+              <Button small disabled={busy || !cfg?.passwords?.some((x) => x.id === current.id)} onClick={() => void call('secret.clear', { presetId: current.id, kind: 'password' })}>
                 {t('cfg.keyClear')}
               </Button>
             </div>
@@ -339,6 +376,16 @@ export function ConfigManager({
               onChange={(e) => set({ ...doc, network: { ...s.network, dynamicBitrate: e.target.checked } })}
             />
           </Field>
+          <Field label={t('cfg.ipFamily')}>
+            <select data-testid="cfg-ip-family" value={s.network?.ipFamily ?? ''} onChange={(e) => set({ ...doc, network: { ...s.network, ipFamily: e.target.value as '' | 'IPv4' | 'IPv6' } })}>
+              <option value="">{t('cfg.ipAny')}</option>
+              <option value="IPv4">IPv4</option>
+              <option value="IPv6">IPv6</option>
+            </select>
+          </Field>
+          <Field label={t('cfg.bindIp')} hint={t('cfg.bindIpHint')}>
+            <input data-testid="cfg-bind-ip" value={s.network?.bindIp ?? ''} maxLength={45} onChange={(e) => set({ ...doc, network: { ...s.network, bindIp: e.target.value } })} />
+          </Field>
           <Field label={t('cfg.lowLatency')} hint={t('cfg.lowLatencyHint')}>
             <input type="checkbox" data-testid="cfg-low-latency" checked={!!s.network?.lowLatency} onChange={(e) => set({ ...doc, network: { ...s.network, lowLatency: e.target.checked } })} />
           </Field>
@@ -374,6 +421,7 @@ export function ConfigManager({
       return (
         <>
           <RecordingFolderField recordingOn={recordingOn} />
+          <AutomationFields />
           <RecordingFields
             doc={r}
             set={(d) => set(d as unknown as Draft)}

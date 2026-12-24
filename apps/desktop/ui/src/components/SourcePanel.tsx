@@ -52,6 +52,23 @@ export function SourcePanel() {
   const ready = state.engineReady && !!src;
   const selected = items.find((i) => i.itemId === selectedId) ?? null; // gone after a scene change or removal
   const index = selected ? items.indexOf(selected) : -1;
+  // Every picked item (Ctrl+click adds to the editor's selection); commands on several go in one undo step.
+  const picked = items.filter((x) => x.itemId === selectedId || extra.includes(x.itemId)).map((x) => ({ itemId: x.itemId }));
+  const removeMany = () => {
+    setExtra([]);
+    void run('source.removeMany', { sceneId, itemIds: picked });
+  };
+  const bulkItems = (it: SceneItem): MenuItem[] =>
+    picked.length > 1 && picked.some((x) => x.itemId === it.itemId)
+      ? [
+          ...(['top', 'up', 'down', 'bottom'] as const).map((to, i) => ({
+            label: t(`sources.many.${to}`, { n: picked.length }),
+            onSelect: () => void run('source.moveMany', { sceneId, itemIds: picked, to }),
+            separator: i === 0,
+          })),
+          { label: t('sources.many.remove', { n: picked.length }), onSelect: removeMany },
+        ]
+      : [];
 
   // Diagnostics (?shot=addSource|menu): open the state a capture script asks for.
   useEffect(() => {
@@ -99,6 +116,7 @@ export function SourcePanel() {
     return [
       { label: t('sources.properties'), onSelect: () => editSource(it.sourceId), disabled: it.isScene },
       { label: t('sources.filters'), onSelect: () => openFilters(it.sourceId) },
+      { label: t('sources.screenshot'), onSelect: () => void run('screenshot.take', { source: it.name }) },
       { label: t('transform.edit'), onSelect: () => editTransform(sceneId, it.itemId) },
       { label: t('sources.rename'), onSelect: () => setDialog({ kind: 'rename', item: it }) },
       { label: t('sources.duplicateRef'), onSelect: () => void run('source.duplicate', { sceneId, itemId: it.itemId, independent: false }), separator: true },
@@ -127,6 +145,7 @@ export function SourcePanel() {
       { label: t('sources.moveDown'), onSelect: () => move(it, i + 1), disabled: i >= items.length - 1 },
       { label: t('sources.moveBottom'), onSelect: () => move(it, items.length - 1), disabled: i >= items.length - 1 },
       { label: t('sources.remove'), onSelect: () => setDialog({ kind: 'remove', item: it }), separator: true },
+      ...bulkItems(it),
     ];
   };
 
@@ -148,6 +167,11 @@ export function SourcePanel() {
 
   // Ctrl+C / Ctrl+V on the list: copy the selected item, paste another reference to it.
   const keys = (e: React.KeyboardEvent) => {
+    if (e.key === 'Delete' && picked.length > 1) {
+      e.preventDefault();
+      removeMany(); // one undo step brings them back
+      return;
+    }
     if (!e.ctrlKey && !e.metaKey) return;
     if (e.key.toLowerCase() === 'c' && selected) void run('source.copy', { sceneId, itemId: selected.itemId });
     else if (e.key.toLowerCase() === 'v' && src?.canPaste) paste(false);
@@ -192,7 +216,10 @@ export function SourcePanel() {
         onContextMenu={(e) => {
           e.preventDefault();
           if (group) selectChild();
-          else setSelectedId(it.itemId);
+          else if (!extra.includes(it.itemId) && it.itemId !== selectedId) {
+            setExtra([]);
+            setSelectedId(it.itemId);
+          }
           setMenu({ x: e.clientX, y: e.clientY, item: it, group });
         }}
       >

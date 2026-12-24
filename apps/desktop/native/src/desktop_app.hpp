@@ -1,5 +1,7 @@
 #pragma once
 
+#include "projector.hpp"
+
 // Main window of the desktop app: hosts the UI WebView and the native
 // preview, routes protocol messages, drives timers and the close sequence.
 // Everything here runs on the main (UI) thread. Engine threads only push to
@@ -92,6 +94,8 @@ private:
 	void finish_shutdown();
 	bool handle_hotkey_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	void apply_hotkeys(); // from the settings at startup
+	bool projector_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
+	projector::Projectors projectors_;
 	bool handle_update_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	OBSDataAutoRelease update_state_data(); // snapshot as protocol JSON
 	bool handle_instance_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);

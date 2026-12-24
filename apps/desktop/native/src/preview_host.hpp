@@ -79,6 +79,15 @@ public:
 	// solo: the whole window shows and edits `preview_scene` at its own size (a portrait scene).
 	void set_studio(bool enabled, obs_source *preview_scene, bool solo = false);
 	bool studio() const { return studio_.load(); }
+	// Preview zoom (1 = fit the window, up to 8x) and the offset of the picture from the centre in
+	// window pixels. Not used in studio mode, where the two halves always fit.
+	struct Zoom {
+		float zoom = 1.0f, x = 0.0f, y = 0.0f;
+	};
+	Zoom zoom() const;
+	void set_zoom(float zoom, float pan_x, float pan_y); // clamped to the window
+	void zoom_at(float factor, int client_x, int client_y); // the canvas point under the cursor stays
+	void pan_by(float dx, float dy);
 	void set_dpi(double dpi) { dpi_.store(static_cast<float>(dpi > 0 ? dpi : 1.0)); }
 	void destroy_display(); // before obs_shutdown and before the HWND goes
 	void destroy_window();
@@ -138,6 +147,10 @@ private:
 	mutable std::mutex preview_mutex_;
 	obs_weak_source *preview_scene_ = nullptr; // under preview_mutex_
 	std::atomic<bool> solo_{false};
+	mutable std::mutex zoom_mutex_;
+	Zoom zoom_;
+	POINT pan_from_{};
+	bool panning_ = false;
 	obs_source *solo_scene() const; // a new reference, or null
 	LPCWSTR cursor_ = nullptr;
 	bool tracking_leave_ = false;

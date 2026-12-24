@@ -7,8 +7,9 @@ import { HOTKEY_ACTIONS, type HotkeyAction, type HotkeyBinding, type HotkeyState
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
+import { filterArg } from '../app/toggles';
 
-const NEEDS_ARG: readonly HotkeyAction[] = ['scene.select', 'audio.toggleMute', 'media.playPause', 'media.restart'];
+const NEEDS_ARG: readonly HotkeyAction[] = ['scene.select', 'audio.toggleMute', 'media.playPause', 'media.restart', 'audio.pushToTalk', 'audio.pushToMute', 'source.toggle', 'filter.toggle', 'screenshot.source'];
 
 /**
  * Keyboard shortcuts (Phase 5.5). Each row: action (+ scene / audio channel),
@@ -65,8 +66,32 @@ export function HotkeyDialog({ onClose, onSaved }: { onClose: () => void; onSave
       .then((r) => setMedia(r.sources.filter((s) => s.type === 'ffmpeg_source' || s.type.startsWith('slideshow'))))
       .catch(() => setMedia([]));
   }, [bridge]);
+  const [inputs, setInputs] = useState<SourceSummary[]>([]);
+  const [filters, setFilters] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    void (async () => {
+      const r = await bridge.request<{ sources: SourceSummary[] }>('source.listAll');
+      const list = r.sources.filter((s) => !s.isScene).slice(0, 64);
+      setInputs(list);
+      // The global channels (microphone, desktop audio) have filters too.
+      const globals = state.audio.filter((c) => c.role).map((c) => ({ id: c.id, name: c.name }));
+      const all = await Promise.all(
+        [...globals, ...list].map(async (s) => {
+          const f = await bridge.request<{ filters: { name: string }[] }>('filter.list', { sourceId: s.id }).catch(() => ({ filters: [] }));
+          return f.filters.map((x) => ({ id: filterArg(s.id, x.name), name: `${s.name} › ${x.name}` }));
+        }),
+      );
+      setFilters(all.flat());
+    })().catch(() => undefined);
+  }, [bridge, state.audio]);
   const argOptions = (a: HotkeyAction) =>
-    a === 'scene.select'
+    a === 'source.toggle'
+      ? inputs.map((s) => ({ id: s.id, name: s.name }))
+      : a === 'filter.toggle'
+        ? filters
+        : a === 'screenshot.source'
+          ? inputs.map((s) => ({ id: s.name, name: s.name }))
+          : a === 'scene.select'
       ? scenes.map((s) => ({ id: s.id, name: s.name }))
       : a.startsWith('media.')
         ? media.map((s) => ({ id: s.id, name: s.name }))
@@ -77,7 +102,8 @@ export function HotkeyDialog({ onClose, onSaved }: { onClose: () => void; onSave
   const save = async () => {
     setBusy(true);
     try {
-      const clean = rows.map((r) => ({ ...r, arg: NEEDS_ARG.includes(r.action) ? r.arg : undefined }));
+      // What the list shows as selected is what is saved, also when it filled in after the action was chosen.
+      const clean = rows.map((r) => ({ ...r, arg: NEEDS_ARG.includes(r.action) ? r.arg || argOptions(r.action)[0]?.id : undefined }));
       const s = await bridge.request<HotkeyState>('hotkey.set', { bindings: clean });
       setRows(s.bindings);
       setResults(s.results);
@@ -154,7 +180,7 @@ export function HotkeyDialog({ onClose, onSaved }: { onClose: () => void; onSave
                   <Button small onClick={() => setCapture(capture === i ? null : i)} aria-pressed={capture === i}>
                     {capture === i ? t('hotkeys.press') : r.code ? formatChord(r) : t('hotkeys.setKey')}
                   </Button>{' '}
-                  {r.code && needsModifier(r) && <Badge tone="warn">{t('hotkeys.needsModifier')}</Badge>}
+                  {r.code && !r.action.startsWith('audio.pushTo') && needsModifier(r) && <Badge tone="warn">{t('hotkeys.needsModifier')}</Badge>}
                   {i === dup && <Badge tone="danger">{t('hotkeys.duplicate')}</Badge>}
                   {results[i]?.status === 'taken' && <Badge tone="danger">{t('hotkeys.takenOne')}</Badge>}
                 </td>

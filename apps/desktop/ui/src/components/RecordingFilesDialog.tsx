@@ -75,6 +75,9 @@ export function RecordingFilesDialog({ onClose }: { onClose: () => void }) {
           <Button icon="refresh" onClick={() => void load()} data-testid="rec-files-refresh">
             {t('rec.files.refresh')}
           </Button>
+          <Button onClick={() => void bridge.request('recording.remuxPick').catch(() => undefined)} data-testid="rec-files-remux-pick">
+            {t('rec.files.remuxPick')}
+          </Button>
           <Button icon="folder" disabled={!res?.exists} onClick={() => act('recording.openFolder')} data-testid="rec-files-folder">
             {t('rec.files.openFolder')}
           </Button>

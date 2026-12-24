@@ -17,7 +17,7 @@ constexpr Kind kKinds[] = {
 	{"nvenc", "obs_nvenc_h264_tex"}, {"hevc", "obs_nvenc_hevc_tex"}, {"av1", "obs_nvenc_av1_tex"},
 	{"x264", "obs_x264"},            {"qsv", "obs_qsv11_v2"},        {"qsv_hevc", "obs_qsv11_hevc"},
 	{"qsv_av1", "obs_qsv11_av1"},    {"amf", "h264_texture_amf"},    {"amf_hevc", "h265_texture_amf"},
-	{"amf_av1", "av1_texture_amf"},
+	{"amf_av1", "av1_texture_amf"},   {"svt_av1", "ffmpeg_svt_av1"}, {"aom_av1", "ffmpeg_aom_av1"},
 };
 
 // Set from the preset's own fields (or internal to the plugin): never offered or accepted as options.
@@ -78,7 +78,7 @@ bool is_h264(const std::string &kind)
 
 bool is_av1(const std::string &kind)
 {
-	return kind == "av1" || kind == "qsv_av1" || kind == "amf_av1";
+	return kind == "av1" || kind == "qsv_av1" || kind == "amf_av1" || kind == "svt_av1" || kind == "aom_av1";
 }
 
 const char *rate_control_value(const std::string &kind, const std::string &rc)

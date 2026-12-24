@@ -130,7 +130,7 @@ try {
   await sleep(800);
   const channel = (await app.req('audio.list')).channels.find((x) => x.name === 'clip');
   check('mutes and sets the volume', channel.muted === true && Math.abs(channel.volumeDb + 20) < 0.5, `${channel.muted} ${channel.volumeDb}`);
-  check('a volume above 0 dB is refused', (await c.req('SetInputVolume', { inputName: 'clip', inputVolumeDb: 6 })).requestStatus.code === 402);
+  check('a volume above +26 dB is refused', (await c.req('SetInputVolume', { inputName: 'clip', inputVolumeDb: 27 })).requestStatus.code === 402);
 
   c.events.length = 0;
   await c.req('StartRecord');

@@ -116,8 +116,15 @@ public:
 	// Replaces the transition (cuts to the current scene). Refused while a
 	// transition is running ("transitioning").
 	bool set_transition(const std::string &type, uint32_t duration_ms, CatalogError &err);
-	const std::string &transition_type() const { return transition_type_; }
-	uint32_t transition_duration() const { return duration_ms_; }
+	// The default transition of the collection (the one on the output may be a scene's own for one switch).
+	const std::string &transition_type() const { return default_type_; }
+	uint32_t transition_duration() const { return default_ms_; }
+	// A scene's own transition, used when it is switched to; empty type = the default one.
+	bool set_scene_transition(const std::string &scene_id, const std::string &type, uint32_t duration_ms, CatalogError &err);
+	void scene_transition(const std::string &scene_id, std::string &type, uint32_t &duration_ms) const;
+	void clear_next_transition() { next_type_.clear(); }
+	// Used for the next switch only (a quick transition); it wins over the scene's own.
+	bool set_next_transition(const std::string &type, uint32_t duration_ms, CatalogError &err);
 	void settle_transition(); // after its settings were edited: wait until they are in effect
 	obs_source_t *transition_source() const { return transition_; } // borrowed; its properties are editable
 	bool transition_running() const { return transitioning_.load(); }
@@ -233,6 +240,12 @@ public:
 	obs_data_t *layout(const std::string &scene_id) const;
 	static std::string layout_members(obs_data_t *layout); // which sources it places (restore needs the same ones)
 	bool restore_layout(const std::string &scene_id, obs_data_t *layout);
+	// layout() plus the saved state of every input it shows, so added or removed sources can be undone.
+	obs_data_t *content(const std::string &scene_id) const;
+	bool restore_content(const std::string &scene_id, obs_data_t *content, std::vector<std::string> &removed_sources);
+	// One input's saved state (settings, audio, filters); apply_input puts it back onto the same input.
+	obs_data_t *input_state(const std::string &source_id) const;
+	bool apply_input(obs_data_t *state);
 
 	// ---- compositing (WP2): blend mode, blend method and scale filter of one item.
 	// An empty string leaves that setting as it is.
@@ -302,6 +315,14 @@ private:
 	obs_sceneitem_t *add_item(obs_scene_t *scene, obs_source_t *source); // unique ids inside groups
 	OBSSource copy_of(obs_source_t *source, const std::string &name, std::string &out_id, CatalogError &err);
 	bool start_transition(const std::string &id);
+	bool use_transition(const std::string &type); // puts an instance of the type on the output
+	static bool known_transition(const std::string &type);
+	obs_data_t *save_input(const Input &input, const PathFn &unresolve) const;
+	bool load_input(obs_data_t *state, const PathFn &resolve);
+	std::string default_type_ = "fade_transition";
+	uint32_t default_ms_ = 300;
+	std::string next_type_;
+	uint32_t next_ms_ = 0;
 	void connect_transition(bool connect);
 	static void on_transition_stop(void *data, calldata_t *cd);
 

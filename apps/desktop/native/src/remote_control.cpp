@@ -1131,8 +1131,8 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 			next = std::max(-96.0, 20.0 * std::log10(std::max(1e-9, obs_data_get_double(in, "inputVolumeMul"))));
 		else
 			return fail(300, "missing inputVolumeDb");
-		if (next > 0.0 || next < -96.0)
-			return fail(402, "this program's volume range is -96 to 0 dB");
+		if (next > 26.0 || next < -96.0)
+			return fail(402, "this program's volume range is -96 to 26 dB");
 		obs_data_set_double(p, "volumeDb", next);
 		return call("audio.setVolume", p, r);
 	}

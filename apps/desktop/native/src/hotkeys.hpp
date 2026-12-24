@@ -13,6 +13,7 @@
 #include <obs.hpp>
 
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,12 @@ public:
 	// declined it): a local binding with this chord triggers.
 	bool on_preview_key(UINT vk, bool shift, bool ctrl, bool alt);
 	size_t registered() const { return registered_.size(); }
+	// Push-to-talk / push-to-mute are held keys, not presses: the host asks for
+	// their state on a timer (GetAsyncKeyState of the bound keys only, no
+	// keyboard hook). `focused` = this program has the foreground (a binding
+	// that is not global counts only then). Channel id -> should be muted now.
+	bool has_push() const;
+	std::map<std::string, bool> push_mutes(bool focused) const;
 
 private:
 	HWND hwnd_ = nullptr;

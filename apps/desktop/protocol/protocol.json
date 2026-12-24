@@ -22,6 +22,7 @@
     "preview.setBounds",
     "preview.detach",
     "preview.showMenu",
+    "preview.zoom",
     "diag.ping",
     "settings.get",
     "settings.set",
@@ -60,6 +61,9 @@
     "source.setBlend",
     "source.setDeinterlace",
     "source.setItemExtras",
+    "source.removeMany",
+    "source.moveMany",
+    "scene.setTransition",
     "source.missingFiles",
     "source.copy",
     "source.paste",
@@ -95,6 +99,7 @@
     "recording.split",
     "recording.addChapter",
     "recording.remux",
+    "recording.remuxPick",
     "replay.start",
     "replay.stop",
     "replay.save",
@@ -132,6 +137,9 @@
     "virtualcam.start",
     "virtualcam.stop",
     "screenshot.take",
+    "projector.open",
+    "projector.close",
+    "projector.list",
     "diag.export",
     "plugin.list",
     "plugin.add",
@@ -258,6 +266,25 @@
       "result": "{}",
       "notes": "engine_controller.cpp:811"
     },
+    "projector.open": {
+      "params": {
+        "type": "string",
+        "id": "string?",
+        "monitor": "int?"
+      },
+      "result": "{monitors:[{width,height,primary}],open}",
+      "notes": "desktop_app.cpp projector_command; type program|preview|multiview|source; monitor omitted = window"
+    },
+    "projector.close": {
+      "params": {},
+      "result": "{monitors,open}",
+      "notes": "desktop_app.cpp; closes every projector"
+    },
+    "projector.list": {
+      "params": {},
+      "result": "{monitors,open}",
+      "notes": "desktop_app.cpp"
+    },
     "audio.list": {
       "params": {},
       "result": "{channels:[{id,name,role,sourceType,volumeDb,volumeMul,muted,active,monitoring,mono,balance,syncOffsetMs,tracks,filters,device?:{id,name,status}}],global:{<slot>:deviceId},monitoringDevice,devices:{inputs,outputs,monitoring,processCapture,monitoringAvailable}}",
@@ -354,7 +381,21 @@
         "theme": "string?",
         "recordingFolder": "string?",
         "onboarding": "string?",
-        "guideSeen": "bool?"
+        "guideSeen": "bool?",
+        "autoRecord": "bool?",
+        "autoReplay": "bool?",
+        "confirmStreamStart": "bool?",
+        "confirmStreamStop": "bool?",
+        "streamTimerMinutes": "int?",
+        "recordTimerMinutes": "int?",
+        "audioSampleRate": "int?",
+        "audioSpeakers": "string?",
+        "audioLowLatency": "bool?",
+        "audioNoDucking": "bool?",
+        "meterTruePeak": "bool?",
+        "meterDecay": "string?",
+        "mixerVertical": "bool?",
+        "mixerChannels": "array?"
       },
       "result": "{}",
       "notes": "config_service.cpp:1318; language in {ko,en}, theme in {dark,light}, onboarding in {pending,later,done} (Phase 14 first-run state), guideSeen bool, recordingFolder ''=default else absolute path; all optional, none required (absent keys ignored)"
@@ -434,13 +475,15 @@
     "secret.set": {
       "params": {
         "presetId": "string",
-        "value": "string"
+        "value": "string",
+        "kind": "string?"
       },
       "result": "{}",
       "notes": "config_service.cpp:1455; value max credential_store::kMaxSecretBytes; kind implied streamPreset"
     },
     "secret.clear": {
       "params": {
+        "kind": "string?",
         "presetId": "string"
       },
       "result": "{}",
@@ -504,6 +547,43 @@
         "color": "string?"
       },
       "result": "{}"
+    },
+    "source.removeMany": {
+      "params": {
+        "sceneId": "string",
+        "itemIds": "array"
+      },
+      "result": "{sourceRemoved}"
+    },
+    "source.moveMany": {
+      "params": {
+        "sceneId": "string",
+        "itemIds": "array",
+        "to": "string"
+      },
+      "result": "{}"
+    },
+    "scene.setTransition": {
+      "params": {
+        "sceneId": "string",
+        "type": "string?",
+        "durationMs": "int?"
+      },
+      "result": "{}"
+    },
+    "recording.remuxPick": {
+      "params": {},
+      "result": "{}",
+      "notes": "the file is chosen in a Windows dialog on the host"
+    },
+    "preview.zoom": {
+      "params": {
+        "zoom": "number?",
+        "panX": "number?",
+        "panY": "number?"
+      },
+      "result": "{zoom,panX,panY}",
+      "notes": "zoom 1 = fit, up to 8; not used in studio mode"
     },
     "source.missingFiles": {
       "params": {},
@@ -1250,7 +1330,10 @@
       "notes": "engine_controller.cpp:481"
     },
     "studio.transition": {
-      "params": {},
+      "params": {
+        "type": "string?",
+        "durationMs": "int?"
+      },
       "result": "{enabled,previewSceneId,programSceneId,swap,live,sharedCount,shared:[{name}]}",
       "notes": "engine_controller.cpp:489"
     },

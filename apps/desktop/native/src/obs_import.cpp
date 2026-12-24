@@ -583,8 +583,8 @@ private:
 			}
 			const double vol = num(n->obj, "volume", 1.0);
 			double db = vol <= 0 ? -96.0 : 20.0 * std::log10(vol);
-			bool clamped = db > 0;
-			db = std::clamp(db, -96.0, 0.0);
+			bool clamped = db > 26.0;
+			db = std::clamp(db, -96.0, 26.0);
 			if (desktop) {
 				global_.has_desktop = true;
 				global_.desktop_device = dev;

@@ -57,6 +57,7 @@ public:
 	bool set_muted(const std::string &id, bool muted);
 	bool set_advanced(const std::string &id, const audio_source::Advanced &a);
 	std::vector<AudioLevels> levels() const;
+	void set_true_peak(bool on); // peak meter type of every channel
 	void release_all();
 
 private:
@@ -76,4 +77,5 @@ private:
 	static AudioChannelInfo describe(const Meter &m);
 
 	std::vector<std::unique_ptr<Meter>> meters_;
+	bool true_peak_ = false;
 };

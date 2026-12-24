@@ -9,7 +9,10 @@ import type { Command } from '../protocol/types';
  */
 export type Run = (cmd: Command, params?: Record<string, unknown>) => Promise<boolean>;
 
-export function createActions(run: Run) {
+/** Runs `go`, after a confirmation if the setting named `setting` asks for one. */
+export type Ask = (setting: 'confirmStreamStart' | 'confirmStreamStop', go: () => Promise<boolean>) => Promise<boolean>;
+
+export function createActions(run: Run, ask: Ask = (_setting, go) => go()) {
   return {
     // scenes
     sceneSelect: (sceneId: string) => run('scene.select', { sceneId }),
@@ -24,10 +27,10 @@ export function createActions(run: Run) {
     transitionSetType: (type: string) => run('transition.set', { type }),
     transitionSetDuration: (durationMs: number) => run('transition.set', { durationMs }),
     // outputs and recording
-    outputStart: (id: string) => run('output.start', { id }),
-    outputStop: (id: string) => run('output.stop', { id }),
-    outputStartAll: () => run('output.startAll'),
-    outputStopAll: () => run('output.stopAll'),
+    outputStart: (id: string) => ask('confirmStreamStart', () => run('output.start', { id })),
+    outputStop: (id: string) => ask('confirmStreamStop', () => run('output.stop', { id })),
+    outputStartAll: () => ask('confirmStreamStart', () => run('output.startAll')),
+    outputStopAll: () => ask('confirmStreamStop', () => run('output.stopAll')),
     recordingStop: () => run('recording.stop'),
     // audio
     audioSetVolume: (id: string, volumeDb: number) => run('audio.setVolume', { id, volumeDb }),
@@ -37,6 +40,8 @@ export function createActions(run: Run) {
     studioSetEnabled: (enabled: boolean) => run('studio.set', { enabled }),
     studioSetSwap: (swap: boolean) => run('studio.set', { swap }),
     studioTransition: () => run('studio.transition'),
+    studioQuickTransition: (type: string, durationMs: number) => run('studio.transition', { type, durationMs }),
+    sceneSetTransition: (sceneId: string, type: string, durationMs: number) => run('scene.setTransition', { sceneId, type, durationMs }),
   };
 }
 

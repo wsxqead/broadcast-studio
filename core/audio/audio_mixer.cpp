@@ -27,6 +27,13 @@ void AudioMixer::on_levels(void *param, const float magnitude[MAX_AUDIO_CHANNELS
 	m->updated_ns.store(os_gettime_ns(), std::memory_order_relaxed);
 }
 
+void AudioMixer::set_true_peak(bool on)
+{
+	true_peak_ = on;
+	for (auto &meter : meters_)
+		obs_volmeter_set_peak_meter_type(meter->volmeter, on ? TRUE_PEAK_METER : SAMPLE_PEAK_METER);
+}
+
 bool AudioMixer::add(const std::string &id, obs_source_t *source, const std::string &role)
 {
 	if (!source || find(id))
@@ -42,6 +49,7 @@ bool AudioMixer::add(const std::string &id, obs_source_t *source, const std::str
 		host_log::error("audio mixer: volmeter attach failed for '%s'", id.c_str());
 		return false;
 	}
+	obs_volmeter_set_peak_meter_type(m->volmeter, true_peak_ ? TRUE_PEAK_METER : SAMPLE_PEAK_METER);
 	obs_volmeter_add_callback(m->volmeter, on_levels, m.get());
 	host_log::info("audio mixer: '%s' (%s) added", id.c_str(), obs_source_get_name(source));
 	meters_.push_back(std::move(m));
@@ -98,7 +106,7 @@ bool AudioMixer::set_volume_db(const std::string &id, float db)
 	Meter *m = find(id);
 	if (!m)
 		return false;
-	db = std::clamp(db, -96.0f, 0.0f);
+	db = std::clamp(db, -96.0f, 26.0f); // gain up to +26 dB, as OBS
 	obs_source_set_volume(m->source, db <= -96.0f ? 0.0f : obs_db_to_mul(db));
 	return true;
 }

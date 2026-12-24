@@ -25,6 +25,7 @@ export const COMMANDS = [
   'preview.setBounds',
   'preview.detach',
   'preview.showMenu',
+  'preview.zoom',
   'diag.ping',
   'settings.get',
   'settings.set',
@@ -64,6 +65,9 @@ export const COMMANDS = [
   'source.setBlend',
   'source.setDeinterlace',
   'source.setItemExtras',
+  'source.removeMany',
+  'source.moveMany',
+  'scene.setTransition',
   'source.missingFiles',
   'source.copy',
   'source.paste',
@@ -100,6 +104,7 @@ export const COMMANDS = [
   'recording.resume',
   'recording.split',
   'recording.addChapter',
+  'recording.remuxPick',
   'recording.remux',
   'replay.start',
   'replay.stop',
@@ -140,6 +145,9 @@ export const COMMANDS = [
   'virtualcam.start',
   'virtualcam.stop',
   'screenshot.take',
+  'projector.open',
+  'projector.close',
+  'projector.list',
   'diag.export',
   'plugin.list',
   'plugin.add',
@@ -277,6 +285,9 @@ export interface SceneInfo {
   name: string;
   portrait?: boolean;
   portraitSceneId?: string;
+  /** The scene's own transition (missing = the collection's). */
+  transition?: string;
+  transitionMs?: number;
 }
 
 export interface ScenesData {
@@ -440,11 +451,14 @@ export interface AudioChannelDevice {
   status: 'ok' | 'not_found';
 }
 
+export const GLOBAL_SLOTS = ['desktop', 'desktop2', 'mic', 'mic2', 'mic3', 'mic4'] as const;
+export type GlobalSlot = (typeof GLOBAL_SLOTS)[number];
+
 export interface AudioChannel {
   id: string;
   name: string;
-  /** 'desktop' | 'mic' for the global channels of the audio preset, '' for scene sources. */
-  role: '' | 'desktop' | 'mic';
+  /** The global slot of the audio preset, '' for scene sources. */
+  role: '' | GlobalSlot;
   sourceType: string;
   volumeDb: number;
   volumeMul: number;
@@ -773,6 +787,7 @@ export interface VideoEncoding {
   width: number;
   height: number;
   fpsDivisor: number;
+  scaleFilter?: 'bicubic' | 'bilinear' | 'lanczos' | 'area';
   bitrateKbps: number;
   keyintSec: number;
   /** Phase 13: 'own' = this destination keeps its own encoder instead of sharing. */
@@ -810,7 +825,7 @@ export interface PresetFinding {
   b?: string;
 }
 export interface StreamPresetDoc extends ConfigDoc {
-  service: { adapter: string; settings: { server: string } };
+  service: { adapter: string; settings: { server: string; username?: string } };
   video: VideoEncoding;
   /** track: mixer track sent to this destination (1-6, Phase 5.4; missing = 1). */
   audio: { bitrateKbps: number; track?: number };
@@ -818,11 +833,11 @@ export interface StreamPresetDoc extends ConfigDoc {
   /** WP2: stream delay; sec 0 = off */
   delay?: { sec: number; preserve: boolean };
   /** WP2: OBS's advanced network options. Dynamic bitrate applies only with the channel's own encoder. */
-  network?: { dynamicBitrate?: boolean; lowLatency?: boolean };
+  network?: { dynamicBitrate?: boolean; lowLatency?: boolean; ipFamily?: '' | 'IPv4' | 'IPv6'; bindIp?: string };
 }
-export const RECORD_FORMATS = ['mkv', 'mp4', 'fragmented_mp4', 'mov', 'fragmented_mov', 'flv', 'mpegts'] as const;
+export const RECORD_FORMATS = ['mkv', 'mp4', 'fragmented_mp4', 'mov', 'fragmented_mov', 'flv', 'mpegts', 'hls'] as const;
 export type RecordFormat = (typeof RECORD_FORMATS)[number];
-export type VideoEncoderKind = 'nvenc' | 'hevc' | 'av1' | 'x264' | 'qsv' | 'qsv_hevc' | 'qsv_av1' | 'amf' | 'amf_hevc' | 'amf_av1';
+export type VideoEncoderKind = 'nvenc' | 'hevc' | 'av1' | 'x264' | 'qsv' | 'qsv_hevc' | 'qsv_av1' | 'amf' | 'amf_hevc' | 'amf_av1' | 'svt_av1' | 'aom_av1';
 export type RateControl = 'cbr' | 'vbr' | 'cqp' | 'cqvbr' | 'lossless' | 'abr';
 export interface EncoderProperties {
   properties: SourceProperty[];
@@ -845,13 +860,17 @@ export interface RecordingPresetDoc extends ConfigDoc {
   separateEncoder?: boolean;
   streamPresetId?: string;
   video: RecordingVideo;
-  audio: { bitrateKbps: number; tracks?: { track: number }[] };
+  audio: { bitrateKbps: number; codec?: 'aac' | 'opus' | 'flac' | 'pcm'; tracks?: { track: number }[] };
 }
 export interface AudioPresetDoc extends ConfigDoc {
   sampleRate: number;
   /** 'disabled' | 'default' | WASAPI endpoint id. */
   desktopDevice: string;
   micDevice: string;
+  desktop2Device?: string;
+  mic2Device?: string;
+  mic3Device?: string;
+  mic4Device?: string;
   monitoringDevice?: string;
 }
 export interface SceneCollectionDoc extends ConfigDoc {
@@ -866,6 +885,8 @@ export interface ConfigSnapshot {
   readOnly: { kind: ConfigKind; id: string }[];
   /** Stream presets with a stored key (presence only; values never leave the host). */
   secrets: { id: string }[];
+  /** Channels with a saved account password or SRT passphrase. */
+  passwords?: { id: string }[];
   recovered: { file: string; action: string; detail: string }[];
   settingsDir: string;
 }
@@ -897,6 +918,23 @@ export interface AppSettings {
   onboarding?: '' | 'pending' | 'later' | 'done';
   /** The feature guide was finished or skipped once. */
   guideSeen?: boolean;
+  /** Around streaming and recording: start along with the first stream, ask first, stop after N minutes. */
+  autoRecord?: boolean;
+  autoReplay?: boolean;
+  confirmStreamStart?: boolean;
+  confirmStreamStop?: boolean;
+  streamTimerMinutes?: number;
+  recordTimerMinutes?: number;
+  /** Audio engine, applied at the next start. */
+  audioSampleRate?: number;
+  audioSpeakers?: string;
+  audioLowLatency?: boolean;
+  audioNoDucking?: boolean;
+  /** Mixer meters and layout. */
+  meterTruePeak?: boolean;
+  meterDecay?: 'fast' | 'medium' | 'slow';
+  mixerVertical?: boolean;
+  mixerChannels?: { id: string; name?: string; hidden?: boolean }[];
 }
 
 // ---- scenes and sources (Phase 5.2) ----
@@ -1038,7 +1076,7 @@ export interface DockList {
 
 // ---- keyboard shortcuts (Phase 5.5) ----
 
-export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle', 'studio.toggle', 'studio.transition', 'record.pause', 'record.unpause', 'record.split', 'replay.start', 'replay.stop', 'replay.save', 'media.playPause', 'media.restart'] as const;
+export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle', 'studio.toggle', 'studio.transition', 'record.pause', 'record.unpause', 'record.split', 'replay.start', 'replay.stop', 'replay.save', 'media.playPause', 'media.restart', 'audio.pushToTalk', 'audio.pushToMute', 'source.toggle', 'filter.toggle', 'record.chapter', 'screenshot.program', 'screenshot.source'] as const;
 export type HotkeyAction = (typeof HOTKEY_ACTIONS)[number];
 export interface HotkeyBinding {
   action: HotkeyAction;

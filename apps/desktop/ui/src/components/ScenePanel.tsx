@@ -1,3 +1,5 @@
+import { Button } from './ui/Button';
+import { Dialog } from './ui/Dialog';
 import { useState } from 'react';
 import { useApp } from '../app/context';
 import { useT } from '../i18n';
@@ -8,7 +10,7 @@ import { Panel } from './ui/Panel';
 import { PropertiesPanel } from './PropertiesPanel';
 import { ConfirmDialog, NameDialog } from './ui/Prompt';
 
-type SceneDialog = { kind: 'add' | 'rename' | 'duplicate' | 'portrait' | 'remove'; scene?: SceneInfo } | null;
+type SceneDialog = { kind: 'add' | 'rename' | 'duplicate' | 'portrait' | 'remove' | 'transition'; scene?: SceneInfo } | null;
 
 /** First "Scene N" that is not taken (the host adds a suffix if it still is). */
 export function nextName(pattern: (n: number) => string, taken: readonly string[]): string {
@@ -112,6 +114,7 @@ export function ScenePanel() {
       { label: t('scenes.rename'), onSelect: () => setDialog({ kind: 'rename', scene: s }) },
       { label: t('scenes.duplicate'), onSelect: () => setDialog({ kind: 'duplicate', scene: s }) },
       { label: t('sources.filters'), onSelect: () => openFilters(s.id) },
+      ...(s.portrait ? [] : [{ label: t('scenes.transition'), onSelect: () => setDialog({ kind: 'transition', scene: s }) }]),
       ...(s.portrait
         ? []
         : [
@@ -230,6 +233,40 @@ export function ScenePanel() {
           onCancel={() => setDialog(null)}
         />
       )}
+      {dialog?.kind === 'transition' && dialog.scene && (() => {
+        const scene = list.find((x) => x.id === dialog.scene?.id) ?? dialog.scene;
+        const types = (state.transition?.types ?? []).filter((x) => x.available);
+        const ms = scene.transitionMs || 300;
+        return (
+          <Dialog title={t('scenes.transition')} actions={<Button onClick={() => setDialog(null)}>{t('common.close')}</Button>}>
+            <div className="cfg" data-testid="scene-transition-dialog">
+              <label className="cfg-field">
+                <span className="cfg-field__label small muted">{t('scenes.transitionType', { name: scene.name })}</span>
+                <select data-testid="scene-transition-type" value={scene.transition ?? ''} onChange={(e) => void actions.sceneSetTransition(scene.id, e.target.value, ms)}>
+                  <option value="">{t('scenes.transitionDefault')}</option>
+                  {types.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {scene.transition && (
+                <label className="cfg-field">
+                  <span className="cfg-field__label small muted">{t('item.duration')}</span>
+                  <select data-testid="scene-transition-ms" value={ms} onChange={(e) => void actions.sceneSetTransition(scene.id, scene.transition ?? '', Number(e.target.value))}>
+                    {[...new Set([150, 300, 500, 1000, 2000, ms])].sort((a, b) => a - b).map((v) => (
+                      <option key={v} value={v}>
+                        {v} ms
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          </Dialog>
+        );
+      })()}
       {dialog?.kind === 'remove' && dialog.scene && (
         <ConfirmDialog
           title={t('scenes.removeTitle')}

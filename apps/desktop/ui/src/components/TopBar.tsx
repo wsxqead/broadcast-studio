@@ -40,6 +40,7 @@ export function TopBar(props: {
   onDock: (id: string, visible: boolean) => void;
   onDocks: () => void;
   onHotkeys: () => void;
+  onProjector: () => void;
   onInstances: () => void;
   onScripts: () => void;
   onMissingFiles: () => void;
@@ -82,6 +83,7 @@ export function TopBar(props: {
             { label: t('menu.settings'), onSelect: props.onSettings },
             { label: t('cfg.open'), onSelect: props.onConfig },
             { label: t('menu.hotkeys'), onSelect: props.onHotkeys },
+            { label: t('menu.projector'), onSelect: props.onProjector },
             { label: t('menu.instances'), onSelect: props.onInstances },
             { label: t('menu.scripts'), onSelect: props.onScripts },
             { label: t('menu.missing'), onSelect: props.onMissingFiles },
