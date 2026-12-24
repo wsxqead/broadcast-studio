@@ -35,6 +35,7 @@ private:
 	bool load_library();
 	Script *find(const std::string &id) const;
 	bool load_python();
+	std::string python_folder() const; // the chosen folder, else the bundled one
 	bool set_python(const std::string &folder, protocol::Error &err);
 	bool create(const std::string &path, obs_data_t *settings);
 	void save() const;

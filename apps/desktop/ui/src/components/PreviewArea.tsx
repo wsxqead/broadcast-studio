@@ -27,6 +27,13 @@ export function PreviewArea() {
   const ref = useRef<HTMLDivElement>(null);
   const occlusions = useOcclusions();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  // WP2: the native preview can live in its own window; the host is the source of truth.
+  const [detached, setDetached] = useState(false);
+  const detachedRef = useRef(false);
+  useEffect(() => {
+    detachedRef.current = detached;
+  }, [detached]);
+  useEffect(() => bridge.on('preview.detached', (p) => setDetached(p.detached)), [bridge]);
   const panelDragging = usePanelDragging(); // Phase 15: the preview hides while a panel is dragged (drop markers are HTML)
   const visible = state.engineReady && !overlayOpen && !state.shutdown && previewEnabled && !panelDragging;
 
@@ -43,9 +50,12 @@ export function PreviewArea() {
       const key = JSON.stringify(params);
       if (key === last) return;
       last = key;
-      bridge.request('preview.setBounds', params).catch(() => {
-        last = ''; // retry on the next layout change
-      });
+      bridge
+        .request<{ detached?: boolean }>('preview.setBounds', params)
+        .then((r) => setDetached(!!r?.detached))
+        .catch(() => {
+          last = ''; // retry on the next layout change
+        });
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(send);
@@ -77,7 +87,7 @@ export function PreviewArea() {
     () =>
       bridge.on('preview.pointer', (p) => {
         if (p.kind === 'down') window.dispatchEvent(new Event(PREVIEW_POINTER_DOWN));
-        if (p.kind === 'up' && p.button === 2 && ref.current) {
+        if (p.kind === 'up' && p.button === 2 && ref.current && !detachedRef.current) {
           const r = ref.current.getBoundingClientRect();
           setMenu({ x: r.left + p.viewX, y: r.top + p.viewY });
         }
@@ -128,6 +138,11 @@ export function PreviewArea() {
       separator: true,
       onSelect: () => setPreviewEnabled(!previewEnabled),
     },
+    {
+      label: t(detached ? 'preview.attach' : 'preview.detach'),
+      disabled: !state.engineReady,
+      onSelect: () => void run('preview.detach', { detached: !detached }),
+    },
   ];
 
   const v = state.video;
@@ -161,6 +176,9 @@ export function PreviewArea() {
         disabled={!ready || !ed?.canRedo}
         onClick={() => void run('editor.redo')}
       />
+      <Button small data-testid="preview-detach" aria-pressed={detached} disabled={!state.engineReady} onClick={() => void run('preview.detach', { detached: !detached })}>
+        {t(detached ? 'preview.attach' : 'preview.detach')}
+      </Button>
       <Tooltip text={t('editor.help')}>
         <span className="small editor-tools__selection" data-testid="editor-selection">
           {selected ? (
@@ -213,7 +231,17 @@ export function PreviewArea() {
           setMenu({ x: e.clientX, y: e.clientY });
         }}
       >
-        {!visible && (
+        {detached && (
+          <div className="preview__placeholder small muted">
+            <div className="preview__off">
+              <span>{t('preview.detached')}</span>
+              <Button small onClick={() => void run('preview.detach', { detached: false })}>
+                {t('preview.attach')}
+              </Button>
+            </div>
+          </div>
+        )}
+        {!detached && !visible && (
           <div className="preview__placeholder small muted">
             {!state.engineReady ? (
               t('engine.starting')

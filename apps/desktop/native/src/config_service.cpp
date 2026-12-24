@@ -232,6 +232,11 @@ bool media_fields(obs_data_t *in, obs_data_t *out, protocol::Error &e, bool reco
 		}
 		if (!recording && !str_one_of(vin, v, "encoderMode", {"shared", "own"}, e))
 			return false;
+		// WP2: this destination may send a second, differently shaped picture (portrait).
+		if (!recording && (!str_one_of(vin, v, "canvas", {"main", "vertical"}, e) ||
+				   !str_one_of(vin, v, "verticalFit", {"fill", "fit"}, e) ||
+				   !int_field(vin, v, "verticalPosition", 0, 100, false, e)))
+			return false;
 		// Only encoders this runtime registered (NVENC registers what the GPU can encode).
 		const std::string enc = str(v, "encoder").empty() ? "nvenc" : str(v, "encoder");
 		if (obs_initialized() && has(vin, "encoder") && enc != "nvenc" && enc != "x264" && !encoder_options::registered(enc)) {
@@ -318,6 +323,9 @@ EncoderProfile encoder_profile(obs_data_t *preset)
 	p.cq_level = static_cast<int>(num(v, "cqLevel", 23));
 	if (str(v, "encoderMode") == "own") // Phase 13: independent encoder for this destination
 		p.own_tag = str(preset, "id");
+	p.vertical = str(v, "canvas") == "vertical";
+	p.canvas_fit = p.vertical && str(v, "verticalFit") == "fit";
+	p.canvas_position = static_cast<int>(std::clamp<long long>(num(v, "verticalPosition", 50), 0, 100));
 	p.audio_bitrate_kbps = static_cast<int>(num(a, "bitrateKbps", 160));
 	p.audio_track = static_cast<size_t>(std::clamp<long long>(num(a, "track", 1), 1, 6) - 1);
 	return p;
@@ -837,6 +845,9 @@ Destination ConfigService::recording_destination(obs_data_t *preset) const
 			d.profile.keyint_sec = s.keyint_sec;
 			d.profile.options_json = s.options_json;
 			d.profile.options_key = s.options_key;
+			d.profile.vertical = s.vertical;
+			d.profile.canvas_fit = s.canvas_fit;
+			d.profile.canvas_position = s.canvas_position;
 			d.profile.audio_bitrate_kbps = s.audio_bitrate_kbps;
 		}
 	}
@@ -1245,7 +1256,7 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 			obs_data_set_string(out, "fileNamePattern", p.c_str());
 		}
 		// Phase 5.4: formats of this runtime (docs/29 §4), encoder sharing with a stream preset.
-		if (!str_one_of(in, out, "container", {"mkv", "mp4", "mov", "fragmented_mp4", "fragmented_mov"}, e) ||
+		if (!str_one_of(in, out, "container", {"mkv", "mp4", "mov", "fragmented_mp4", "fragmented_mov", "flv", "mpegts"}, e) ||
 		    !str_one_of(in, out, "encoderMode", {"own", "stream"}, e) || !media_fields(in, out, e, true))
 			return false;
 		if (has(in, "streamPresetId")) {
@@ -1270,6 +1281,10 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 		const std::string container = str(out, "container").empty() ? "mp4" : str(out, "container");
 		if (!record_format_supports(container, codec.empty() ? "nvenc" : codec)) {
 			fail(e, "invalid_params", "format_codec", container + "/" + codec);
+			return false;
+		}
+		if (container == "flv" && recording_tracks(out).size() > 1) { // FLV carries one audio track
+			fail(e, "invalid_params", "format_codec", "flv/audio");
 			return false;
 		}
 		return true;

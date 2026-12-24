@@ -19,6 +19,8 @@ std::string EncoderProfile::video_key() const
 		      video_bitrate_kbps, rc.c_str(), keyint_sec,
 		      (gpu_scale && video_kind != "x264") ? "gpuscale" : "cpuscale");
 	std::string key = buf;
+	if (vertical)
+		key += canvas_fit ? "|canvas:fit" : "|canvas:fill" + std::to_string(canvas_position);
 	if (!options_key.empty())
 		key += "|opt:" + options_key;
 	return own_tag.empty() ? key : key + "|own:" + own_tag;
@@ -63,7 +65,14 @@ obs_encoder_t *EncoderManager::create_video(const EncoderProfile &p)
 	if (!enc)
 		return nullptr;
 	// The media must be set before scaling / fps divisor (both read it).
-	obs_encoder_set_video(enc, obs_get_video());
+	video_t *video = !p.vertical ? obs_get_video() : canvas_video ? canvas_video(p) : nullptr;
+	if (!video) {
+		obs_encoder_release(enc);
+		return nullptr;
+	}
+	obs_encoder_set_video(enc, video);
+	if (p.vertical && canvas_bound)
+		canvas_bound(p, enc);
 	obs_encoder_set_scaled_size(enc, p.width, p.height); // ignored (disabled) if equal to the canvas output
 	if (p.gpu_scale && p.video_kind != "x264")
 		obs_encoder_set_gpu_scale_type(enc, OBS_SCALE_BICUBIC);

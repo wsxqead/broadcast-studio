@@ -35,7 +35,7 @@ export function BroadcastBar() {
   const replay = state.replay;
   const replayOn = !!replay && replay.state !== 'Idle' && replay.state !== 'Failed';
   const [pendingReplay, wrapReplay] = usePending();
-  const send = (cmd: 'recording.pause' | 'recording.resume' | 'recording.split' | 'replay.start' | 'replay.stop' | 'replay.save') =>
+  const send = (cmd: 'recording.pause' | 'recording.resume' | 'recording.split' | 'recording.addChapter' | 'replay.start' | 'replay.stop' | 'replay.save') =>
     bridge
       .request(cmd)
       .then(() => undefined)
@@ -200,6 +200,11 @@ export function BroadcastBar() {
             >
               {rec.paused ? t('rec.resume') : t('rec.pause')}
             </Button>
+            {(rec.format === 'mp4' || rec.format === 'mov') && (
+              <Button small disabled={disabled || rec.paused} title={t('rec.chapterHint')} onClick={() => void send('recording.addChapter')} data-testid="rec-chapter">
+                {t('rec.chapter')}
+              </Button>
+            )}
             {rec.split && (
               <Button small disabled={disabled || rec.paused} onClick={() => void send('recording.split')} data-testid="rec-split">
                 {t('rec.splitNow')}

@@ -300,6 +300,36 @@ export function ConfigManager({
               ))}
             </select>
           </Field>
+          <Field label={t('cfg.canvas')} hint={t('cfg.canvasHint')}>
+            <select
+              data-testid="cfg-canvas"
+              value={s.video.canvas ?? 'main'}
+              onChange={(e) => {
+                const canvas = e.target.value as 'main' | 'vertical';
+                const { width, height } = s.video;
+                const turn = (canvas === 'vertical') !== height > width;
+                set({ ...doc, video: { ...s.video, canvas, ...(turn ? { width: height, height: width } : {}) } });
+              }}
+            >
+              <option value="main">{t('cfg.canvasMain')}</option>
+              <option value="vertical">{t('cfg.canvasVertical')}</option>
+            </select>
+          </Field>
+          {s.video.canvas === 'vertical' && (
+            <div className="cfg-row">
+              <Field label={t('cfg.verticalFit')}>
+                <select data-testid="cfg-vertical-fit" value={s.video.verticalFit ?? 'fill'} onChange={(e) => set({ ...doc, video: { ...s.video, verticalFit: e.target.value as 'fill' | 'fit' } })}>
+                  <option value="fill">{t('cfg.verticalFill')}</option>
+                  <option value="fit">{t('cfg.verticalContain')}</option>
+                </select>
+              </Field>
+              {s.video.verticalFit !== 'fit' && (
+                <Field label={t('cfg.verticalPosition')}>
+                  <NumberInput value={s.video.verticalPosition ?? 50} min={0} max={100} onChange={(verticalPosition) => set({ ...doc, video: { ...s.video, verticalPosition } })} />
+                </Field>
+              )}
+            </div>
+          )}
           <Field label={t('cfg.dynamicBitrate')} hint={t('cfg.dynamicBitrateHint')}>
             <input
               type="checkbox"

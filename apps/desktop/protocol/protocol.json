@@ -20,6 +20,7 @@
     "output.startAll",
     "output.stopAll",
     "preview.setBounds",
+    "preview.detach",
     "diag.ping",
     "settings.get",
     "settings.set",
@@ -85,6 +86,7 @@
     "recording.pause",
     "recording.resume",
     "recording.split",
+    "recording.addChapter",
     "recording.remux",
     "replay.start",
     "replay.stop",
@@ -177,6 +179,7 @@
     "output.stats",
     "output.error",
     "preview.pointer",
+    "preview.detached",
     "app.closeRequested",
     "app.shutdown",
     "config.changed",
@@ -306,6 +309,12 @@
       "params": {},
       "result": "{}",
       "notes": "engine_controller.cpp:945"
+    },
+    "preview.detach": {
+      "params": {
+        "detached": "bool"
+      },
+      "result": "{detached,width,height}"
     },
     "preview.setBounds": {
       "params": {
@@ -738,6 +747,12 @@
     },
     "recording.resume": {
       "params": {},
+      "result": "{}"
+    },
+    "recording.addChapter": {
+      "params": {
+        "name": "string?"
+      },
       "result": "{}"
     },
     "recording.split": {

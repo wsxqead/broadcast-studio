@@ -41,6 +41,8 @@ bool record_format_info(const std::string &format, RecordFormat &out)
 		RecordFormat info;
 	} kFormats[] = {
 		{"mkv", {"ffmpeg_muxer", "", ".mkv"}},
+		{"flv", {"ffmpeg_muxer", "", ".flv"}},
+		{"mpegts", {"ffmpeg_muxer", "", ".ts"}},
 		{"mp4", {"mp4_output", "", ".mp4"}},
 		{"mov", {"mov_output", "", ".mov"}},
 		{"fragmented_mp4", {"ffmpeg_muxer", "movflags=frag_keyframe+empty_moov+delay_moov", ".mp4"}},
@@ -59,6 +61,9 @@ bool record_format_supports(const std::string &format, const std::string &video_
 	// mov_output accepts h264;hevc;prores (mp4-output.c). AV1 in MOV is not offered.
 	if (encoder_options::is_av1(video_kind))
 		return format == "mkv" || format == "mp4" || format == "fragmented_mp4";
+	// FLV and MPEG-TS: what ffmpeg can put there without the enhanced-FLV extensions.
+	if (format == "flv")
+		return !encoder_options::is_av1(video_kind) && video_kind.find("hevc") == std::string::npos;
 	RecordFormat f;
 	return record_format_info(format, f);
 }
@@ -626,6 +631,19 @@ bool OutputSession::split_now()
 	calldata_t cd = {0};
 	const bool ok = proc_handler_call(obs_output_get_proc_handler(runtime_->output), "split_file", &cd) &&
 			calldata_bool(&cd, "split_file_enabled");
+	calldata_free(&cd);
+	return ok;
+}
+
+// Chapter markers exist in the hybrid MP4/MOV writers only.
+bool OutputSession::add_chapter(const std::string &name)
+{
+	if (!runtime_ || destination_.kind != "record" || state_ != SessionState::Streaming ||
+	    (destination_.record_format != "mp4" && destination_.record_format != "mov"))
+		return false;
+	calldata_t cd = {0};
+	calldata_set_string(&cd, "chapter_name", name.c_str());
+	const bool ok = proc_handler_call(obs_output_get_proc_handler(runtime_->output), "add_chapter", &cd);
 	calldata_free(&cd);
 	return ok;
 }

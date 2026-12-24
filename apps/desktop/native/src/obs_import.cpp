@@ -1175,7 +1175,7 @@ bool convert_profile(const Ini &ini, const std::string &fallback_name, obs_data_
 				   : ini_get(ini, "SimpleOutput", "RecFormat2", "mkv");
 	fmt = lower(fmt);
 	bool fmt_partial = false;
-	static const std::set<std::string> kFormats = {"mkv", "mp4", "mov", "fragmented_mp4", "fragmented_mov"};
+	static const std::set<std::string> kFormats = {"mkv", "mp4", "mov", "fragmented_mp4", "fragmented_mov", "flv", "mpegts"};
 	if (!kFormats.count(fmt)) {
 		fmt_partial = true;
 		fmt = (fmt == "hybrid_mp4") ? "fragmented_mp4" : "mkv";

@@ -23,6 +23,7 @@ export const COMMANDS = [
   'output.startAll',
   'output.stopAll',
   'preview.setBounds',
+  'preview.detach',
   'diag.ping',
   'settings.get',
   'settings.set',
@@ -91,6 +92,7 @@ export const COMMANDS = [
   'recording.pause',
   'recording.resume',
   'recording.split',
+  'recording.addChapter',
   'recording.remux',
   'replay.start',
   'replay.stop',
@@ -188,6 +190,7 @@ export const EVENTS = [
   'output.stats',
   'output.error',
   'preview.pointer',
+  'preview.detached',
   'app.closeRequested',
   'app.shutdown',
   'config.changed',
@@ -680,6 +683,7 @@ export interface EventPayloads {
   'output.error': { id: string; session: number; message: string };
   /** x/y: canvas coordinates (-1 outside the video); viewX/viewY: CSS px inside the preview area. */
   'preview.pointer': { kind: string; button: number; inCanvas: boolean; x: number; y: number; viewX: number; viewY: number; forwardedToBrowser?: boolean };
+  'preview.detached': { detached: boolean };
   'app.closeRequested': CloseRequest;
   'app.shutdown': ShutdownProgress;
   'config.changed': ConfigSnapshot;
@@ -737,6 +741,11 @@ export interface ConfigDoc {
   updatedAt?: string;
 }
 export interface VideoEncoding {
+  /** WP2: 'vertical' sends a second picture of Program in this preset's size. Missing = main canvas. */
+  canvas?: 'main' | 'vertical';
+  verticalFit?: 'fill' | 'fit';
+  /** fill only: which part of the width stays, 0 (left) to 100 (right) */
+  verticalPosition?: number;
   /** H.264 encoders (streams); the hardware ones exist only where the runtime registered them. */
   encoder: 'nvenc' | 'x264' | 'qsv' | 'amf';
   rateControl?: RateControl;
@@ -793,7 +802,7 @@ export interface StreamPresetDoc extends ConfigDoc {
   /** WP2: OBS's advanced network options. Dynamic bitrate applies only with the channel's own encoder. */
   network?: { dynamicBitrate?: boolean; lowLatency?: boolean };
 }
-export const RECORD_FORMATS = ['mkv', 'mp4', 'fragmented_mp4', 'mov', 'fragmented_mov'] as const;
+export const RECORD_FORMATS = ['mkv', 'mp4', 'fragmented_mp4', 'mov', 'fragmented_mov', 'flv', 'mpegts'] as const;
 export type RecordFormat = (typeof RECORD_FORMATS)[number];
 export type VideoEncoderKind = 'nvenc' | 'hevc' | 'av1' | 'x264' | 'qsv' | 'qsv_hevc' | 'qsv_av1' | 'amf' | 'amf_hevc' | 'amf_av1';
 export type RateControl = 'cbr' | 'vbr' | 'cqp' | 'cqvbr' | 'lossless' | 'abr';

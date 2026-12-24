@@ -3,6 +3,7 @@
 #include <obs.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -40,6 +41,10 @@ struct EncoderProfile {
 	// WP2: the same for audio. Recordings with their own encoder set both, so pausing
 	// them can never stall a stream that happens to use equal settings.
 	std::string audio_tag;
+	// Another picture than the main canvas (VerticalCanvases): width x height is its size.
+	bool vertical = false;
+	bool canvas_fit = false;  // whole picture with bars; false = fill and crop
+	int canvas_position = 50; // fill: which part of the width stays (0 left .. 100 right)
 
 	std::string video_key() const;
 	std::string audio_key() const;
@@ -68,6 +73,9 @@ public:
 	std::optional<Acquired> acquire(const EncoderProfile &profile, const std::string &user,
 					const std::vector<size_t> &extra_tracks = {});
 	static const char *video_encoder_id(const std::string &kind);
+	// Set by the host: the video output of a vertical profile, and a note that an encoder now uses it.
+	std::function<video_t *(const EncoderProfile &)> canvas_video;
+	std::function<void(const EncoderProfile &, obs_encoder_t *)> canvas_bound;
 	void release(const std::string &user);
 	void release_all();
 	void log_state(const char *when) const;

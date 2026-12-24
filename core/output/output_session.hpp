@@ -103,6 +103,7 @@ public:
 	bool paused() const;
 	bool can_pause() const; // running, and no encoder shared with another output
 	bool split_now();       // closes the current file and continues in a new one
+	bool add_chapter(const std::string &name); // hybrid MP4/MOV; "" = numbered by libobs
 	bool save_replay();
 	bool encoder_paused() const; // shared with a paused recording: nothing is encoded
 	// Files written by the current or last recording session, oldest first.

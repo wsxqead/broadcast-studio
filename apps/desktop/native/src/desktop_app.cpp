@@ -426,7 +426,8 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			  protocol::get_bool(req.params, "visible", visible, err) &&
 			  protocol::get_rects(req.params, "occlusions", occlusions, err))) {
 			// CSS pixels -> physical pixels of this window (zoom is disabled).
-			preview_.set_dpi(web_.rasterization_scale()); // overlay line and handle sizes
+			if (!preview_.detached())
+				preview_.set_dpi(web_.rasterization_scale()); // overlay line and handle sizes
 			const double s = web_.rasterization_scale();
 			const int px = static_cast<int>(std::lround(x * s)), py = static_cast<int>(std::lround(y * s));
 			// Overlay rectangles (CSS, window coordinates) -> holes relative to
@@ -449,6 +450,32 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			obs_data_set_int(result, "height", b.bottom - b.top);
 			obs_data_set_double(result, "scale", s);
 			obs_data_set_int(result, "holes", static_cast<long long>(preview_.hole_count()));
+			obs_data_set_bool(result, "detached", preview_.detached());
+		}
+	} else if (req.cmd == "preview.detach") {
+		bool detached = true;
+		if ((ok = protocol::get_bool(req.params, "detached", detached, err))) {
+			const auto report = [this](bool value) {
+				OBSDataAutoRelease d = obs_data_create();
+				obs_data_set_bool(d, "detached", value);
+				emit("preview.detached", d);
+			};
+			if (detached) {
+				const std::wstring title = std::wstring(product::kDisplayNameW) + L" — 미리보기 / Preview";
+				ok = preview_.detach(hwnd_, title.c_str(), [report]() { report(false); });
+				if (!ok)
+					err = {"rejected", "the preview window could not be opened"};
+			} else {
+				preview_.attach();
+			}
+			if (ok) {
+				report(preview_.detached());
+				result = obs_data_create();
+				obs_data_set_bool(result, "detached", preview_.detached());
+				const RECT b = preview_.bounds();
+				obs_data_set_int(result, "width", b.right - b.left);
+				obs_data_set_int(result, "height", b.bottom - b.top);
+			}
 		}
 	} else if (req.cmd == "app.quit") {
 		bool confirmed = false;

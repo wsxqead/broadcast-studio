@@ -17,7 +17,7 @@ const std::vector<std::string> &commands()
 		"app.getInfo",   "app.quit",          "engine.getState", "scene.list",      "scene.select",
 		"source.list",   "source.setVisible", "audio.list",      "audio.setVolume", "audio.setMuted",
 		"recording.start", "recording.stop",  "output.list",     "output.start",    "output.stop",
-		"output.startAll", "output.stopAll",  "preview.setBounds", "diag.ping",
+		"output.startAll", "output.stopAll",  "preview.setBounds", "preview.detach", "diag.ping",
 		"settings.get",     "settings.set",     "workspace.get",     "workspace.save",  "config.list",
 		"config.create",    "config.update",    "config.rename",     "config.duplicate", "config.delete",
 		"profile.apply",    "secret.set",       "secret.clear",      "config.export",   "config.import",
@@ -31,7 +31,7 @@ const std::vector<std::string> &commands()
 		"source.setTransform", "source.transformAction", "diag.previewInput", "diag.resizeWindow", "diag.checkBoxes",
 		// Phase 5.4: audio devices, advanced audio, filters, recording folder check
 		"audio.devices",    "audio.setAdvanced", "filter.list",      "filter.add",      "filter.remove",
-		"filter.update",    "recording.check", "recording.pause", "recording.resume", "recording.split", "recording.remux",
+		"filter.update",    "recording.check", "recording.pause", "recording.resume", "recording.split", "recording.addChapter", "recording.remux",
 		"replay.start", "replay.stop", "replay.save",
 		"transition.getProperties", "transition.setProperties", "source.media", "source.mediaControl",
 		"encoder.getProperties", "instance.list", "instance.create", "instance.launch", "instance.rename", "instance.delete",
@@ -66,7 +66,7 @@ const std::vector<std::string> &events()
 		"engine.ready",   "engine.error",           "engine.stats",        "scene.changed", "source.changed",
 		"audio.changed",  "audio.level",            "recording.stateChanged", "output.stateChanged",
 		"replay.stateChanged", "replay.saved", "recording.remuxed",
-		"output.stats",   "output.error",           "preview.pointer",     "app.closeRequested",
+		"output.stats",   "output.error",           "preview.pointer",     "preview.detached", "app.closeRequested",
 		"app.shutdown", "config.changed",         "editor.state",        "source.transformChanged",
 		"audio.devicesChanged", "filter.changed", "dock.changed",  "transition.changed", "hotkey.triggered",
 		"update.state", "panel.window"};

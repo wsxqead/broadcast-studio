@@ -173,7 +173,14 @@ public:
 		act("recording.split");
 		return true;
 	}
-	bool obs_frontend_recording_add_chapter(const char *) override { return false; }
+	bool obs_frontend_recording_add_chapter(const char *name) override
+	{
+		if (!snapshot().recording)
+			return false;
+		const std::string copy = name ? name : "";
+		act("recording.addChapter", [copy](obs_data_t *d) { obs_data_set_string(d, "name", copy.c_str()); });
+		return true;
+	}
 	void obs_frontend_replay_buffer_start() override { act("replay.start"); }
 	void obs_frontend_replay_buffer_save() override { act("replay.save"); }
 	void obs_frontend_replay_buffer_stop() override { act("replay.stop"); }

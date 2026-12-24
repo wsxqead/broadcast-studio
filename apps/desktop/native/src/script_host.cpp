@@ -67,16 +67,39 @@ bool usable(const std::string &path)
 int python_minor(const std::filesystem::path &folder)
 {
 	std::error_code ec;
-	if (!local(folder) || !std::filesystem::is_regular_file(folder / L"Lib" / L"os.py", ec))
-		return -1; // Python ends the whole program when started without its library
+	if (!local(folder))
+		return -1;
+	const bool installed = std::filesystem::is_regular_file(folder / L"Lib" / L"os.py", ec);
 	// The version OBS would load (3.12 and older) comes first; a newer one is only reported.
 	for (const int minor : {12, 11, 10, 9, 8, 7, 6, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13})
-		if (std::filesystem::is_regular_file(folder / (L"python3" + std::to_wstring(minor) + L".dll"), ec))
+	{
+		const std::wstring name = L"python3" + std::to_wstring(minor);
+		if (!std::filesystem::is_regular_file(folder / (name + L".dll"), ec))
+			continue;
+		// Python ends the whole program when started without its library: an installation has Lib\os.py,
+		// the embeddable package a zip and the ._pth file that points at it.
+		if (installed || (std::filesystem::is_regular_file(folder / (name + L".zip"), ec) &&
+				  std::filesystem::is_regular_file(folder / (name + L"._pth"), ec)))
 			return minor;
+		return -1;
+	}
 	return -1;
 }
 
 using Props = std::unique_ptr<obs_properties_t, decltype(&obs_properties_destroy)>;
+
+// The embeddable Python that ships next to the program (runtime\data\python-embed), "" when there is none.
+std::string bundled_python()
+{
+	wchar_t exe[MAX_PATH] = L"";
+	const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+	if (!n || n == MAX_PATH)
+		return "";
+	const std::filesystem::path folder =
+		std::filesystem::path(exe).parent_path().parent_path().parent_path() / L"data" / L"python-embed";
+	const int minor = python_minor(folder);
+	return minor >= 0 && minor <= 12 ? utf8(folder) : std::string();
+}
 
 // The shared description offers only allow-listed buttons of sources; a script's buttons are its own code.
 void allow_buttons(obs_data_array_t *properties)
@@ -90,6 +113,39 @@ void allow_buttons(obs_data_array_t *properties)
 			allow_buttons(children);
 	}
 }
+
+// Keeps the graphics thread waiting between two frames. obs-scripting 33.0.3 destroys its Python tick mutex
+// before it removes the tick callback, so unloading while frames run can crash on that thread.
+struct GraphicsPause {
+	struct Events {
+		HANDLE parked = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		HANDLE resume = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		~Events()
+		{
+			CloseHandle(parked);
+			CloseHandle(resume);
+		}
+	};
+	std::shared_ptr<Events> events = std::make_shared<Events>(); // the task may run after a timeout
+	GraphicsPause()
+	{
+		if (!obs_get_video())
+			return;
+		obs_queue_task(
+			OBS_TASK_GRAPHICS,
+			[](void *p) {
+				std::unique_ptr<std::shared_ptr<Events>> e(static_cast<std::shared_ptr<Events> *>(p));
+				SetEvent((*e)->parked);
+				// No time limit: resuming while the unload still runs would bring the crash back, and the main
+				// thread always signals (a slow Python shutdown only delays the close).
+				WaitForSingleObject((*e)->resume, INFINITE);
+			},
+			new std::shared_ptr<Events>(events), false);
+		if (WaitForSingleObject(events->parked, 5000) != WAIT_OBJECT_0)
+			host_log::error("scripts: the graphics thread did not pause");
+	}
+	~GraphicsPause() { SetEvent(events->resume); }
+};
 
 } // namespace
 
@@ -138,13 +194,20 @@ bool ScriptHost::load_python()
 {
 	if (obs_scripting_python_loaded())
 		return true;
-	const int minor = python_.empty() ? -1 : python_minor(std::filesystem::u8path(python_));
-	if (minor < 0 || minor > 12 || !obs_scripting_load_python(python_.c_str()) || !obs_scripting_python_loaded()) {
+	const std::string folder = python_folder();
+	const int minor = folder.empty() ? -1 : python_minor(std::filesystem::u8path(folder));
+	if (minor < 0 || minor > 12 || !obs_scripting_load_python(folder.c_str()) || !obs_scripting_python_loaded()) {
 		host_log::info("scripts: Python is not available");
 		return false;
 	}
-	python_loaded_ = python_;
+	python_loaded_ = folder;
 	return true;
+}
+
+// The folder the user chose, else the bundled one.
+std::string ScriptHost::python_folder() const
+{
+	return python_.empty() ? bundled_python() : python_;
 }
 
 bool ScriptHost::set_python(const std::string &folder, protocol::Error &err)
@@ -162,7 +225,7 @@ bool ScriptHost::set_python(const std::string &folder, protocol::Error &err)
 	}
 	python_ = folder;
 	// Python cannot be unloaded: another folder takes effect at the next start.
-	if (load_library() && !python_.empty())
+	if (load_library() && !python_folder().empty())
 		load_python();
 	for (const auto &s : scripts_)
 		if (!s->handle && is_python(s->path) && obs_scripting_python_loaded() && usable(s->path))
@@ -210,7 +273,10 @@ void ScriptHost::shutdown()
 	scripts_.clear();
 	if (loaded_) {
 		obs_scripting_set_log_callback(nullptr, nullptr);
-		obs_scripting_unload();
+		{
+			const GraphicsPause pause;
+			obs_scripting_unload();
+		}
 		loaded_ = false;
 	}
 	std::lock_guard<std::mutex> lock(g_log_mutex);
@@ -250,7 +316,8 @@ obs_data_t *ScriptHost::list() const
 	obs_data_set_array(out, "scripts", arr);
 	obs_data_set_string(out, "python", python_.c_str());
 	obs_data_set_bool(out, "pythonLoaded", loaded_ && obs_scripting_python_loaded());
-	obs_data_set_bool(out, "restartNeeded", !python_loaded_.empty() && python_ != python_loaded_);
+	obs_data_set_bool(out, "pythonBundled", python_.empty() && !bundled_python().empty());
+	obs_data_set_bool(out, "restartNeeded", !python_loaded_.empty() && python_folder() != python_loaded_);
 	return out;
 }
 
@@ -263,8 +330,12 @@ bool ScriptHost::handle(const protocol::Request &req, OBSDataAutoRelease &result
 		return true;
 	}
 	if (c == "script.setPython") {
-		std::string folder;
-		if (!protocol::get_string(p, "path", folder, err, 4096) || !set_python(folder, err))
+		const std::string folder = obs_data_get_string(p, "path"); // "" = back to the bundled Python
+		if (folder.size() > 4096) {
+			err = {"invalid_params", "python_folder|"};
+			return false;
+		}
+		if (!set_python(folder, err))
 			return false;
 		result = list();
 		return true;

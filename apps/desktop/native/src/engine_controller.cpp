@@ -82,6 +82,8 @@ EngineController::~EngineController()
 bool EngineController::start(const EngineConfig &config, const ContentSpec &content)
 {
 	config_ = config;
+	encoders_.canvas_video = [this](const EncoderProfile &p) { return canvases_.video(p); };
+	encoders_.canvas_bound = [this](const EncoderProfile &p, obs_encoder_t *e) { canvases_.bound(p, e); };
 	editor_.set_layout_callback([this]() { emit_scene_changed(); }); // after undo/redo of group and blend steps
 	std::vector<std::string> modules(std::begin(kModules), std::end(kModules));
 	if (config_.qt_app) // VST 2.x filter; its plugin windows are Qt windows
@@ -305,6 +307,7 @@ bool EngineController::apply(const ContentSpec &content, std::string &error)
 	recording_.remove_now("REC");
 	replay_.remove_now("REPLAY");
 	encoders_.release_all(); // encoders belong to the old video pipeline
+	canvases_.clear();
 	clear_content();
 	const bool video_changed = content.video.base_width != video_.base_width ||
 				   content.video.base_height != video_.base_height || content.video.fps != video_.fps ||
@@ -917,7 +920,7 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 	}
 	if (c == "recording.start")
 		return start_recording(result, err);
-	if (c == "recording.pause" || c == "recording.resume" || c == "recording.split" || c == "recording.remux" ||
+	if (c == "recording.pause" || c == "recording.resume" || c == "recording.split" || c == "recording.addChapter" || c == "recording.remux" ||
 	    c == "replay.start" || c == "replay.stop" || c == "replay.save")
 		return handle_recording_control(req, result, err);
 	if (c == "recording.check") {
@@ -1763,6 +1766,16 @@ bool EngineController::handle_recording_control(const protocol::Request &req, OB
 		}
 		return true;
 	}
+	if (c == "recording.addChapter") {
+		std::string name = obs_data_get_string(req.params, "name");
+		if (name.size() > 100)
+			name.resize(100);
+		if (!rec->add_chapter(name)) {
+			err = {"rejected", "rec_chapter|"};
+			return false;
+		}
+		return true;
+	}
 	if (c == "replay.start") {
 		if (rec->paused()) { // the shared encoders stand still
 			err = {"rejected", "rec_paused|"};
@@ -1919,7 +1932,7 @@ bool is_video_name(const std::filesystem::path &p)
 	std::wstring e = p.extension().wstring();
 	for (auto &ch : e)
 		ch = static_cast<wchar_t>(std::towlower(ch));
-	return e == L".mp4" || e == L".mkv" || e == L".mov";
+	return e == L".mp4" || e == L".mkv" || e == L".mov" || e == L".flv" || e == L".ts";
 }
 
 } // namespace
@@ -2150,6 +2163,9 @@ void EngineController::tick_100ms()
 	streams_.tick();
 	recording_.tick();
 	replay_.tick();
+	canvases_.refresh();
+	if (ticks_ % 10 == 0)
+		canvases_.trim();
 	// Phase 5.5: a scene asked for during a transition starts when it ends;
 	// the scene list carries the transition state (start and end are shown).
 	const bool started = scenes_.tick();
@@ -2346,6 +2362,7 @@ void EngineController::release()
 	replay_.shutdown();
 	remux_.cancel();
 	encoders_.release_all();
+	canvases_.clear();
 	clear_content();
 	host_log::info("engine: released");
 }

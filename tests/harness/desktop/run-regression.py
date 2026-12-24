@@ -152,6 +152,7 @@ def main():
                 f.write(b"seed")
         ui("p16-1", "p16Test", 1, "p16", purge=True)
         run("wp2-groups", ["node", f"{H}\\wp2\\groups.mjs", f"{run_dir}/wp2-groups"], {"BS_DEV_URL": "http://127.0.0.1:5173"})
+        run("wp2-preview-window", ["node", f"{H}\\wp2\\preview-window.mjs", f"{run_dir}/wp2-preview-window"], {"BS_DEV_URL": "http://127.0.0.1:5173"})
     finally:
         subprocess.run(["taskkill", "/PID", str(vite.pid), "/T", "/F"], capture_output=True)  # our own dev server
         time.sleep(3)
@@ -160,7 +161,7 @@ def main():
     run("integration-1", ["py", "-I", f"{H}\\run-integration.py", "--mode", "1", "--work", work], work=(work, "*.log"))
     for name in ("effects", "encoders", "instances", "sources", "recording", "ui", "verify", "verify-update",
                  "stinger-cases", "stinger", "network", "transition-swap", "vst", "services", "scripts", "devices",
-                 "websocket", "frontend", "plugins", "vcam", "features"):
+                 "websocket", "frontend", "plugins", "vcam", "features", "vertical", "record-formats"):
         extra = {}
         if name == "verify-update":
             if not os.environ.get("BS_INSTALLED"):

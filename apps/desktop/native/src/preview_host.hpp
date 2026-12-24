@@ -81,6 +81,12 @@ public:
 	void set_dpi(double dpi) { dpi_.store(static_cast<float>(dpi > 0 ? dpi : 1.0)); }
 	void destroy_display(); // before obs_shutdown and before the HWND goes
 	void destroy_window();
+	// WP2: the preview in its own window (resizable, on any monitor). Editing by dragging and the keys keep
+	// working there; the rectangle the UI reports is remembered and used again when it comes back.
+	// `on_closed` runs when the user closes that window.
+	bool detach(HWND owner, const wchar_t *title, std::function<void()> on_closed);
+	void attach();
+	bool detached() const { return container_ != nullptr; }
 
 	// Test automation (development mode): the same window messages a real
 	// mouse/keyboard produces, at canvas coordinates, sent to this window.
@@ -99,6 +105,9 @@ private:
 	static void draw(void *param, uint32_t cx, uint32_t cy);
 	bool to_canvas(LPARAM lparam, int &x, int &y) const;
 	void apply_region();
+	void place(int x, int y, int width, int height, bool visible, const std::vector<RECT> &holes);
+	void fill_container();
+	static LRESULT CALLBACK container_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 	struct Area;
 	bool edit_area(uint32_t cx, uint32_t cy, Area &out) const;
 	void pointer(UINT msg, WPARAM wparam, LPARAM lparam);
@@ -111,6 +120,13 @@ private:
 	RECT bounds_{};
 	bool visible_ = false;
 	std::vector<RECT> holes_;
+	HWND parent_ = nullptr, container_ = nullptr;
+	std::function<void()> on_closed_;
+	struct Wanted {
+		int x = 0, y = 0, width = 1, height = 1;
+		bool visible = false;
+		std::vector<RECT> holes;
+	} wanted_; // what the UI asked for last
 	std::atomic<uint64_t> frames_drawn_{0};
 	std::atomic<float> dpi_{1.0f};
 	std::atomic<bool> studio_{false};

@@ -256,6 +256,7 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
     case 'app.shutdown':
       return { ...state, shutdown: a.data, closeRequest: null };
     case 'audio.level':
+    case 'preview.detached':
     case 'preview.pointer':
       return state; // high-rate data: handled outside the reducer
   }

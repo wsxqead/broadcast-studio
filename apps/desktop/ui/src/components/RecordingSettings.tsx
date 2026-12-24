@@ -27,6 +27,10 @@ export function formatExtension(format: RecordFormat | undefined): string {
     case 'mov':
     case 'fragmented_mov':
       return '.mov';
+    case 'flv':
+      return '.flv';
+    case 'mpegts':
+      return '.ts';
     default:
       return '.mp4';
   }
@@ -34,6 +38,7 @@ export function formatExtension(format: RecordFormat | undefined): string {
 
 /** Formats that can hold the codec (no AV1 in MOV; same rule as the host). */
 export function formatSupports(format: RecordFormat, encoder: VideoEncoderKind): boolean {
+  if (format === 'flv') return !encoder.endsWith('av1') && !encoder.includes('hevc');
   return !encoder.endsWith('av1') || format === 'mkv' || format === 'mp4' || format === 'fragmented_mp4';
 }
 

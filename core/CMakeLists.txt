@@ -19,6 +19,7 @@ add_library(bs_core STATIC
   media/host_log.cpp
   media/obs_runtime.cpp
   encoder/encoder_manager.cpp
+  encoder/vertical_canvas.cpp
   encoder/encoder_options.cpp
   output/serial_worker.cpp
   output/output_session.cpp

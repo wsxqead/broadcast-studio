@@ -113,6 +113,7 @@ bool PreviewHost::create(HWND parent, PointerFn on_pointer, KeyFn on_key)
 {
 	on_pointer_ = std::move(on_pointer);
 	on_key_ = std::move(on_key);
+	parent_ = parent;
 	HINSTANCE inst = GetModuleHandleW(nullptr);
 	WNDCLASSEXW wc = {sizeof(wc)};
 	wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -147,6 +148,13 @@ bool PreviewHost::attach_display()
 }
 
 void PreviewHost::set_bounds(int x, int y, int width, int height, bool visible, const std::vector<RECT> &holes)
+{
+	wanted_ = {x, y, width, height, visible, holes};
+	if (!container_)
+		place(x, y, width, height, visible, holes);
+}
+
+void PreviewHost::place(int x, int y, int width, int height, bool visible, const std::vector<RECT> &holes)
 {
 	if (!hwnd_)
 		return;
@@ -209,8 +217,110 @@ void PreviewHost::destroy_display()
 		       static_cast<unsigned long long>(frames_drawn_.load()));
 }
 
+namespace {
+constexpr const wchar_t *kContainerClass = L"OnframePreviewWindow";
+}
+
+bool PreviewHost::detach(HWND owner, const wchar_t *title, std::function<void()> on_closed)
+{
+	if (!hwnd_)
+		return false;
+	if (container_) {
+		if (IsIconic(container_))
+			ShowWindow(container_, SW_RESTORE);
+		SetForegroundWindow(container_);
+		return true;
+	}
+	HINSTANCE inst = GetModuleHandleW(nullptr);
+	WNDCLASSEXW wc = {sizeof(wc)};
+	wc.lpfnWndProc = container_proc;
+	wc.hInstance = inst;
+	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	wc.hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(owner, GCLP_HICON));
+	wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+	wc.lpszClassName = kContainerClass;
+	RegisterClassExW(&wc);
+	RECT main{};
+	GetWindowRect(owner, &main);
+	const UINT dpi = GetDpiForWindow(owner);
+	HWND window = CreateWindowExW(0, kContainerClass, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, main.left + 80, main.top + 80,
+				      MulDiv(960, dpi, 96), MulDiv(580, dpi, 96), owner, nullptr, inst, this);
+	if (!window)
+		return false;
+	container_ = window;
+	on_closed_ = std::move(on_closed);
+	SetWindowRgn(hwnd_, nullptr, TRUE);
+	holes_.clear();
+	SetParent(hwnd_, container_);
+	bounds_ = {};
+	visible_ = false;
+	fill_container();
+	ShowWindow(container_, SW_SHOWNORMAL);
+	host_log::info("preview: moved to its own window");
+	return true;
+}
+
+void PreviewHost::attach()
+{
+	if (!container_)
+		return;
+	HWND window = container_;
+	container_ = nullptr;
+	SetParent(hwnd_, parent_);
+	set_dpi(GetDpiForWindow(parent_) / 96.0); // the UI only reports again when its layout changes
+	ShowWindow(hwnd_, SW_HIDE);
+	bounds_ = {};
+	visible_ = false;
+	const Wanted w = wanted_;
+	place(w.x, w.y, w.width, w.height, w.visible, w.holes);
+	if (display_)
+		obs_display_set_enabled(display_, visible_);
+	DestroyWindow(window);
+	host_log::info("preview: back in the main window");
+}
+
+void PreviewHost::fill_container()
+{
+	RECT r{};
+	if (!container_ || !GetClientRect(container_, &r) || r.right <= 0 || r.bottom <= 0)
+		return; // minimized
+	set_dpi(GetDpiForWindow(container_) / 96.0);
+	place(0, 0, r.right, r.bottom, true, {});
+}
+
+LRESULT CALLBACK PreviewHost::container_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+	if (msg == WM_NCCREATE)
+		SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+				  reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW *>(lparam)->lpCreateParams));
+	auto *self = reinterpret_cast<PreviewHost *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+	if (self && self->container_ == hwnd) {
+		if (msg == WM_SIZE) {
+			self->fill_container();
+			return 0;
+		}
+		if (msg == WM_SETFOCUS) {
+			SetFocus(self->hwnd_);
+			return 0;
+		}
+		if (msg == WM_CLOSE) { // closing this window only brings the preview back
+			auto closed = std::move(self->on_closed_);
+			self->attach();
+			if (closed)
+				closed();
+			return 0;
+		}
+	}
+	return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
 void PreviewHost::destroy_window()
 {
+	if (HWND window = container_) {
+		container_ = nullptr;
+		DestroyWindow(window); // takes the preview child with it
+		hwnd_ = nullptr;
+	}
 	if (hwnd_) {
 		DestroyWindow(hwnd_);
 		hwnd_ = nullptr;

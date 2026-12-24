@@ -81,6 +81,44 @@ try {
     const newer = await app.raw('script.setPython', { path: process.env.BS_PYTHON_NEW });
     check('a Python newer than OBS supports is refused', !newer.ok && /python_version/.test(newer.error.message), JSON.stringify(newer.error));
   }
+  // Python with the bundled runtime: no folder chosen
+  await app.req('script.setPython', { path: '' });
+  const py = `${work}/스크립트/probe.py`;
+  writeFileSync(py, `import obspython as obs
+import sys, os, json, ssl, sqlite3, ctypes
+
+def write(text):
+    with open(r"${out}", "a", encoding="utf-8") as f:
+        f.write(text + "\\n")
+
+def script_description():
+    return "python probe"
+
+def script_properties():
+    p = obs.obs_properties_create()
+    obs.obs_properties_add_button(p, "unmute", "Unmute tone", pressed)
+    return p
+
+def pressed(props, prop):
+    s = obs.obs_get_source_by_name("tone")
+    obs.obs_source_set_muted(s, False)
+    obs.obs_source_release(s)
+    write("py unmuted " + ",".join(sorted(obs.obs_frontend_get_scene_names())))
+    return True
+
+def script_load(settings):
+    write("py load %d.%d prefix=%s" % (sys.version_info[0], sys.version_info[1], os.path.basename(sys.prefix)))
+`);
+  const withPy = await app.req('script.add', { path: py });
+  const probe = withPy.scripts.find((s) => s.path === py);
+  check('a Python script runs on the bundled Python', probe?.loaded && withPy.pythonBundled && withPy.pythonLoaded && /py load 3\.12 prefix=python-embed/.test(ran()), `${probe?.loaded} ${probe?.log.slice(0, 300)} ${ran().slice(-120)}`);
+  if (probe?.loaded) {
+    await app.req('audio.setMuted', { id: sourceId, muted: true });
+    await app.req('script.pressButton', { id: probe.id, name: 'unmute' });
+    await sleep(500);
+    check('its button uses obspython and the frontend API', (await muted()) === false && /py unmuted .*lua/.test(ran()), ran().slice(-120));
+  }
+  if (probe) await app.req('script.remove', { id: probe.id });
   const broken = (await app.req('script.add', { path: `${work}/broken.lua` })).scripts[1];
   check('a broken script is reported, not loaded', !broken.loaded && broken.log.length > 0, broken.log.slice(0, 120));
   await app.req('script.remove', { id: broken.id });

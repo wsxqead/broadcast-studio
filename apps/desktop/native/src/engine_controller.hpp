@@ -5,6 +5,7 @@
 // protocol commands and turns real engine state changes into UI events.
 // It contains no UI layout or styling: the UI decides how to show things.
 
+#include "vertical_canvas.hpp"
 #include "audio_mixer.hpp"
 #include "audio_source.hpp"
 #include "encoder_manager.hpp"
@@ -207,6 +208,7 @@ private:
 
 	// Destruction order matters (reverse of declaration): libobs runtime last.
 	ObsRuntime runtime_;
+	VerticalCanvases canvases_; // before the encoders that are bound to them
 	EncoderManager encoders_;
 	MultistreamController streams_{queue_, encoders_};
 	MultistreamController recording_{queue_, encoders_}; // one session "REC", kept out of start_all/stop_all

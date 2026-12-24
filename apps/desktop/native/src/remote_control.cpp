@@ -173,7 +173,7 @@ const char *const kRequests[] = {
 	"GetReplayBufferStatus", "StartReplayBuffer", "StopReplayBuffer", "ToggleReplayBuffer", "SaveReplayBuffer",
 	"GetStats", "GetVideoSettings", "BroadcastCustomEvent", "GetVirtualCamStatus", "StartVirtualCam", "StopVirtualCam",
 	"ToggleVirtualCam", "GetSceneTransitionList", "GetCurrentSceneTransition", "SetCurrentSceneTransition",
-	"SetCurrentSceneTransitionDuration"};
+	"SetCurrentSceneTransitionDuration", "CreateRecordChapter"};
 
 } // namespace
 
@@ -1194,6 +1194,13 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 	}
 	if (type == "SaveReplayBuffer")
 		return active ? call("replay.save", nullptr, r) : fail(501, "the replay buffer is not running");
+	if (type == "CreateRecordChapter") {
+		if (!active)
+			return fail(501, "not recording");
+		OBSDataAutoRelease params = obs_data_create();
+		obs_data_set_string(params, "name", obs_data_get_string(in, "chapterName"));
+		return call("recording.addChapter", params, r);
+	}
 	if (type == "PauseRecord" || type == "ResumeRecord" || type == "ToggleRecordPause") {
 		if (!active)
 			return fail(501, "not recording");

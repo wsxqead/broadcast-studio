@@ -19,6 +19,7 @@ interface List {
   python: string;
   pythonLoaded: boolean;
   restartNeeded: boolean;
+  pythonBundled?: boolean;
 }
 
 /** Lua and Python scripts (WP2): added only by choosing a file here; they run with this user's rights. */
@@ -28,13 +29,13 @@ export function ScriptsDialog({ onClose }: { onClose: () => void }) {
   const lang = useLang();
   const [scripts, setScripts] = useState<Script[]>([]);
   const [open, setOpen] = useState('');
-  const [python, setPython] = useState({ path: '', loaded: false, restart: false });
+  const [python, setPython] = useState({ path: '', loaded: false, restart: false, bundled: false });
   const [folder, setFolder] = useState('');
   const [error, setError] = useState('');
 
   const show = useCallback((r: List) => {
     setScripts(r.scripts);
-    setPython({ path: r.python, loaded: r.pythonLoaded, restart: r.restartNeeded });
+    setPython({ path: r.python, loaded: r.pythonLoaded, restart: r.restartNeeded, bundled: !!r.pythonBundled });
     setFolder(r.python);
   }, []);
 
@@ -100,7 +101,7 @@ export function ScriptsDialog({ onClose }: { onClose: () => void }) {
         </Button>
       </div>
       <p className="small muted">
-        {python.restart ? t('scripts.pythonRestart') : python.loaded ? t('scripts.pythonLoaded') : t('scripts.pythonNone')}
+        {t(python.restart ? 'scripts.pythonRestart' : python.loaded ? 'scripts.pythonLoaded' : python.bundled ? 'scripts.pythonBundled' : 'scripts.pythonNone')}
       </p>
       {scripts.length === 0 && <p className="small">{t('scripts.none')}</p>}
       <ul data-testid="scripts-list">

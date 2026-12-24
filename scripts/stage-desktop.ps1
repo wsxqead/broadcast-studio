@@ -49,6 +49,13 @@ $tpl = Join-Path $PSScriptRoot 'desktop'
 $vcam = Join-Path $Dest 'runtime\data\onframe-virtualcam'
 New-Item -ItemType Directory -Force $vcam | Out-Null
 Copy-Item (Join-Path $TestRoot '..\build\broadcast-studio\apps\desktop\native\virtualcam\RelWithDebInfo\onframe-virtualcam-module64.dll') $vcam -Force
+# Embeddable Python for .py scripts (PSF license, its LICENSE.txt goes with it). Never the Python of this PC.
+$python = if ($env:BS_PYTHON_EMBED) { $env:BS_PYTHON_EMBED } else { Join-Path $TestRoot '..\runtimes\python-3.12.10-embed' }
+$pythonDest = Join-Path $Dest 'runtime\data\python-embed'
+if (Test-Path (Join-Path $python 'python312.dll')) {
+	New-Item -ItemType Directory -Force $pythonDest | Out-Null
+	Copy-Item (Join-Path $python '*') $pythonDest -Recurse -Force
+}
 Copy-Item (Join-Path $tpl '*.cmd') $Dest -Force
 Copy-Item (Join-Path $tpl 'README.md') $Dest -Force
 New-Item -ItemType Directory -Force (Join-Path $Dest 'tools'), (Join-Path $Dest 'logs'), (Join-Path $Dest 'recordings') | Out-Null
