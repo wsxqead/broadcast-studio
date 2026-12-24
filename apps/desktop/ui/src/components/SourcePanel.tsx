@@ -19,6 +19,9 @@ type SourceDialog =
   | { kind: 'group'; ids: number[] }
   | null;
 
+const DEINTERLACE = ['disable', 'discard', 'retro', 'blend', 'blend_2x', 'linear', 'linear_2x', 'yadif', 'yadif_2x'];
+const ITEM_TRANSITIONS = ['fade_transition', 'slide_transition', 'swipe_transition', 'wipe_transition', 'fade_to_color_transition'] as const;
+const LABEL_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'] as const;
 const BLEND = {
   mode: ['normal', 'additive', 'subtract', 'screen', 'multiply', 'lighten', 'darken'],
   method: ['default', 'srgb_off'],
@@ -80,7 +83,7 @@ export function SourcePanel() {
     const inGroup = { sceneId: group.sourceId, itemId: it.itemId };
     return [
       { label: t('sources.properties'), onSelect: () => editSource(it.sourceId), disabled: it.isScene },
-      { label: t('sources.filters'), onSelect: () => openFilters(it.sourceId), disabled: it.isScene },
+      { label: t('sources.filters'), onSelect: () => openFilters(it.sourceId) },
       { label: t('transform.edit'), onSelect: () => editTransform(group.sourceId, it.itemId) },
       { label: t('sources.rename'), onSelect: () => setDialog({ kind: 'rename', item: it, group }) },
       { label: t('sources.blend'), onSelect: () => setDialog({ kind: 'blend', item: it, group }) },
@@ -95,7 +98,7 @@ export function SourcePanel() {
     const at = { sceneId, itemId: it.itemId };
     return [
       { label: t('sources.properties'), onSelect: () => editSource(it.sourceId), disabled: it.isScene },
-      { label: t('sources.filters'), onSelect: () => openFilters(it.sourceId), disabled: it.isScene },
+      { label: t('sources.filters'), onSelect: () => openFilters(it.sourceId) },
       { label: t('transform.edit'), onSelect: () => editTransform(sceneId, it.itemId) },
       { label: t('sources.rename'), onSelect: () => setDialog({ kind: 'rename', item: it }) },
       { label: t('sources.duplicateRef'), onSelect: () => void run('source.duplicate', { sceneId, itemId: it.itemId, independent: false }), separator: true },
@@ -164,6 +167,14 @@ export function SourcePanel() {
         key={`${where}:${it.itemId}`}
         className={`source${group ? ' source--child' : ''}${it.visible ? '' : ' source--hidden'}${marked ? ' source--selected' : ''}`}
         tabIndex={0}
+        draggable={!group}
+        onDragStart={(e) => e.dataTransfer.setData('application/x-onframe-item', String(it.itemId))}
+        onDragOver={(e) => !group && e.dataTransfer.types.includes('application/x-onframe-item') && e.preventDefault()}
+        onDrop={(e) => {
+          const from = items.find((x) => String(x.itemId) === e.dataTransfer.getData('application/x-onframe-item'));
+          e.preventDefault();
+          if (from && !group && from.itemId !== it.itemId) move(from, items.indexOf(it));
+        }}
         onClick={(e) => {
           if (group) {
             setExtra([]);
@@ -186,7 +197,10 @@ export function SourcePanel() {
         }}
       >
         <div className="source__text">
-          <span className="source__name">{it.name}</span>
+          <span className="source__name">
+            {it.color && <span className={`color-dot color-dot--${it.color}`} data-testid="color-dot" aria-label={t(`item.color.${it.color}` as MessageKey)} />}
+            {it.name}
+          </span>
           <span className="source__type small muted">
             {it.isGroup ? t('sources.isGroup') : it.isScene ? t('sources.nestedScene') : it.typeName}
             {it.hasAudio && !it.isScene && !it.isGroup && (
@@ -296,6 +310,63 @@ export function SourcePanel() {
                   </select>
                 </label>
               ))}
+              {(['showTransition', 'hideTransition'] as const).map((key) => (
+                <label className="cfg-field" key={key}>
+                  <span className="cfg-field__label small muted">{t(`item.${key}`)}</span>
+                  <select data-testid={`item-${key}`} value={it[key] ?? ''} onChange={(e) => void run('source.setItemExtras', { sceneId: where, itemId: it.itemId, [key]: e.target.value })}>
+                    <option value="">{t('item.none')}</option>
+                    {ITEM_TRANSITIONS.map((v) => (
+                      <option key={v} value={v}>
+                        {t(`item.transition.${v}`)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+              {(it.showTransition || it.hideTransition) && (
+                <label className="cfg-field">
+                  <span className="cfg-field__label small muted">{t('item.duration')}</span>
+                  <select value={it.transitionMs} onChange={(e) => void run('source.setItemExtras', { sceneId: where, itemId: it.itemId, durationMs: Number(e.target.value) })}>
+                    {[...new Set([150, 300, 500, 1000, 2000, it.transitionMs ?? 300])].sort((a, b) => a - b).map((v) => (
+                      <option key={v} value={v}>
+                        {v} ms
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label className="cfg-field">
+                <span className="cfg-field__label small muted">{t('item.color')}</span>
+                <select data-testid="item-color" value={it.color ?? ''} onChange={(e) => void run('source.setItemExtras', { sceneId: where, itemId: it.itemId, color: e.target.value })}>
+                  <option value="">{t('item.none')}</option>
+                  {LABEL_COLORS.map((v) => (
+                    <option key={v} value={v}>
+                      {t(`item.color.${v}`)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {it.deinterlaceMode !== undefined && (
+                <>
+                  <label className="cfg-field">
+                    <span className="cfg-field__label small muted">{t('deinterlace.mode')}</span>
+                    <select data-testid="deinterlace-mode" value={it.deinterlaceMode} onChange={(e) => void run('source.setDeinterlace', { sourceId: it.sourceId, mode: e.target.value })}>
+                      {DEINTERLACE.map((v) => (
+                        <option key={v} value={v}>
+                          {v === 'disable' ? t('deinterlace.off') : v.replace('_2x', ' 2x')}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="cfg-field">
+                    <span className="cfg-field__label small muted">{t('deinterlace.order')}</span>
+                    <select value={it.deinterlaceFieldOrder} disabled={it.deinterlaceMode === 'disable'} onChange={(e) => void run('source.setDeinterlace', { sourceId: it.sourceId, fieldOrder: e.target.value })}>
+                      <option value="top">{t('deinterlace.top')}</option>
+                      <option value="bottom">{t('deinterlace.bottom')}</option>
+                    </select>
+                  </label>
+                </>
+              )}
             </div>
           </Dialog>
         );

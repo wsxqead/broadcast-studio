@@ -51,10 +51,54 @@ try {
   await sleep(500);
   const t1 = await transform();
   check('dragging in that window moves the item', t1.x - t0.x > 100 && t1.y - t0.y > 50, `${item.name} ${t0.width}x${t0.height} ${t0.x},${t0.y} -> ${t1.x},${t1.y}`);
+  const own = () => win(app.proc.pid, 'list').find((w) => /OnframePreviewWindow/.test(w.class));
+  const shown = own();
+  win(app.proc.pid, 'min', shown.hwnd);
+  await sleep(800);
+  await app.req('preview.detach', { detached: true });
+  await sleep(800);
+  const restored = own();
+  check('asking again brings a minimized preview window back', restored.rect[0] > -30000 && restored.rect[2] === shown.rect[2], JSON.stringify(restored.rect));
+
   await app.req('preview.detach', { detached: false });
   await sleep(1500);
   const back = await app.req('preview.setBounds', await where());
   check('it comes back to the same place', !back.detached && back.x === before.x && back.y === before.y && back.width === before.width && back.height === before.height, JSON.stringify(back));
+  // its own right-click menu: a Windows menu with the entries of the in-page one
+  await app.req('preview.detach', { detached: true });
+  await sleep(1200);
+  const first = (await app.req('scene.list')).scenes[0];
+  await app.req('scene.create', { name: 'blank' });
+  await app.req('scene.select', { sceneId: (await app.req('scene.list')).scenes.find((s) => s.name === 'blank').id });
+  await sleep(800);
+  await app.req('diag.previewInput', { kind: 'down', x: 100, y: 100, button: 2 });
+  await app.req('diag.previewInput', { kind: 'up', x: 100, y: 100, button: 2 });
+  await sleep(1000);
+  const all = win(app.proc.pid, 'list');
+  const popup = all.find((w) => w.class === '#32768');
+  check('a right click in that window opens a menu', !!popup, all.map((w) => w.class).join());
+  win(app.proc.pid, 'keys', own().hwnd, 40, 13); // down, enter: the first entry is the first scene
+  await sleep(1500);
+  check('choosing an entry does what it says', (await app.req('scene.list')).currentSceneId === first.id);
+
+  // moved and resized, it comes back there, also after a restart
+  win(app.proc.pid, 'move', own().hwnd, 300, 200, 720, 450);
+  await sleep(500);
+  const placed = own().rect;
+  await app.req('preview.detach', { detached: false });
+  await app.req('preview.detach', { detached: true });
+  await sleep(800);
+  check('it reopens where it was left', JSON.stringify(own().rect) === JSON.stringify(placed), `${placed} / ${own().rect}`);
+  await app.quit();
+  app = await launch(data, { args: ['--dev-template', '--dev-url', process.env.BS_DEV_URL] });
+  await sleep(2000);
+  await app.req('preview.setBounds', await where());
+  await app.req('preview.detach', { detached: true });
+  await sleep(1000);
+  check('also after a restart', JSON.stringify(own().rect) === JSON.stringify(placed), `${placed} / ${own().rect}`);
+  await app.req('preview.detach', { detached: false });
+  await sleep(500);
+
   for (let i = 0; i < 3; i++) {
     await app.req('preview.detach', { detached: true });
     await app.req('preview.detach', { detached: false });

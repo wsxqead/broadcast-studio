@@ -172,3 +172,14 @@
   --size-sync-input: 80px;
   --size-mixer-more: 22px;
 }
+
+/* Source color labels: the same in both themes (small dots beside a name, never text). */
+:root {
+  --label-red: #e5484d;
+  --label-orange: #f76b15;
+  --label-yellow: #ffd60a;
+  --label-green: #30a46c;
+  --label-blue: #3e8ef7;
+  --label-purple: #8e4ec6;
+  --label-gray: #8b8d98;
+}

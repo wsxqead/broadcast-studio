@@ -68,6 +68,11 @@ def main():
         u.SetWindowPos(h, 0, x, y, w, hh, 0x0004 | 0x0010)  # NOZORDER | NOACTIVATE
     elif cmd == "max":
         u.ShowWindow(h, 3)
+    elif cmd == "min":
+        u.ShowWindow(h, 6)  # SW_MINIMIZE
+    elif cmd == "keys":  # virtual keys to the window's thread (a popup menu reads them there)
+        for vk in args[1:]:
+            u.PostMessageW(h, 0x0100, int(vk), 0)
     elif cmd == "restore":
         u.ShowWindow(h, 9)
     elif cmd == "shot":

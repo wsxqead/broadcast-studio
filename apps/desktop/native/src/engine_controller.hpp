@@ -144,7 +144,7 @@ public:
 	SceneEditor &editor() { return editor_; }
 	// Studio mode (Phase 6.1): called on the main thread whenever studio mode or the Preview
 	// scene changes (the host shows the two-half preview window; source is borrowed, null = off).
-	using StudioViewFn = std::function<void(bool enabled, obs_source_t *preview_scene)>;
+	using StudioViewFn = std::function<void(bool enabled, obs_source_t *preview_scene, bool solo)>;
 	void set_studio_view(StudioViewFn fn) { view_fn_ = std::move(fn); }
 
 	// Shutdown support

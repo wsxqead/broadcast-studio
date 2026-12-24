@@ -1779,3 +1779,13 @@ textarea.ui-input {
 .source--child {
   margin-left: 16px;
 }
+
+/* Color labels of sources (WP2). */
+.color-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; }
+.color-dot--red { background: var(--label-red); }
+.color-dot--orange { background: var(--label-orange); }
+.color-dot--yellow { background: var(--label-yellow); }
+.color-dot--green { background: var(--label-green); }
+.color-dot--blue { background: var(--label-blue); }
+.color-dot--purple { background: var(--label-purple); }
+.color-dot--gray { background: var(--label-gray); }

@@ -69,6 +69,8 @@ public:
 	// WP1: main window placement (app settings, this PC only). get returns false when nothing was saved.
 	bool window_placement(RECT &normal, bool &maximized) const;
 	void set_window_placement(const RECT &normal, bool maximized);
+	bool preview_window(RECT &normal) const; // where the detached preview window was
+	void set_preview_window(const RECT &normal);
 
 private:
 	obs_data_t *snapshot() const; // caller releases

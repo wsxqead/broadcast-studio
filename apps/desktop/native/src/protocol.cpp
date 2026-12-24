@@ -17,14 +17,14 @@ const std::vector<std::string> &commands()
 		"app.getInfo",   "app.quit",          "engine.getState", "scene.list",      "scene.select",
 		"source.list",   "source.setVisible", "audio.list",      "audio.setVolume", "audio.setMuted",
 		"recording.start", "recording.stop",  "output.list",     "output.start",    "output.stop",
-		"output.startAll", "output.stopAll",  "preview.setBounds", "preview.detach", "diag.ping",
+		"output.startAll", "output.stopAll",  "preview.setBounds", "preview.detach", "preview.showMenu", "diag.ping",
 		"settings.get",     "settings.set",     "workspace.get",     "workspace.save",  "config.list",
 		"config.create",    "config.update",    "config.rename",     "config.duplicate", "config.delete",
 		"profile.apply",    "secret.set",       "secret.clear",      "config.export",   "config.import",
 		// Phase 5.2: scenes and sources
-		"scene.create",     "scene.remove",     "scene.rename",      "scene.duplicate", "scene.move",
+		"scene.create",     "scene.remove",     "scene.rename",      "scene.duplicate", "scene.move", "scene.createPortrait", "scene.linkPortrait", "scene.editPortrait",
 		"source.types",     "source.listAll",   "source.create",     "source.addExisting", "source.remove",
-		"source.rename",    "source.duplicate", "source.group", "source.ungroup", "source.moveToGroup", "source.removeFromGroup", "source.setBlend", "source.copy", "source.paste", "source.pasteTransform", "source.copyFilters", "source.pasteFilters", "source.setLocked",  "source.move",     "source.getProperties",
+		"source.rename",    "source.duplicate", "source.group", "source.ungroup", "source.moveToGroup", "source.removeFromGroup", "source.setBlend", "source.setDeinterlace", "source.setItemExtras", "source.missingFiles", "source.copy", "source.paste", "source.pasteTransform", "source.copyFilters", "source.pasteFilters", "source.setLocked",  "source.move",     "source.getProperties",
 		"source.setProperties", "source.pressButton", "dialog.openFile", "diag.log",
 		// Phase 5.3: preview editor
 		"editor.set",       "editor.select",    "editor.undo",       "editor.redo",     "source.getTransform",
@@ -66,7 +66,7 @@ const std::vector<std::string> &events()
 		"engine.ready",   "engine.error",           "engine.stats",        "scene.changed", "source.changed",
 		"audio.changed",  "audio.level",            "recording.stateChanged", "output.stateChanged",
 		"replay.stateChanged", "replay.saved", "recording.remuxed",
-		"output.stats",   "output.error",           "preview.pointer",     "preview.detached", "app.closeRequested",
+		"output.stats",   "output.error",           "preview.pointer",     "preview.detached", "preview.menu", "app.closeRequested",
 		"app.shutdown", "config.changed",         "editor.state",        "source.transformChanged",
 		"audio.devicesChanged", "filter.changed", "dock.changed",  "transition.changed", "hotkey.triggered",
 		"update.state", "panel.window"};

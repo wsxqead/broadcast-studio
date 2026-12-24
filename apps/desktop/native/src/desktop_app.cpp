@@ -26,6 +26,7 @@ constexpr wchar_t kClassName[] = L"BroadcastStudioMainWindow";
 constexpr UINT kInitEngineMessage = WM_APP + 10;
 constexpr UINT kRemoteMessage = WM_APP + 14; // external control -> UI thread
 constexpr UINT kFrontendMessage = WM_APP + 15;
+constexpr UINT kPreviewMenuMessage = WM_APP + 16;
 constexpr UINT kUpdateMessage = WM_APP + 13; // UpdateService worker -> UI thread
 constexpr UINT_PTR kTimerTick = 1;   // 100 ms: watchdog, state diff, animation
 constexpr UINT_PTR kTimerLevels = 2; // 50 ms: audio levels
@@ -266,7 +267,7 @@ void DesktopApp::init_engine()
 			engine_->editor().draw(v);
 		});
 		// Studio mode (Phase 6.1): the preview window shows Preview and Program side by side.
-		engine_->set_studio_view([this](bool enabled, obs_source_t *scene) { preview_.set_studio(enabled, scene); });
+		engine_->set_studio_view([this](bool enabled, obs_source_t *scene, bool solo) { preview_.set_studio(enabled, scene, solo); });
 		preview_.attach_display();
 	}
 	host_log::info("engine start %s in %llu ms", ok ? "ok" : "FAILED", GetTickCount64() - t0);
@@ -462,7 +463,13 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			};
 			if (detached) {
 				const std::wstring title = std::wstring(product::kDisplayNameW) + L" — 미리보기 / Preview";
-				ok = preview_.detach(hwnd_, title.c_str(), [report]() { report(false); });
+				preview_.on_window_left([this](const RECT &r) {
+					if (config_)
+						config_->set_preview_window(r);
+				});
+				RECT saved{};
+				const bool has = config_ && config_->preview_window(saved);
+				ok = preview_.detach(hwnd_, title.c_str(), [report]() { report(false); }, has ? &saved : nullptr);
 				if (!ok)
 					err = {"rejected", "the preview window could not be opened"};
 			} else {
@@ -476,6 +483,18 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 				obs_data_set_int(result, "width", b.right - b.left);
 				obs_data_set_int(result, "height", b.bottom - b.top);
 			}
+		}
+	} else if (req.cmd == "preview.showMenu") {
+		// The detached window has no page to draw a menu in: the UI describes it, Windows shows it. Shown from
+		// a posted message, because a menu runs its own message loop and this is inside a WebView2 event.
+		OBSDataArrayAutoRelease items = obs_data_get_array(req.params, "items");
+		const size_t count = obs_data_array_count(items);
+		if (!(ok = preview_.detached() && count > 0 && count <= 200)) {
+			err = {"rejected", "the preview is not in its own window"};
+		} else {
+			menu_items_ = items.Get();
+			PostMessageW(hwnd_, kPreviewMenuMessage, 0, 0);
+			result = obs_data_create();
 		}
 	} else if (req.cmd == "app.quit") {
 		bool confirmed = false;
@@ -1151,6 +1170,46 @@ bool DesktopApp::restore_window_placement()
 	return maximized;
 }
 
+void DesktopApp::show_preview_menu()
+{
+	const OBSDataArray items = menu_items_;
+	menu_items_ = nullptr;
+	const HWND owner = preview_.window();
+	if (!items || !owner || menu_open_ || shutting_down_)
+		return;
+	HMENU menu = CreatePopupMenu();
+	const size_t count = obs_data_array_count(items);
+	for (size_t i = 0; i < count; ++i) {
+		OBSDataAutoRelease it = obs_data_array_item(items, i);
+		if (obs_data_get_bool(it, "separator"))
+			AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+		const char *label = obs_data_get_string(it, "label");
+		std::wstring text(MultiByteToWideChar(CP_UTF8, 0, label, -1, nullptr, 0), L'\0');
+		MultiByteToWideChar(CP_UTF8, 0, label, -1, text.data(), static_cast<int>(text.size()));
+		for (size_t at = 0; (at = text.find(L'&', at)) != std::wstring::npos; at += 2)
+			text.insert(at, 1, L'&'); // a name with "&" is not a mnemonic
+		AppendMenuW(menu,
+			    MF_STRING | (obs_data_get_bool(it, "checked") ? MF_CHECKED : 0) |
+				    (obs_data_get_bool(it, "disabled") ? MF_GRAYED : 0),
+			    i + 1, text.c_str());
+	}
+	POINT at{};
+	GetCursorPos(&at);
+	SetForegroundWindow(owner);
+	menu_open_ = true;
+	const UINT picked = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, nullptr));
+	menu_open_ = false;
+	DestroyMenu(menu);
+	if (!picked || picked > count || shutting_down_)
+		return;
+	OBSDataAutoRelease it = obs_data_array_item(items, picked - 1);
+	if (obs_data_get_bool(it, "front"))
+		SetForegroundWindow(hwnd_); // it opens a dialog in the main window
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_string(d, "id", obs_data_get_string(it, "id"));
+	emit("preview.menu", d);
+}
+
 void DesktopApp::save_window_placement()
 {
 	WINDOWPLACEMENT wp = {sizeof(wp)};
@@ -1164,6 +1223,8 @@ void DesktopApp::begin_shutdown()
 {
 	shutting_down_ = true;
 	save_window_placement();
+	if (RECT r{}; config_ && preview_.window_rect(r))
+		config_->set_preview_window(r);
 	web_.stop_retries();
 	if (remote_)
 		remote_->stop(); // no new command from outside while closing
@@ -1256,6 +1317,9 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		emit("update.state", st);
 		return 0;
 	}
+	case kPreviewMenuMessage:
+		show_preview_menu();
+		return 0;
 	case kFrontendMessage:
 		if (frontend_)
 			frontend_->process();

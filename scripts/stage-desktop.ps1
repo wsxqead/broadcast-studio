@@ -4,6 +4,9 @@
 #   <Dest>\ui        built React UI (npm run build)
 #   <Dest>\assets    test pattern, tone, local browser test page
 #   <Dest>\servers   localhost-only MediaMTX configs, <Dest>\tools  scripts
+# Nothing in <Dest> is touched while a program from it is running. Everything is built in <Dest>.next and
+# checked with --selftest first; only then are the old folders renamed away and the new ones moved in.
+# Recordings, logs and settings in <Dest> are never replaced.
 # Paths come from tests/harness/local.env.ps1 and CMakeUserPresets.json (git-ignored).
 # Usage: stage-desktop.ps1 -Dest <folder> [-SkipUiBuild] [-Copy]
 param(
@@ -14,6 +17,24 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repo 'tests\harness\harness-env.ps1')
+
+function Get-ProgramsUsing([string]$Folder) {
+	$prefix = [IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\'
+	@(Get-CimInstance Win32_Process | Where-Object {
+			$_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+		})
+}
+function Assert-NotRunning([string]$Folder) {
+	$running = Get-ProgramsUsing $Folder
+	if ($running) {
+		throw ("not updated, a program is running from $Folder : " +
+			(($running | ForEach-Object { "$($_.Name) (pid $($_.ProcessId))" }) -join ', ') + '. Close it and run this again.')
+	}
+}
+Assert-NotRunning ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dest))
+$final = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dest).TrimEnd('\') # relative to $PWD
+$Dest = "$final.next"
+if (Test-Path $Dest) { Remove-Item -Recurse -Force $Dest }
 
 $preset = Get-Content (Join-Path $repo 'CMakeUserPresets.json') -Raw | ConvertFrom-Json
 $binaryDir = $preset.configurePresets[0].binaryDir
@@ -74,4 +95,49 @@ foreach ($i in 0, 1, 2) {
 	$text = $base -replace 'rtmpAddress: 127\.0\.0\.1:1935', "rtmpAddress: 127.0.0.1:$(1935 + $i)" -replace 'apiAddress: 127\.0\.0\.1:9997', "apiAddress: 127.0.0.1:$(9997 - 10 * $i)"
 	[IO.File]::WriteAllText((Join-Path $dir 'mediamtx.yml'), $text, $utf8)
 }
-"desktop folder ready: $Dest"
+# The new folder must start and pass its own checks before it replaces anything.
+$check = Start-Process -FilePath (Join-Path $Dest 'runtime\bin\64bit\broadcast-studio-desktop.exe') -Wait -PassThru -ArgumentList @(
+	'--selftest', ('"{0}"' -f (Join-Path $repo 'apps\desktop\protocol\protocol.json')), '--log', ('"{0}"' -f (Join-Path $Dest 'logs\stage-selftest.log')))
+if ($check.ExitCode -ne 0) { throw "not updated: the new build failed its self test (exit $($check.ExitCode)); it is left in $Dest" }
+
+Assert-NotRunning $final # it may have been started while the new folder was built
+New-Item -ItemType Directory -Force $final, (Join-Path $final 'logs'), (Join-Path $final 'recordings') | Out-Null
+$moved = @()
+foreach ($name in 'runtime', 'ui') { # left by a run that was cut off
+	$old = Join-Path $final "$name.old"
+	if (-not (Test-Path $old)) { continue }
+	if (Test-Path (Join-Path $final $name)) { Remove-Item -Recurse -Force $old }
+	else { Rename-Item $old $name }
+}
+try {
+	foreach ($name in 'runtime', 'ui') {
+		$target = Join-Path $final $name
+		if (Test-Path $target) {
+			Rename-Item $target "$name.old" # fails as a whole when a file in it is in use
+			$moved += $name
+		}
+		Move-Item (Join-Path $Dest $name) $target
+	}
+} catch {
+	foreach ($name in $moved) { # put the old folders back
+		$target = Join-Path $final $name
+		if (Test-Path $target) { Remove-Item -Recurse -Force $target }
+		Rename-Item (Join-Path $final "$name.old") $name
+	}
+	throw "not updated, the old folder is kept: $_"
+}
+# Plugin settings and the browser source's profile (cookies, sign-ins) live under runtime\config: keep them.
+$kept = Join-Path $final 'runtime.old\config'
+if (Test-Path $kept) {
+	$config = Join-Path $final 'runtime\config'
+	if (Test-Path $config) { Remove-Item -Recurse -Force $config } # only what the self test of the new build wrote
+	Move-Item $kept $config
+}
+foreach ($name in $moved) { Remove-Item -Recurse -Force (Join-Path $final "$name.old") }
+foreach ($name in 'assets', 'servers', 'tools') {
+	New-Item -ItemType Directory -Force (Join-Path $final $name) | Out-Null
+	Copy-Item (Join-Path $Dest "$name\*") (Join-Path $final $name) -Recurse -Force
+}
+Get-ChildItem $Dest -File | Copy-Item -Destination $final -Force
+Remove-Item -Recurse -Force $Dest
+"desktop folder ready: $final"

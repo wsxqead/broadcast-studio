@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -101,6 +102,14 @@ def main():
         run(label, [BASH, H.replace("\\", "/") + "/run-ui-test.sh", name, str(mode), work],
             {"EXTRA_ARGS": extra, "PURGE_AFTER": "1" if purge else "0"}, (work, f"{name}-{mode}.log"))
 
+    # A dev server someone else started could stop in the middle of the run, leaving every UI test
+    # waiting for a page that never loads.
+    try:
+        urllib.request.urlopen("http://127.0.0.1:5173/", timeout=2)
+        sys.exit("port 5173 is in use: stop the other UI dev server first")
+    except (urllib.error.URLError, OSError):
+        pass
+
     vite = subprocess.Popen("npm run dev", cwd=UI, shell=True, env=env, stdout=open(run_dir + "/vite.log", "w"),
                             stderr=subprocess.STDOUT)
     try:
@@ -161,7 +170,7 @@ def main():
     run("integration-1", ["py", "-I", f"{H}\\run-integration.py", "--mode", "1", "--work", work], work=(work, "*.log"))
     for name in ("effects", "encoders", "instances", "sources", "recording", "ui", "verify", "verify-update",
                  "stinger-cases", "stinger", "network", "transition-swap", "vst", "services", "scripts", "devices",
-                 "websocket", "frontend", "plugins", "vcam", "features", "vertical", "record-formats"):
+                 "websocket", "frontend", "plugins", "vcam", "features", "vertical", "portrait-scene", "scene-filters", "item-extras", "record-formats"):
         extra = {}
         if name == "verify-update":
             if not os.environ.get("BS_INSTALLED"):

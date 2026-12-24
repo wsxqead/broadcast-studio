@@ -82,6 +82,7 @@ EngineController::~EngineController()
 bool EngineController::start(const EngineConfig &config, const ContentSpec &content)
 {
 	config_ = config;
+	canvases_.composed = [this]() { return scenes_.portrait_for_program(); };
 	encoders_.canvas_video = [this](const EncoderProfile &p) { return canvases_.video(p); };
 	encoders_.canvas_bound = [this](const EncoderProfile &p, obs_encoder_t *e) { canvases_.bound(p, e); };
 	editor_.set_layout_callback([this]() { emit_scene_changed(); }); // after undo/redo of group and blend steps
@@ -159,7 +160,7 @@ std::string EngineController::unresolve_path(const std::string &value) const
 void EngineController::clear_content()
 {
 	if (view_fn_)
-		view_fn_(false, nullptr); // the preview window must not hold the Preview scene any more
+		view_fn_(false, nullptr, false); // the preview window must not hold the Preview scene any more
 	editor_.reset(); // selection, history and the weak scene reference go with the content
 	mixer_.release_all();
 	global_.release_all(); // channels 1/3 released before the scenes (channel 0)
@@ -403,10 +404,11 @@ bool EngineController::mutates_collection(const std::string &cmd)
 {
 	static const char *const kCmds[] = {"scene.select",     "source.setVisible", "audio.setVolume",   "audio.setMuted",
 					    "scene.create",     "scene.remove",      "scene.rename",      "scene.duplicate",
+					    "scene.createPortrait", "scene.linkPortrait",
 					    "scene.move",       "source.create",     "source.addExisting", "source.remove",
 					    "source.rename",    "source.duplicate",  "source.setLocked",  "source.move",
 					    "source.group",     "source.ungroup",    "source.moveToGroup", "source.removeFromGroup",
-					    "source.setBlend",  "source.paste",      "source.pasteTransform", "source.pasteFilters",
+					    "source.setBlend",  "source.setDeinterlace", "source.setItemExtras", "source.paste",      "source.pasteTransform", "source.pasteFilters",
 					    "source.setProperties", "source.setTransform", "source.transformAction",
 					    "editor.undo",      "editor.redo",       "audio.setAdvanced", "filter.add",
 					    "filter.remove",    "filter.update",     "transition.set",
@@ -439,9 +441,14 @@ obs_data_t *EngineController::scenes_json() const
 		obs_data_t *it = obs_data_create();
 		obs_data_set_string(it, "id", s.id.c_str());
 		obs_data_set_string(it, "name", s.name.c_str());
+		if (s.portrait)
+			obs_data_set_bool(it, "portrait", true);
+		if (!s.portrait_id.empty())
+			obs_data_set_string(it, "portraitSceneId", s.portrait_id.c_str());
 		list.emplace_back(it);
 	}
 	set_array(d, "scenes", list);
+	obs_data_set_string(d, "editPortraitSceneId", scenes_.portrait_edit_id().c_str());
 	obs_data_set_string(d, "currentSceneId", scenes_.current_scene_id().c_str());
 	OBSDataAutoRelease studio = studio_json();
 	obs_data_set_obj(d, "studio", studio);
@@ -479,8 +486,13 @@ void EngineController::sync_studio_view()
 {
 	if (!view_fn_)
 		return;
+	// Editing a portrait scene takes the whole preview, studio mode or not.
+	if (!scenes_.portrait_edit_id().empty()) {
+		view_fn_(false, scenes_.source(scenes_.portrait_edit_id()), true);
+		return;
+	}
 	obs_source_t *preview = scenes_.studio() ? scenes_.source(scenes_.preview_scene_id()) : nullptr;
-	view_fn_(scenes_.studio(), preview);
+	view_fn_(scenes_.studio(), preview, false);
 }
 
 bool EngineController::handle_studio_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
@@ -566,6 +578,14 @@ static obs_data_t *item_json(const SceneItemInfo &i)
 	obs_data_set_string(it, "blendMode", i.blend_mode.c_str());
 	obs_data_set_string(it, "blendMethod", i.blend_method.c_str());
 	obs_data_set_string(it, "scaleFilter", i.scale_filter.c_str());
+	if (!i.deinterlace_mode.empty()) {
+		obs_data_set_string(it, "deinterlaceMode", i.deinterlace_mode.c_str());
+		obs_data_set_string(it, "deinterlaceFieldOrder", i.deinterlace_order.c_str());
+	}
+	obs_data_set_string(it, "showTransition", i.show_transition.c_str());
+	obs_data_set_string(it, "hideTransition", i.hide_transition.c_str());
+	obs_data_set_int(it, "transitionMs", i.transition_ms);
+	obs_data_set_string(it, "color", i.color.c_str());
 	obs_data_set_int(it, "uses", i.uses);
 	obs_data_set_int(it, "width", i.width);
 	obs_data_set_int(it, "height", i.height);
@@ -839,6 +859,11 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		if (!scenes_.has_scene(id)) {
 			err = {"not_found", "no such scene"};
 			return false;
+		}
+		if (!scenes_.is_portrait(id)) {
+			CatalogError ce;
+			scenes_.edit_portrait({}, ce);
+			sync_studio_view();
 		}
 		if (scenes_.studio()) {
 			// Studio mode (Phase 6.1): a scene chosen in the list is prepared in Preview;
@@ -1193,6 +1218,28 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 			return failed();
 		return done();
 	}
+	if (c == "scene.createPortrait") {
+		if (!need_scene() || !protocol::get_string(p, "name", name, err, kName))
+			return false;
+		std::string id;
+		if (!scenes_.create_portrait(scene, name, id, ce))
+			return failed();
+		obs_data_t *r = obs_data_create();
+		obs_data_set_string(r, "sceneId", id.c_str());
+		return done(r);
+	}
+	if (c == "scene.linkPortrait") {
+		if (!need_scene())
+			return false;
+		if (!scenes_.link_portrait(scene, obs_data_get_string(p, "portraitSceneId"), ce))
+			return failed();
+		return done();
+	}
+	if (c == "scene.editPortrait") {
+		if (!scenes_.edit_portrait(obs_data_get_string(p, "sceneId"), ce))
+			return failed();
+		return done();
+	}
 	if (c == "scene.duplicate") {
 		if (!need_scene() || !protocol::get_string(p, "name", name, err, kName))
 			return false;
@@ -1407,6 +1454,35 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 		editor_.record_blend(scene, item, before, editor_.blend_of(scene, item));
 		return done();
 	}
+	if (c == "source.setDeinterlace") {
+		if (!protocol::get_string(p, "sourceId", source, err) ||
+		    !scenes_.set_deinterlace(source, obs_data_get_string(p, "mode"), obs_data_get_string(p, "fieldOrder"), ce))
+			return err.code.empty() ? failed() : false;
+		return done();
+	}
+	if (c == "source.missingFiles") {
+		std::vector<OBSDataAutoRelease> list;
+		for (const auto &m : scenes_.missing_files()) {
+			obs_data_t *it = obs_data_create();
+			obs_data_set_string(it, "sourceId", m.source_id.c_str());
+			obs_data_set_string(it, "sourceName", m.source_name.c_str());
+			obs_data_set_string(it, "property", m.property.c_str());
+			obs_data_set_string(it, "path", m.path.c_str());
+			obs_data_set_string(it, "filter", m.filter.c_str());
+			obs_data_set_bool(it, "folder", m.folder);
+			list.emplace_back(it);
+		}
+		result = obs_data_create();
+		set_array(result, "items", list);
+		return true;
+	}
+	if (c == "source.setItemExtras") {
+		if (!need_item())
+			return false;
+		if (!scenes_.set_item_extras(scene, item, p, ce))
+			return failed();
+		return done();
+	}
 	if (c == "source.copy") {
 		if (!need_item())
 			return false;
@@ -1555,10 +1631,7 @@ bool EngineController::handle_filter_command(const protocol::Request &req, OBSDa
 		err = {"not_found", "not_found|source"};
 		return false;
 	}
-	if (obs_source_get_type(src) == OBS_SOURCE_TYPE_SCENE) {
-		err = {"rejected", "not_applicable|scene"};
-		return false;
-	}
+	// Scenes and groups take video filters like any video source.
 	const bool has_audio = (obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO) != 0;
 	const auto filter_list = [&]() {
 		obs_data_t *d = obs_data_create();

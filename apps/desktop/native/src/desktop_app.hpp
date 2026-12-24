@@ -83,6 +83,9 @@ private:
 	void begin_shutdown();
 	bool restore_window_placement(); // WP1
 	void save_window_placement();
+	void show_preview_menu();
+	OBSDataArray menu_items_;
+	bool menu_open_ = false;
 	void update_sleep_block(); // WP1: no sleep while streaming/recording
 	bool sleep_blocked_ = false;
 	void tick_shutdown();

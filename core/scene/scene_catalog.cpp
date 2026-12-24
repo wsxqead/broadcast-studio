@@ -205,6 +205,7 @@ CatalogError make_error(const char *code, const std::string &reason, const std::
 }
 
 // The names OBS stores in scene collections, in the order of the libobs enums (obs.h).
+constexpr const char *kDeinterlaceModes[] = {"disable", "discard", "retro", "blend", "blend_2x", "linear", "linear_2x", "yadif", "yadif_2x"};
 constexpr const char *kBlendModes[] = {"normal", "additive", "subtract", "screen", "multiply", "lighten", "darken"};
 constexpr const char *kBlendMethods[] = {"default", "srgb_off"};
 constexpr const char *kScaleFilters[] = {"disable", "point", "bicubic", "bilinear", "lanczos", "area"};
@@ -223,6 +224,55 @@ template<size_t N> const char *name_of(const char *const (&names)[N], int i)
 }
 
 // Item state that is not the source: transform, crop, visibility, lock, our private flags.
+namespace {
+// Transitions of an item being shown or hidden (OBS "show/hide transition"): private sources of the item.
+constexpr const char *kItemTransitions[] = {"fade_transition", "slide_transition", "swipe_transition", "wipe_transition",
+					    "fade_to_color_transition"};
+constexpr const char *kLabelColors[] = {"red", "orange", "yellow", "green", "blue", "purple", "gray"};
+
+void set_transition_of(obs_sceneitem_t *item, bool show, const char *type, long long ms)
+{
+	if (index_of(kItemTransitions, type) < 0) {
+		obs_sceneitem_set_transition(item, show, nullptr);
+		return;
+	}
+	obs_source_t *now = obs_sceneitem_get_transition(item, show);
+	if (!now || std::strcmp(obs_source_get_id(now), type) != 0) {
+		OBSSourceAutoRelease made = obs_source_create_private(type, show ? "show transition" : "hide transition", nullptr);
+		if (!made)
+			return;
+		obs_sceneitem_set_transition(item, show, made);
+	}
+	obs_sceneitem_set_transition_duration(item, show, static_cast<uint32_t>(std::clamp<long long>(ms, 50, 5000)));
+}
+
+void save_item_extras(obs_sceneitem_t *item, obs_data_t *d)
+{
+	for (const bool show : {true, false})
+		if (obs_source_t *t = obs_sceneitem_get_transition(item, show)) {
+			OBSDataAutoRelease o = obs_data_create();
+			obs_data_set_string(o, "type", obs_source_get_id(t));
+			obs_data_set_int(o, "durationMs", obs_sceneitem_get_transition_duration(item, show));
+			obs_data_set_obj(d, show ? "showTransition" : "hideTransition", o);
+		}
+	OBSDataAutoRelease p = obs_sceneitem_get_private_settings(item);
+	if (const char *color = obs_data_get_string(p, "color"); index_of(kLabelColors, color) >= 0)
+		obs_data_set_string(d, "color", color);
+}
+
+void load_item_extras(obs_sceneitem_t *item, obs_data_t *d)
+{
+	// Only what the data names: an older document, an undo step or a pasted transform leaves the rest alone.
+	for (const bool show : {true, false})
+		if (OBSDataAutoRelease o = obs_data_get_obj(d, show ? "showTransition" : "hideTransition"); o)
+			set_transition_of(item, show, obs_data_get_string(o, "type"), obs_data_get_int(o, "durationMs"));
+	if (const char *color = obs_data_get_string(d, "color"); index_of(kLabelColors, color) >= 0) {
+		OBSDataAutoRelease p = obs_sceneitem_get_private_settings(item);
+		obs_data_set_string(p, "color", color);
+	}
+}
+} // namespace
+
 void copy_item_state(obs_sceneitem_t *from, obs_sceneitem_t *to)
 {
 	obs_transform_info info;
@@ -239,6 +289,9 @@ void copy_item_state(obs_sceneitem_t *from, obs_sceneitem_t *to)
 	OBSDataAutoRelease a = obs_sceneitem_get_private_settings(from);
 	OBSDataAutoRelease b = obs_sceneitem_get_private_settings(to);
 	obs_data_set_string(b, "animate", obs_data_get_string(a, "animate"));
+	OBSDataAutoRelease extras = obs_data_create();
+	save_item_extras(from, extras);
+	load_item_extras(to, extras);
 }
 
 void load_item_state(obs_sceneitem_t *item, obs_data_t *d)
@@ -290,6 +343,7 @@ void load_item_state(obs_sceneitem_t *item, obs_data_t *d)
 		OBSDataAutoRelease p = obs_sceneitem_get_private_settings(item);
 		obs_data_set_string(p, "animate", animate);
 	}
+	load_item_extras(item, d);
 }
 
 obs_data_t *save_item(obs_sceneitem_t *item, const std::string &source_id)
@@ -320,6 +374,7 @@ obs_data_t *save_item(obs_sceneitem_t *item, const std::string &source_id)
 	obs_data_set_bool(d, "visible", obs_sceneitem_visible(item));
 	obs_data_set_bool(d, "locked", obs_sceneitem_locked(item));
 	obs_data_set_string(d, "blendMode", name_of(kBlendModes, obs_sceneitem_get_blending_mode(item)));
+	save_item_extras(item, d);
 	obs_data_set_string(d, "blendMethod", name_of(kBlendMethods, obs_sceneitem_get_blending_method(item)));
 	obs_data_set_string(d, "scaleFilter", name_of(kScaleFilters, obs_sceneitem_get_scale_filter(item)));
 	OBSDataAutoRelease p = obs_sceneitem_get_private_settings(item);
@@ -575,6 +630,11 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 		}
 		OBSDataArrayAutoRelease filters = obs_data_get_array(s, "filters");
 		source_filters::load_filters(src, filters);
+		if (const long long mode = obs_data_get_int(s, "deinterlaceMode"); mode > 0 && mode <= OBS_DEINTERLACE_MODE_YADIF_2X) {
+			obs_source_set_deinterlace_mode(src, static_cast<obs_deinterlace_mode>(mode));
+			obs_source_set_deinterlace_field_order(src, obs_data_get_int(s, "deinterlaceFieldOrder") == 1 ? OBS_DEINTERLACE_FIELD_ORDER_BOTTOM
+														: OBS_DEINTERLACE_FIELD_ORDER_TOP);
+		}
 		inputs_.push_back({id, src.Get()});
 	}
 	// Scenes first (empty), then items: a scene may show another scene.
@@ -606,6 +666,13 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 		Scene e{sid, scene};      // OBSScene copy adds a reference...
 		obs_scene_release(scene); // ...so drop the one from create
 		scenes_.push_back(std::move(e));
+		if (obs_data_get_bool(sc, "portrait")) {
+			const uint32_t pw = static_cast<uint32_t>(std::clamp<long long>(obs_data_get_int(sc, "width"), 2, 8192));
+			const uint32_t ph = static_cast<uint32_t>(std::clamp<long long>(obs_data_get_int(sc, "height"), 2, 8192));
+			make_portrait(scene, pw, ph);
+			scenes_.back().portrait = true;
+		}
+		scenes_.back().portrait_id = obs_data_get_string(sc, "portraitSceneId");
 	}
 	// Groups exist before any item refers to them; their own items come first.
 	OBSDataArrayAutoRelease grps = obs_data_get_array(collection, "groups");
@@ -624,6 +691,9 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 		const std::string gid = obs_data_get_string(g, "id");
 		obs_scene_t *group = is_group_id(gid) ? find(gid) : nullptr;
 		OBSDataArrayAutoRelease items = obs_data_get_array(g, "items");
+		OBSDataArrayAutoRelease filters = obs_data_get_array(g, "filters");
+		if (group)
+			source_filters::load_filters(obs_scene_get_source(group), filters);
 		for (size_t j = 0; group && j < obs_data_array_count(items); ++j) {
 			OBSDataAutoRelease it = obs_data_array_item(items, j);
 			const std::string ref = obs_data_get_string(it, "source");
@@ -642,6 +712,8 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 		obs_scene_t *scene = sid.empty() ? nullptr : find(sid);
 		if (!scene)
 			continue;
+		OBSDataArrayAutoRelease filters = obs_data_get_array(sc, "filters");
+		source_filters::load_filters(obs_scene_get_source(scene), filters);
 		OBSDataArrayAutoRelease items = obs_data_get_array(sc, "items");
 		for (size_t j = 0; j < obs_data_array_count(items); ++j) {
 			OBSDataAutoRelease it = obs_data_array_item(items, j);
@@ -682,6 +754,16 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 	return !scenes_.empty();
 }
 
+namespace {
+void save_scene_filters(obs_source_t *scene, obs_data_t *s)
+{
+	if (obs_source_filter_count(scene) == 0)
+		return;
+	OBSDataArrayAutoRelease filters = source_filters::save_filters(scene);
+	obs_data_set_array(s, "filters", filters);
+}
+} // namespace
+
 obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 {
 	obs_data_t *d = obs_data_create();
@@ -705,6 +787,10 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 			OBSDataAutoRelease adv = audio_source::to_json(audio_source::read(in.source));
 			obs_data_set_obj(s, "audio", adv);
 		}
+		if (const obs_deinterlace_mode mode = obs_source_get_deinterlace_mode(in.source); mode != OBS_DEINTERLACE_MODE_DISABLE) {
+			obs_data_set_int(s, "deinterlaceMode", mode);
+			obs_data_set_int(s, "deinterlaceFieldOrder", obs_source_get_deinterlace_field_order(in.source));
+		}
 		if (obs_source_filter_count(in.source) > 0) {
 			OBSDataArrayAutoRelease filters = source_filters::save_filters(in.source);
 			obs_data_set_array(s, "filters", filters);
@@ -726,6 +812,14 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 			obs_data_array_push_back(items, item);
 		}
 		obs_data_set_array(s, "items", items);
+		save_scene_filters(obs_scene_get_source(e.scene), s);
+		if (e.portrait) {
+			obs_data_set_bool(s, "portrait", true);
+			obs_data_set_int(s, "width", obs_source_get_width(obs_scene_get_source(e.scene)));
+			obs_data_set_int(s, "height", obs_source_get_height(obs_scene_get_source(e.scene)));
+		}
+		if (!e.portrait_id.empty())
+			obs_data_set_string(s, "portraitSceneId", e.portrait_id.c_str());
 		obs_data_array_push_back(scs, s);
 	}
 	obs_data_set_array(d, "scenes", scs);
@@ -743,6 +837,7 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 			obs_data_array_push_back(items, item);
 		}
 		obs_data_set_array(s, "items", items);
+		save_scene_filters(obs_scene_get_source(e.scene), s);
 		obs_data_array_push_back(grps, s);
 	}
 	obs_data_set_array(d, "groups", grps);
@@ -789,6 +884,11 @@ bool SceneCatalog::attach_output()
 	connect_transition(true);
 	// The document's current scene is shown at once (no transition from the first scene).
 	const Scene *start = &scenes_.front();
+	for (const auto &e : scenes_) // Program never starts on a portrait scene
+		if (!e.portrait) {
+			start = &e;
+			break;
+		}
 	for (const auto &e : scenes_)
 		if (e.id == loaded_current_)
 			start = &e;
@@ -975,7 +1075,9 @@ bool SceneCatalog::set_studio(bool enabled)
 		for (size_t i = 0; i < scenes_.size(); ++i)
 			if (scenes_[i].id == program)
 				at = i;
-		pick = scenes_[(at + 1) % scenes_.size()].id;
+		for (size_t i = 1; i < scenes_.size() && pick.empty(); ++i)
+			if (const Scene &other = scenes_[(at + i) % scenes_.size()]; !other.portrait)
+				pick = other.id;
 	}
 	if (pick.empty())
 		pick = program;
@@ -996,7 +1098,7 @@ bool SceneCatalog::set_preview(const std::string &id, CatalogError &err)
 		err = make_error("rejected", "studio_off");
 		return false;
 	}
-	if (!find(id)) {
+	if (!find(id) || is_portrait(id)) {
 		err = make_error("not_found", "not_found", "scene");
 		return false;
 	}
@@ -1111,7 +1213,7 @@ std::vector<SceneInfo> SceneCatalog::scenes() const
 {
 	std::vector<SceneInfo> out;
 	for (const auto &e : scenes_)
-		out.push_back({e.id, obs_source_get_name(obs_scene_get_source(e.scene))});
+		out.push_back({e.id, obs_source_get_name(obs_scene_get_source(e.scene)), e.portrait, e.portrait_id});
 	return out;
 }
 
@@ -1131,7 +1233,7 @@ std::string SceneCatalog::current_scene_id() const
 bool SceneCatalog::select(const std::string &id)
 {
 	obs_scene_t *scene = find(id);
-	if (!scene || !transition_ || is_group_id(id))
+	if (!scene || !transition_ || is_group_id(id) || is_portrait(id))
 		return false;
 	if (transitioning_.load()) {
 		// Repeated input during a transition: no restart (libobs would jump the
@@ -1172,7 +1274,7 @@ bool SceneCatalog::remove_scene(const std::string &id, std::vector<std::string> 
 		err = make_error("not_found", "not_found", "scene");
 		return false;
 	}
-	if (scenes_.size() <= 1) {
+	if (!it->portrait && std::count_if(scenes_.begin(), scenes_.end(), [](const Scene &e) { return !e.portrait; }) <= 1) {
 		err = make_error("rejected", "last_scene");
 		return false;
 	}
@@ -1192,6 +1294,10 @@ bool SceneCatalog::remove_scene(const std::string &id, std::vector<std::string> 
 		err = make_error("rejected", "scene_in_use", users);
 		return false;
 	}
+	if (portrait_edit_ == id) {
+		CatalogError ignore;
+		edit_portrait({}, ignore);
+	}
 	if (pending_ == id)
 		pending_.clear();
 	if (transition_ && transitioning_.load()) {
@@ -1206,7 +1312,14 @@ bool SceneCatalog::remove_scene(const std::string &id, std::vector<std::string> 
 	if (current_scene_id() == id && transition_) {
 		// Cut (no fade) to a neighbour: a fade would still show the removed scene.
 		const size_t pos = static_cast<size_t>(it - scenes_.begin());
-		const Scene &next = scenes_[pos + 1 < scenes_.size() ? pos + 1 : pos - 1];
+		size_t pick = pos;
+		for (size_t i = pos + 1; i < scenes_.size() && pick == pos; ++i)
+			if (!scenes_[i].portrait)
+				pick = i;
+		for (size_t i = pos; i-- > 0 && pick == pos;)
+			if (!scenes_[i].portrait)
+				pick = i;
+		const Scene &next = scenes_[pick];
 		obs_transition_set(transition_, obs_scene_get_source(next.scene));
 		current_ = next.id;
 	}
@@ -1224,6 +1337,9 @@ bool SceneCatalog::remove_scene(const std::string &id, std::vector<std::string> 
 		candidates.push_back(obs_sceneitem_get_source(item));
 	OBSScene keep = it->scene; // alive until the orphan check below is done
 	scenes_.erase(it);
+	for (auto &e : scenes_)
+		if (e.portrait_id == id)
+			e.portrait_id.clear();
 	obs_source_remove(scene_source); // D-18
 	remove_orphans(candidates, removed_sources);
 	keep = nullptr;
@@ -1241,6 +1357,18 @@ bool SceneCatalog::duplicate_scene(const std::string &id, const std::string &nam
 	if (!create_scene(name, out_id, err))
 		return false;
 	obs_scene_t *to = find(out_id);
+	const auto original = std::find_if(scenes_.begin(), scenes_.end(), [&](const Scene &e) { return e.id == id; });
+	if (original->portrait) {
+		obs_source_t *src_source = obs_scene_get_source(from);
+		make_portrait(to, obs_source_get_width(src_source), obs_source_get_height(src_source));
+		scenes_.back().portrait = true;
+	} else {
+		scenes_.back().portrait_id = original->portrait_id;
+	}
+	{
+		OBSDataArrayAutoRelease filters = source_filters::save_filters(obs_scene_get_source(from));
+		source_filters::load_filters(obs_scene_get_source(to), filters);
+	}
 	// Same sources (shared), same item state; the copy goes right after the original.
 	for (obs_sceneitem_t *item : list_items(from)) {
 		obs_sceneitem_t *copy = obs_scene_add(to, obs_sceneitem_get_source(item));
@@ -1251,6 +1379,187 @@ bool SceneCatalog::duplicate_scene(const std::string &id, const std::string &nam
 	CatalogError ignore;
 	move_scene(out_id, static_cast<size_t>(src - scenes_.begin()) + 1, ignore);
 	return true;
+}
+
+bool SceneCatalog::set_deinterlace(const std::string &source_id, const std::string &mode, const std::string &order, CatalogError &err)
+{
+	obs_source_t *src = source(source_id);
+	if (!src) {
+		err = make_error("not_found", "not_found", "source");
+		return false;
+	}
+	const uint32_t flags = obs_source_get_output_flags(src);
+	const int m = mode.empty() ? static_cast<int>(obs_source_get_deinterlace_mode(src)) : index_of(kDeinterlaceModes, mode.c_str());
+	if (!(flags & OBS_SOURCE_ASYNC) || !(flags & OBS_SOURCE_VIDEO) || m < 0 || (!order.empty() && order != "top" && order != "bottom")) {
+		err = make_error("invalid_params", "unsupported_property", "deinterlace");
+		return false;
+	}
+	obs_source_set_deinterlace_mode(src, static_cast<obs_deinterlace_mode>(m));
+	if (!order.empty())
+		obs_source_set_deinterlace_field_order(src, order == "bottom" ? OBS_DEINTERLACE_FIELD_ORDER_BOTTOM : OBS_DEINTERLACE_FIELD_ORDER_TOP);
+	return true;
+}
+
+std::vector<SceneCatalog::MissingFile> SceneCatalog::missing_files() const
+{
+	std::vector<MissingFile> out;
+	for (const auto &in : inputs_) {
+		obs_properties_t *props = obs_source_properties(in.source);
+		if (!props)
+			continue;
+		OBSDataAutoRelease settings = obs_source_get_settings(in.source);
+		obs_properties_apply_settings(props, settings); // hides what the current choices do not use
+		for (obs_property_t *p = obs_properties_first(props); p; obs_property_next(&p)) {
+			if (obs_property_get_type(p) != OBS_PROPERTY_PATH || !obs_property_visible(p) ||
+			    obs_property_path_type(p) == OBS_PATH_FILE_SAVE)
+				continue;
+			const char *value = obs_data_get_string(settings, obs_property_name(p));
+			if (!value || !*value || strstr(value, "://"))
+				continue;
+			std::error_code ec;
+			if (std::filesystem::exists(std::filesystem::u8path(value), ec))
+				continue;
+			const char *filter = obs_property_path_filter(p);
+			out.push_back({in.id, obs_source_get_name(in.source), obs_property_name(p), value, filter ? filter : "",
+				       obs_property_path_type(p) == OBS_PATH_DIRECTORY});
+		}
+		obs_properties_destroy(props);
+	}
+	return out;
+}
+
+bool SceneCatalog::set_item_extras(const std::string &scene_id, int64_t item_id, obs_data_t *change, CatalogError &err)
+{
+	obs_sceneitem_t *item = find_item(scene_id, item_id);
+	if (!item) {
+		err = make_error("not_found", "not_found", "item");
+		return false;
+	}
+	// An empty string means "remove", so presence is what counts (libobs calls "" no user value).
+	const auto given = [change](const char *key) {
+		obs_data_item_t *found = obs_data_item_byname(change, key);
+		const bool is = found != nullptr;
+		obs_data_item_release(&found);
+		return is;
+	};
+	const auto known = [&](const char *key, const auto &list) {
+		const char *v = obs_data_get_string(change, key);
+		return !given(key) || !*v || index_of(list, v) >= 0;
+	};
+	if (!known("showTransition", kItemTransitions) || !known("hideTransition", kItemTransitions) || !known("color", kLabelColors)) {
+		err = make_error("invalid_params", "unsupported_property", "item");
+		return false;
+	}
+	long long ms = obs_data_get_int(change, "durationMs");
+	if (ms <= 0) {
+		obs_source_t *t = obs_sceneitem_get_transition(item, true);
+		ms = obs_sceneitem_get_transition_duration(item, t != nullptr);
+		if (ms <= 0)
+			ms = 300;
+	}
+	for (const bool show : {true, false}) {
+		const char *key = show ? "showTransition" : "hideTransition";
+		obs_source_t *now = obs_sceneitem_get_transition(item, show);
+		const std::string type = given(key) ? obs_data_get_string(change, key) : now ? obs_source_get_id(now) : "";
+		set_transition_of(item, show, type.c_str(), ms);
+	}
+	if (given("color")) {
+		OBSDataAutoRelease p = obs_sceneitem_get_private_settings(item);
+		obs_data_set_string(p, "color", obs_data_get_string(change, "color"));
+	}
+	return true;
+}
+
+bool SceneCatalog::is_portrait(const std::string &id) const
+{
+	return std::any_of(scenes_.begin(), scenes_.end(), [&](const Scene &e) { return e.portrait && e.id == id; });
+}
+
+// The size is part of the scene's own settings; libobs applies it through the source's "load".
+void SceneCatalog::make_portrait(obs_scene_t *scene, uint32_t width, uint32_t height)
+{
+	obs_source_t *source = obs_scene_get_source(scene);
+	OBSDataAutoRelease settings = obs_source_get_settings(source);
+	obs_data_set_bool(settings, "custom_size", true);
+	obs_data_set_int(settings, "cx", width);
+	obs_data_set_int(settings, "cy", height);
+	obs_source_load(source);
+}
+
+bool SceneCatalog::create_portrait(const std::string &from_id, const std::string &name, std::string &out_id, CatalogError &err)
+{
+	obs_scene_t *from = find(from_id);
+	obs_video_info ovi{};
+	if (!from || is_group_id(from_id) || is_portrait(from_id) || !obs_get_video_info(&ovi)) {
+		err = make_error("not_found", "not_found", "scene");
+		return false;
+	}
+	if (!create_scene(name, out_id, err))
+		return false;
+	obs_scene_t *to = find(out_id);
+	const uint32_t w = std::min(ovi.base_width, ovi.base_height), h = std::max(ovi.base_width, ovi.base_height);
+	make_portrait(to, w, h);
+	scenes_.back().portrait = true;
+	for (obs_sceneitem_t *item : list_items(from)) { // bottom first: the same stacking order
+		obs_sceneitem_t *copy = obs_scene_add(to, obs_sceneitem_get_source(item));
+		if (!copy)
+			continue;
+		copy_item_state(item, copy);
+		OBSDataAutoRelease motion = obs_sceneitem_get_private_settings(copy);
+		obs_data_erase(motion, "animate"); // a motion laid out for the landscape picture
+		vec2 pos, bounds;
+		vec2_set(&pos, 0.0f, 0.0f);
+		vec2_set(&bounds, static_cast<float>(w), static_cast<float>(h));
+		obs_sceneitem_set_alignment(copy, OBS_ALIGN_LEFT | OBS_ALIGN_TOP);
+		obs_sceneitem_set_pos(copy, &pos);
+		obs_sceneitem_set_rot(copy, 0.0f);
+		obs_sceneitem_set_bounds_type(copy, OBS_BOUNDS_SCALE_INNER);
+		obs_sceneitem_set_bounds_alignment(copy, OBS_ALIGN_CENTER);
+		obs_sceneitem_set_bounds(copy, &bounds);
+	}
+	for (auto &e : scenes_)
+		if (e.id == from_id)
+			e.portrait_id = out_id;
+	host_log::info("scenes: portrait scene '%s' (%ux%u) paired with '%s'", out_id.c_str(), w, h, from_id.c_str());
+	return true;
+}
+
+bool SceneCatalog::link_portrait(const std::string &id, const std::string &portrait_id, CatalogError &err)
+{
+	auto it = std::find_if(scenes_.begin(), scenes_.end(), [&](const Scene &e) { return e.id == id && !e.portrait; });
+	if (it == scenes_.end() || (!portrait_id.empty() && !is_portrait(portrait_id))) {
+		err = make_error("not_found", "not_found", "scene");
+		return false;
+	}
+	it->portrait_id = portrait_id;
+	return true;
+}
+
+bool SceneCatalog::edit_portrait(const std::string &id, CatalogError &err)
+{
+	if (!id.empty() && !is_portrait(id)) {
+		err = make_error("not_found", "not_found", "scene");
+		return false;
+	}
+	if (id == portrait_edit_)
+		return true;
+	if (portrait_edit_source_)
+		obs_source_dec_showing(portrait_edit_source_);
+	portrait_edit_ = id;
+	portrait_edit_source_ = id.empty() ? nullptr : obs_scene_get_source(find(id));
+	if (portrait_edit_source_)
+		obs_source_inc_showing(portrait_edit_source_);
+	return true;
+}
+
+obs_source_t *SceneCatalog::portrait_for_program() const
+{
+	const std::string program = current_scene_id();
+	for (const auto &e : scenes_)
+		if (e.id == program && !e.portrait_id.empty())
+			if (obs_scene_t *scene = find(e.portrait_id))
+				return obs_scene_get_source(scene);
+	return nullptr;
 }
 
 bool SceneCatalog::move_scene(const std::string &id, size_t index, CatalogError &err)
@@ -1287,6 +1596,21 @@ SceneItemInfo SceneCatalog::describe(obs_sceneitem_t *item) const
 	info.is_group = obs_source_is_group(src);
 	info.blend_mode = name_of(kBlendModes, obs_sceneitem_get_blending_mode(item));
 	info.blend_method = name_of(kBlendMethods, obs_sceneitem_get_blending_method(item));
+	obs_source_t *shown = obs_sceneitem_get_source(item);
+	for (const bool show : {true, false})
+		if (obs_source_t *t = obs_sceneitem_get_transition(item, show)) {
+			(show ? info.show_transition : info.hide_transition) = obs_source_get_id(t);
+			info.transition_ms = static_cast<int>(obs_sceneitem_get_transition_duration(item, show));
+		}
+	{
+		OBSDataAutoRelease p = obs_sceneitem_get_private_settings(item);
+		info.color = obs_data_get_string(p, "color");
+	}
+	const uint32_t flags = obs_source_get_output_flags(shown);
+	if ((flags & OBS_SOURCE_ASYNC) && (flags & OBS_SOURCE_VIDEO)) {
+		info.deinterlace_mode = name_of(kDeinterlaceModes, obs_source_get_deinterlace_mode(shown));
+		info.deinterlace_order = obs_source_get_deinterlace_field_order(shown) == OBS_DEINTERLACE_FIELD_ORDER_BOTTOM ? "bottom" : "top";
+	}
 	info.scale_filter = name_of(kScaleFilters, obs_sceneitem_get_scale_filter(item));
 	info.uses = uses_of(src);
 	info.width = obs_source_get_width(src);
@@ -2017,7 +2341,8 @@ bool SceneCatalog::paste_transform(const std::string &scene_id, int64_t item_id,
 	}
 	// Position, size, rotation, crop and bounds only; visibility, lock and blending stay.
 	OBSDataAutoRelease only = obs_data_create_from_json(obs_data_get_json(clip_state_));
-	for (const char *key : {"visible", "locked", "animate", "blendMode", "blendMethod", "scaleFilter"})
+	for (const char *key : {"visible", "locked", "animate", "blendMode", "blendMethod", "scaleFilter", "showTransition",
+				"hideTransition", "color"})
 		obs_data_erase(only, key);
 	load_item_state(item, only);
 	return true;
@@ -2123,6 +2448,10 @@ bool SceneCatalog::move_item(const std::string &scene_id, int64_t item_id, size_
 void SceneCatalog::release_all()
 {
 	show_preview({}); // drop the "showing" reference before the scenes are removed
+	{
+		CatalogError ignore;
+		edit_portrait({}, ignore);
+	}
 	studio_ = false;
 	preview_.clear();
 	swap_to_.clear();

@@ -22,6 +22,8 @@
 struct SceneInfo {
 	std::string id; // stable application id (e.g. "pattern")
 	std::string name;
+	bool portrait = false;   // composed for the vertical picture; never shown on Program
+	std::string portrait_id; // the portrait scene a landscape scene is paired with, or empty
 };
 
 struct SceneItemInfo {
@@ -38,6 +40,9 @@ struct SceneItemInfo {
 	std::string blend_mode = "normal", blend_method = "default", scale_filter = "disable";
 	int uses = 1; // scene items (in every scene) that show this source
 	uint32_t width = 0, height = 0; // source size now (0 = no video yet, e.g. audio only or loading)
+	std::string deinterlace_mode, deinterlace_order; // empty: the source cannot be deinterlaced
+	std::string show_transition, hide_transition, color; // empty: none
+	int transition_ms = 300;
 };
 
 struct SourceInfo {
@@ -136,7 +141,31 @@ public:
 	// Empty when studio mode is off.
 	const std::string &preview_scene_id() const { return preview_; }
 	// The scene editing commands and the editor work on: Preview in studio mode, else Program.
-	std::string edit_scene_id() const { return studio_ && !preview_.empty() ? preview_ : current_scene_id(); }
+	std::string edit_scene_id() const
+	{
+		return !portrait_edit_.empty() ? portrait_edit_ : studio_ && !preview_.empty() ? preview_ : current_scene_id();
+	}
+
+	// ---- portrait scenes: scenes of their own, sized 9:16, shown by the vertical picture of the channels
+	// that use it. A landscape scene names its portrait scene; while it is on Program the vertical picture
+	// shows that one. Saved as {portrait, portraitSceneId} on the scene.
+	// A new portrait scene with the sources of `from_id` (each fitted into the picture), paired with it.
+	bool create_portrait(const std::string &from_id, const std::string &name, std::string &out_id, CatalogError &err);
+	bool link_portrait(const std::string &id, const std::string &portrait_id, CatalogError &err); // "" unpairs
+	// The portrait scene being edited (preview and editor work on it, Program does not change). "" stops.
+	bool edit_portrait(const std::string &id, CatalogError &err);
+	const std::string &portrait_edit_id() const { return portrait_edit_; }
+	bool is_portrait(const std::string &id) const;
+	// Deinterlacing of a source that delivers video frames (media, capture). "" keeps the current value.
+	bool set_deinterlace(const std::string &source_id, const std::string &mode, const std::string &order, CatalogError &err);
+	struct MissingFile {
+		std::string source_id, source_name, property, path, filter;
+		bool folder = false;
+	};
+	std::vector<MissingFile> missing_files() const;
+	// {showTransition?, hideTransition?, durationMs?, color?}; "" removes.
+	bool set_item_extras(const std::string &scene_id, int64_t item_id, obs_data_t *change, CatalogError &err); // path settings of inputs that point to nothing
+	obs_source_t *portrait_for_program() const; // borrowed, or null
 	// Turning on picks Preview (the saved one, else the scene after Program, else Program itself).
 	bool set_studio(bool enabled);
 	bool set_preview(const std::string &id, CatalogError &err);
@@ -244,7 +273,12 @@ private:
 	struct Scene {
 		std::string id;
 		OBSScene scene;
+		bool portrait = false;
+		std::string portrait_id;
 	};
+	void make_portrait(obs_scene_t *scene, uint32_t width, uint32_t height); // on an empty scene
+	std::string portrait_edit_;
+	OBSSource portrait_edit_source_; // keeps the edited scene showing
 	obs_scene_t *find(const std::string &id) const;
 	std::string id_of(obs_source_t *source) const;
 	int uses_of(obs_source_t *source) const;

@@ -8,7 +8,7 @@ import { Panel } from './ui/Panel';
 import { PropertiesPanel } from './PropertiesPanel';
 import { ConfirmDialog, NameDialog } from './ui/Prompt';
 
-type SceneDialog = { kind: 'add' | 'rename' | 'duplicate' | 'remove'; scene?: SceneInfo } | null;
+type SceneDialog = { kind: 'add' | 'rename' | 'duplicate' | 'portrait' | 'remove'; scene?: SceneInfo } | null;
 
 /** First "Scene N" that is not taken (the host adds a suffix if it still is). */
 export function nextName(pattern: (n: number) => string, taken: readonly string[]): string {
@@ -86,7 +86,7 @@ function TransitionBar() {
 }
 
 export function ScenePanel() {
-  const { state, actions } = useApp();
+  const { state, actions, openFilters } = useApp();
   const t = useT();
   const scenes = state.scenes;
   const list = scenes?.scenes ?? [];
@@ -94,7 +94,9 @@ export function ScenePanel() {
   // Studio mode (Phase 6.1): the list prepares the Preview scene; Program changes with the transition button.
   const studioOn = !!scenes?.studio?.enabled;
   const previewId = studioOn ? scenes?.studio?.previewSceneId : undefined;
-  const currentId = studioOn ? previewId : programId; // the scene the buttons and menus act on
+  // A portrait scene being edited takes the selection: preview and source list show it.
+  const portraitEdit = scenes?.editPortraitSceneId || undefined;
+  const currentId = portraitEdit ?? (studioOn ? previewId : programId); // the scene the buttons and menus act on
   const current = list.find((s) => s.id === currentId);
   const [dialog, setDialog] = useState<SceneDialog>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; scene: SceneInfo } | null>(null);
@@ -109,6 +111,15 @@ export function ScenePanel() {
     return [
       { label: t('scenes.rename'), onSelect: () => setDialog({ kind: 'rename', scene: s }) },
       { label: t('scenes.duplicate'), onSelect: () => setDialog({ kind: 'duplicate', scene: s }) },
+      { label: t('sources.filters'), onSelect: () => openFilters(s.id) },
+      ...(s.portrait
+        ? []
+        : [
+            { label: t('scenes.portraitCreate'), onSelect: () => setDialog({ kind: 'portrait', scene: s }), separator: true },
+            ...list
+              .filter((p) => p.portrait)
+              .map((p) => ({ label: t('scenes.portraitUse', { name: p.name }), checked: s.portraitSceneId === p.id, onSelect: () => void actions.sceneLinkPortrait(s.id, s.portraitSceneId === p.id ? '' : p.id) })),
+          ]),
       { label: t('scenes.moveUp'), onSelect: () => move(s, -1), disabled: i <= 0, separator: true },
       { label: t('scenes.moveDown'), onSelect: () => move(s, 1), disabled: i >= list.length - 1 },
       { label: t('scenes.remove'), onSelect: () => setDialog({ kind: 'remove', scene: s }), disabled: list.length <= 1, separator: true },
@@ -151,7 +162,15 @@ export function ScenePanel() {
                 aria-pressed={isCurrent}
                 title={studioOn ? (isProgram ? t('scenes.program') : isCurrent ? t('scenes.preview') : undefined) : isCurrent ? t('scenes.current') : undefined}
                 disabled={!ready}
-                onClick={() => void actions.sceneSelect(s.id)}
+                draggable
+                onDragStart={(e) => e.dataTransfer.setData('application/x-onframe-scene', s.id)}
+                onDragOver={(e) => e.dataTransfer.types.includes('application/x-onframe-scene') && e.preventDefault()}
+                onDrop={(e) => {
+                  const from = e.dataTransfer.getData('application/x-onframe-scene');
+                  e.preventDefault();
+                  if (from && from !== s.id) void actions.sceneMove(from, list.findIndex((x) => x.id === s.id));
+                }}
+                onClick={() => void (s.portrait ? actions.sceneEditPortrait(s.id) : actions.sceneSelect(s.id))}
                 onDoubleClick={() => setDialog({ kind: 'rename', scene: s })}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -159,6 +178,7 @@ export function ScenePanel() {
                 }}
               >
                 {s.name}
+                {s.portrait && <span className="scene-badge scene-badge--portrait">{t('scenes.portraitBadge')}</span>}
                 {studioOn && isProgram && <span className="scene-badge scene-badge--program">PGM</span>}
                 {studioOn && isCurrent && <span className="scene-badge scene-badge--preview">PVW</span>}
               </button>
@@ -166,6 +186,14 @@ export function ScenePanel() {
           );
         })}
       </ul>
+      {portraitEdit && (
+        <p className="small muted" data-testid="portrait-editing">
+          {t('scenes.portraitEditing')}{' '}
+          <button type="button" className="link" onClick={() => void actions.sceneEditPortrait('')}>
+            {t('scenes.portraitDone')}
+          </button>
+        </p>
+      )}
       <TransitionBar />
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.scene)} onClose={() => setMenu(null)} />}
       {dialog?.kind === 'add' && (
@@ -190,6 +218,15 @@ export function ScenePanel() {
           initial={t('scenes.copyName', { name: dialog.scene.name })}
           hint={t('scenes.duplicateHint')}
           onSubmit={(name) => actions.sceneDuplicate(dialog.scene?.id ?? '', name)}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'portrait' && dialog.scene && (
+        <NameDialog
+          title={t('scenes.portraitCreate')}
+          initial={t('scenes.portraitName', { name: dialog.scene.name })}
+          hint={t('scenes.portraitHint')}
+          onSubmit={(name) => actions.sceneCreatePortrait(dialog.scene?.id ?? '', name)}
           onCancel={() => setDialog(null)}
         />
       )}

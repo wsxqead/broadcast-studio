@@ -21,6 +21,7 @@
     "output.stopAll",
     "preview.setBounds",
     "preview.detach",
+    "preview.showMenu",
     "diag.ping",
     "settings.get",
     "settings.set",
@@ -41,6 +42,9 @@
     "scene.remove",
     "scene.rename",
     "scene.duplicate",
+    "scene.createPortrait",
+    "scene.linkPortrait",
+    "scene.editPortrait",
     "scene.move",
     "source.types",
     "source.listAll",
@@ -54,6 +58,9 @@
     "source.moveToGroup",
     "source.removeFromGroup",
     "source.setBlend",
+    "source.setDeinterlace",
+    "source.setItemExtras",
+    "source.missingFiles",
     "source.copy",
     "source.paste",
     "source.pasteTransform",
@@ -180,6 +187,7 @@
     "output.error",
     "preview.pointer",
     "preview.detached",
+    "preview.menu",
     "app.closeRequested",
     "app.shutdown",
     "config.changed",
@@ -471,6 +479,55 @@
       },
       "result": "{}",
       "notes": "engine_controller.cpp:1017"
+    },
+    "preview.showMenu": {
+      "params": {
+        "items": "array"
+      },
+      "result": "{}"
+    },
+    "source.setDeinterlace": {
+      "params": {
+        "sourceId": "string",
+        "mode": "string?",
+        "fieldOrder": "string?"
+      },
+      "result": "{}"
+    },
+    "source.setItemExtras": {
+      "params": {
+        "sceneId": "string",
+        "itemId": "int",
+        "showTransition": "string?",
+        "hideTransition": "string?",
+        "durationMs": "int?",
+        "color": "string?"
+      },
+      "result": "{}"
+    },
+    "source.missingFiles": {
+      "params": {},
+      "result": "{items:[{sourceId,sourceName,property,path,filter,folder}]}"
+    },
+    "scene.createPortrait": {
+      "params": {
+        "sceneId": "string",
+        "name": "string"
+      },
+      "result": "{sceneId}"
+    },
+    "scene.linkPortrait": {
+      "params": {
+        "sceneId": "string",
+        "portraitSceneId": "string?"
+      },
+      "result": "{}"
+    },
+    "scene.editPortrait": {
+      "params": {
+        "sceneId": "string?"
+      },
+      "result": "{}"
     },
     "scene.duplicate": {
       "params": {

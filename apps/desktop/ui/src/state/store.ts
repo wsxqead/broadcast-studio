@@ -198,6 +198,7 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
           transitioning: a.data.transitioning,
           pendingSceneId: a.data.pendingSceneId,
           studio: a.data.studio,
+          editPortraitSceneId: a.data.editPortraitSceneId,
         },
         sources: a.data.sources,
       };
@@ -257,6 +258,7 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
       return { ...state, shutdown: a.data, closeRequest: null };
     case 'audio.level':
     case 'preview.detached':
+    case 'preview.menu':
     case 'preview.pointer':
       return state; // high-rate data: handled outside the reducer
   }

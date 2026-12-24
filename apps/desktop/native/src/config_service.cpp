@@ -760,6 +760,33 @@ void ConfigService::set_window_placement(const RECT &normal, bool maximized)
 		host_log::error("settings: window placement not saved (%s)", error.c_str());
 }
 
+bool ConfigService::preview_window(RECT &normal) const
+{
+	OBSDataAutoRelease w = obs_data_get_obj(store_.app(), "previewWindow");
+	if (!w)
+		return false;
+	const long long x = obs_data_get_int(w, "x"), y = obs_data_get_int(w, "y");
+	const long long cx = obs_data_get_int(w, "width"), cy = obs_data_get_int(w, "height");
+	if (cx < 200 || cy < 150 || cx > 32000 || cy > 32000 || x < -32000 || x > 32000 || y < -32000 || y > 32000)
+		return false;
+	normal = {static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + cx), static_cast<LONG>(y + cy)};
+	return true;
+}
+
+void ConfigService::set_preview_window(const RECT &normal)
+{
+	OBSDataAutoRelease app = deep_copy(store_.app());
+	OBSDataAutoRelease w = obs_data_create();
+	obs_data_set_int(w, "x", normal.left);
+	obs_data_set_int(w, "y", normal.top);
+	obs_data_set_int(w, "width", normal.right - normal.left);
+	obs_data_set_int(w, "height", normal.bottom - normal.top);
+	obs_data_set_obj(app, "previewWindow", w);
+	std::string error;
+	if (!store_.save_app(app, error))
+		host_log::error("settings: preview window position not saved (%s)", error.c_str());
+}
+
 std::string ConfigService::unique_name(const std::string &kind, const std::string &wanted, const std::string &except_id) const
 {
 	const auto taken = [&](const std::string &n) {

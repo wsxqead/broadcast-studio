@@ -111,6 +111,13 @@ obs_sceneitem_t *SceneEditor::item(const std::string &scene, int64_t id) const
 
 bool SceneEditor::canvas(uint32_t &w, uint32_t &h) const
 {
+	// A portrait scene has its own size.
+	if (scenes_.is_portrait(scenes_.edit_scene_id()))
+		if (obs_source_t *scene = scenes_.source(scenes_.edit_scene_id())) {
+			w = obs_source_get_width(scene);
+			h = obs_source_get_height(scene);
+			return true;
+		}
 	obs_video_info ovi = {};
 	if (!obs_get_video_info(&ovi))
 		return false;

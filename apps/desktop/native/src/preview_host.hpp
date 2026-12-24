@@ -76,7 +76,8 @@ public:
 	// (left: the prepared scene, editable) and Program (right: what the outputs
 	// get, obs_render_main_texture). Off: the whole window is Program, as before.
 	// `preview_scene` (may be null) is held weakly; drawn on the graphics thread.
-	void set_studio(bool enabled, obs_source *preview_scene);
+	// solo: the whole window shows and edits `preview_scene` at its own size (a portrait scene).
+	void set_studio(bool enabled, obs_source *preview_scene, bool solo = false);
 	bool studio() const { return studio_.load(); }
 	void set_dpi(double dpi) { dpi_.store(static_cast<float>(dpi > 0 ? dpi : 1.0)); }
 	void destroy_display(); // before obs_shutdown and before the HWND goes
@@ -84,7 +85,11 @@ public:
 	// WP2: the preview in its own window (resizable, on any monitor). Editing by dragging and the keys keep
 	// working there; the rectangle the UI reports is remembered and used again when it comes back.
 	// `on_closed` runs when the user closes that window.
-	bool detach(HWND owner, const wchar_t *title, std::function<void()> on_closed);
+	bool detach(HWND owner, const wchar_t *title, std::function<void()> on_closed, const RECT *saved = nullptr);
+	bool window_rect(RECT &normal) const; // of the detached window
+	HWND window() const { return container_; }
+	void on_window_left(std::function<void(const RECT &)> remember) { remember_ = std::move(remember); }
+	std::function<void(const RECT &)> remember_;
 	void attach();
 	bool detached() const { return container_ != nullptr; }
 
@@ -130,8 +135,10 @@ private:
 	std::atomic<uint64_t> frames_drawn_{0};
 	std::atomic<float> dpi_{1.0f};
 	std::atomic<bool> studio_{false};
-	std::mutex preview_mutex_;
+	mutable std::mutex preview_mutex_;
 	obs_weak_source *preview_scene_ = nullptr; // under preview_mutex_
+	std::atomic<bool> solo_{false};
+	obs_source *solo_scene() const; // a new reference, or null
 	LPCWSTR cursor_ = nullptr;
 	bool tracking_leave_ = false;
 	bool test_shift_ = false, test_ctrl_ = false, test_alt_ = false;

@@ -20,9 +20,10 @@ VerticalCanvases::Canvas::~Canvas()
 		obs_scene_release(scene);
 }
 
-void VerticalCanvases::Canvas::follow()
+void VerticalCanvases::Canvas::follow(obs_source_t *composed)
 {
-	OBSSourceAutoRelease program = obs_get_output_source(0);
+	// A portrait scene composed for this picture wins (shown whole); else Program.
+	OBSSourceAutoRelease program = composed ? obs_source_get_ref(composed) : obs_get_output_source(0);
 	if (item && obs_sceneitem_get_source(item) != program.Get()) {
 		obs_sceneitem_remove(item);
 		item = nullptr;
@@ -34,11 +35,12 @@ void VerticalCanvases::Canvas::follow()
 	if (sw <= 0 || sh <= 0)
 		return;
 	const float w = static_cast<float>(width), h = static_cast<float>(height);
-	const float scale = fit ? std::min(w / sw, h / sh) : std::max(w / sw, h / sh);
+	const bool whole = fit || composed;
+	const float scale = whole ? std::min(w / sw, h / sh) : std::max(w / sw, h / sh);
 	vec2 s, pos;
 	vec2_set(&s, scale, scale);
 	// What does not fit is off the canvas: the position says which part of the width stays.
-	vec2_set(&pos, (w - sw * scale) * (fit ? 0.5f : static_cast<float>(position) / 100.0f), (h - sh * scale) * 0.5f);
+	vec2_set(&pos, (w - sw * scale) * (whole ? 0.5f : static_cast<float>(position) / 100.0f), (h - sh * scale) * 0.5f);
 	const bool added = !item;
 	if (added)
 		item = obs_scene_add(scene, program);
@@ -77,7 +79,7 @@ video_t *VerticalCanvases::video(const EncoderProfile &p)
 		host_log::error("vertical canvas %s: the video output could not be made", name.c_str());
 		return nullptr;
 	}
-	c->follow();
+	c->follow(composed ? composed() : nullptr);
 	host_log::info("vertical canvas %s added", name.c_str());
 	return (canvases_[name] = std::move(c))->video;
 }
@@ -98,7 +100,7 @@ void VerticalCanvases::bound(const EncoderProfile &p, obs_encoder_t *encoder)
 void VerticalCanvases::refresh()
 {
 	for (auto &c : canvases_)
-		c.second->follow();
+		c.second->follow(composed ? composed() : nullptr);
 }
 
 void VerticalCanvases::trim()

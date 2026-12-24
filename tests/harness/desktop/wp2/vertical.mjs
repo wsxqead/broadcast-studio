@@ -121,6 +121,12 @@ try {
   const contained = colours('tall');
   check('fit: the whole picture with both halves', contained === 'red,red,blue', contained);
   await stop(tall);
+  let again = 0;
+  for (let i = 0; i < 4; i++) {
+    if ((await start(tall)) === 'Streaming') again++;
+    await stop(tall);
+  }
+  check('the portrait channel starts again and again', again === 4, `${again}/4`);
   await sleep(3000);
   await app.quit();
   const log = readFileSync(`${data}/logs/desktop.log`, 'utf8');

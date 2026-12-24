@@ -2,6 +2,7 @@
 
 #include "encoder_manager.hpp"
 
+#include <functional>
 #include <obs.hpp>
 
 #include <map>
@@ -15,6 +16,9 @@
 class VerticalCanvases {
 public:
 	~VerticalCanvases() { clear(); }
+
+	// The scene composed for this picture, or null to show Program. Set before the first video().
+	std::function<obs_source_t *()> composed;
 
 	// The video output for this profile's picture, made on first use. Null when it cannot be made.
 	video_t *video(const EncoderProfile &profile);
@@ -37,7 +41,7 @@ private:
 		obs_sceneitem_t *item = nullptr;
 		std::vector<OBSWeakEncoderAutoRelease> encoders;
 		~Canvas();
-		void follow();
+		void follow(obs_source_t *composed);
 	};
 	static std::string key(const EncoderProfile &profile);
 	std::map<std::string, std::unique_ptr<Canvas>> canvases_;

@@ -82,7 +82,9 @@ bool PreviewHost::edit_area(uint32_t cx, uint32_t cy, Area &out) const
 	obs_video_info ovi = {};
 	if (!obs_get_video_info(&ovi))
 		return false;
-	if (studio_.load()) {
+	if (OBSSourceAutoRelease solo = solo_scene(); solo) {
+		out.view = fit(cx, cy, obs_source_get_width(solo), obs_source_get_height(solo));
+	} else if (studio_.load()) {
 		View right;
 		studio_views(cx, cy, ovi.base_width, ovi.base_height, out.view, right);
 	} else {
@@ -91,14 +93,23 @@ bool PreviewHost::edit_area(uint32_t cx, uint32_t cy, Area &out) const
 	return true;
 }
 
-void PreviewHost::set_studio(bool enabled, obs_source *preview_scene)
+obs_source *PreviewHost::solo_scene() const
 {
+	if (!solo_.load())
+		return nullptr;
+	std::lock_guard<std::mutex> lock(preview_mutex_);
+	return preview_scene_ ? obs_weak_source_get_source(preview_scene_) : nullptr;
+}
+
+void PreviewHost::set_studio(bool enabled, obs_source *preview_scene, bool solo)
+{
+	solo_.store(solo);
 	std::lock_guard<std::mutex> lock(preview_mutex_);
 	if (preview_scene_) {
 		obs_weak_source_release(preview_scene_);
 		preview_scene_ = nullptr;
 	}
-	if (enabled && preview_scene)
+	if ((enabled || solo) && preview_scene)
 		preview_scene_ = obs_source_get_weak_source(preview_scene);
 	studio_.store(enabled);
 }
@@ -221,7 +232,7 @@ namespace {
 constexpr const wchar_t *kContainerClass = L"OnframePreviewWindow";
 }
 
-bool PreviewHost::detach(HWND owner, const wchar_t *title, std::function<void()> on_closed)
+bool PreviewHost::detach(HWND owner, const wchar_t *title, std::function<void()> on_closed, const RECT *saved)
 {
 	if (!hwnd_)
 		return false;
@@ -247,6 +258,18 @@ bool PreviewHost::detach(HWND owner, const wchar_t *title, std::function<void()>
 				      MulDiv(960, dpi, 96), MulDiv(580, dpi, 96), owner, nullptr, inst, this);
 	if (!window)
 		return false;
+	// The remembered place, if its title bar is still on a monitor.
+	if (saved) {
+		const RECT strip{saved->left, saved->top, saved->right, saved->top + 40};
+		if (MonitorFromRect(&strip, MONITOR_DEFAULTTONULL)) {
+			WINDOWPLACEMENT wp = {sizeof(wp)};
+			GetWindowPlacement(window, &wp);
+			wp.showCmd = SW_HIDE;
+			wp.rcNormalPosition = *saved;
+			SetWindowPlacement(window, &wp);
+			SetWindowPlacement(window, &wp); // again: another monitor scale resizes the first time
+		}
+	}
 	container_ = window;
 	on_closed_ = std::move(on_closed);
 	SetWindowRgn(hwnd_, nullptr, TRUE);
@@ -265,6 +288,8 @@ void PreviewHost::attach()
 	if (!container_)
 		return;
 	HWND window = container_;
+	if (RECT r{}; remember_ && window_rect(r))
+		remember_(r);
 	container_ = nullptr;
 	SetParent(hwnd_, parent_);
 	set_dpi(GetDpiForWindow(parent_) / 96.0); // the UI only reports again when its layout changes
@@ -277,6 +302,15 @@ void PreviewHost::attach()
 		obs_display_set_enabled(display_, visible_);
 	DestroyWindow(window);
 	host_log::info("preview: back in the main window");
+}
+
+bool PreviewHost::window_rect(RECT &normal) const
+{
+	WINDOWPLACEMENT wp = {sizeof(wp)};
+	if (!container_ || !GetWindowPlacement(container_, &wp))
+		return false;
+	normal = wp.rcNormalPosition;
+	return true;
 }
 
 void PreviewHost::fill_container()
@@ -335,6 +369,24 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 	if (!obs_get_video_info(&ovi))
 		return;
 	const float bw = static_cast<float>(ovi.base_width), bh = static_cast<float>(ovi.base_height);
+	if (OBSSourceAutoRelease solo = self->solo_scene(); solo) {
+		const uint32_t sw = obs_source_get_width(solo), sh = obs_source_get_height(solo);
+		const View v = fit(cx, cy, sw, sh);
+		gs_viewport_push();
+		gs_projection_push();
+		gs_ortho(0.0f, static_cast<float>(sw), 0.0f, static_cast<float>(sh), -100.0f, 100.0f);
+		gs_set_viewport(v.x, v.y, v.cx, v.cy);
+		draw_black(sw, sh);
+		obs_source_video_render(solo);
+		gs_projection_pop();
+		gs_viewport_pop();
+		if (self->overlay_) {
+			const OverlayView ov{cx, cy, v.x, v.y, v.cx, v.cy, v.scale, self->dpi_.load()};
+			self->overlay_(ov);
+		}
+		self->frames_drawn_.fetch_add(1);
+		return;
+	}
 	if (!self->studio_.load()) {
 		const View v = fit(cx, cy, ovi.base_width, ovi.base_height);
 		gs_viewport_push();

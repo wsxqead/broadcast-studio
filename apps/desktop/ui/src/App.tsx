@@ -28,6 +28,7 @@ import { VirtualCameraDialog } from './components/VirtualCameraDialog';
 import { PluginsDialog } from './components/PluginsDialog';
 import { RemoteControlDialog } from './components/RemoteControlDialog';
 import { ScriptsDialog } from './components/ScriptsDialog';
+import { MissingFilesDialog } from './components/MissingFilesDialog';
 import { ObsImportDialog } from './components/ObsImportDialog';
 import { CrashNoticeDialog, UpdateDialog } from './components/UpdateDialog';
 import { chordOf, findBinding, isEditableTarget } from './app/hotkeys';
@@ -114,7 +115,7 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
   const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
-  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'remote' | 'plugins' | 'vcam' | 'screenshot' | 'diag' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'missing' | 'remote' | 'plugins' | 'vcam' | 'screenshot' | 'diag' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
   const [takenAtStart, setTakenAtStart] = useState(0);
   // Phase 14: first-run state (host onboarding), the feature guide and the wizard's channel defaults.
   const [onboarding, setOnboarding] = useState<AppSettings['onboarding']>('');
@@ -658,6 +659,7 @@ export function App() {
               onHotkeys={openHotkeys}
               onInstances={() => setDialog('instances')}
               onScripts={() => setDialog('scripts')}
+              onMissingFiles={() => setDialog('missing')}
               onRemote={() => setDialog('remote')}
               onPlugins={() => setDialog('plugins')}
               onVirtualCamera={() => setDialog('vcam')}
@@ -732,6 +734,7 @@ export function App() {
           {dialog === 'plugins' && <PluginsDialog onClose={() => setDialog(null)} />}
           {dialog === 'remote' && <RemoteControlDialog onClose={() => setDialog(null)} />}
           {dialog === 'scripts' && <ScriptsDialog onClose={() => setDialog(null)} />}
+          {dialog === 'missing' && <MissingFilesDialog onClose={() => setDialog(null)} />}
           {dialog === 'hotkeys' && <HotkeyDialog onClose={() => setDialog(null)} onSaved={(h) => setHotkeyBindings(h.bindings)} />}
           <DockBoundsSync />
           {transformTarget && (

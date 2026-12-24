@@ -42,6 +42,7 @@ export function TopBar(props: {
   onHotkeys: () => void;
   onInstances: () => void;
   onScripts: () => void;
+  onMissingFiles: () => void;
   onRemote: () => void;
   onPlugins: () => void;
   onVirtualCamera: () => void;
@@ -83,6 +84,7 @@ export function TopBar(props: {
             { label: t('menu.hotkeys'), onSelect: props.onHotkeys },
             { label: t('menu.instances'), onSelect: props.onInstances },
             { label: t('menu.scripts'), onSelect: props.onScripts },
+            { label: t('menu.missing'), onSelect: props.onMissingFiles },
             { label: t('menu.remote'), onSelect: props.onRemote },
             { label: t('menu.plugins'), onSelect: props.onPlugins },
             { label: t('menu.vcam'), onSelect: props.onVirtualCamera },

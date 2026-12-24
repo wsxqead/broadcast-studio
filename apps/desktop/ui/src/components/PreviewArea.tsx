@@ -33,7 +33,9 @@ export function PreviewArea() {
   useEffect(() => {
     detachedRef.current = detached;
   }, [detached]);
-  useEffect(() => bridge.on('preview.detached', (p) => setDetached(p.detached)), [bridge]);
+  useEffect(() => bridge.on('preview.detached', (p) => setDetached(p.detached)), [bridge]);
+  const showNativeMenu = useRef<() => void>(() => undefined);
+  const chosen = useRef<(id: string) => void>(() => undefined);
   const panelDragging = usePanelDragging(); // Phase 15: the preview hides while a panel is dragged (drop markers are HTML)
   const visible = state.engineReady && !overlayOpen && !state.shutdown && previewEnabled && !panelDragging;
 
@@ -87,6 +89,7 @@ export function PreviewArea() {
     () =>
       bridge.on('preview.pointer', (p) => {
         if (p.kind === 'down') window.dispatchEvent(new Event(PREVIEW_POINTER_DOWN));
+        if (p.kind === 'up' && p.button === 2 && detachedRef.current) showNativeMenu.current();
         if (p.kind === 'up' && p.button === 2 && ref.current && !detachedRef.current) {
           const r = ref.current.getBoundingClientRect();
           setMenu({ x: r.left + p.viewX, y: r.top + p.viewY });
@@ -128,7 +131,7 @@ export function PreviewArea() {
     ...(scenes?.scenes ?? []).map((s, i) => ({
       label: s.name,
       // read back from the engine; studio mode: the list picks the Preview scene
-      checked: s.id === (scenes?.studio?.enabled ? scenes.studio.previewSceneId : scenes?.currentSceneId),
+      checked: s.id === (scenes?.editPortraitSceneId || (scenes?.studio?.enabled ? scenes.studio.previewSceneId : scenes?.currentSceneId)),
       disabled: !state.engineReady,
       separator: i === 0 && transformItems.length > 0,
       onSelect: () => void run('scene.select', { sceneId: s.id }),
@@ -145,6 +148,20 @@ export function PreviewArea() {
     },
   ];
 
+  // In its own window the preview's menu is a Windows menu: the same entries, described to the host.
+  useEffect(() => {
+    const entries = items.filter((it) => it.label !== t('preview.enable') && it.label !== t('preview.disable'));
+    const opensDialog = [t('transform.edit'), t('sources.properties')];
+    showNativeMenu.current = () =>
+      void bridge
+        .request('preview.showMenu', {
+          items: entries.map((it, i) => ({ id: String(i), label: it.label, checked: !!it.checked, disabled: !!it.disabled, separator: !!it.separator, front: opensDialog.includes(it.label) })),
+        })
+        .catch(() => undefined);
+    chosen.current = (id) => entries[Number(id)]?.onSelect();
+  });
+  useEffect(() => bridge.on('preview.menu', (p) => chosen.current(p.id)), [bridge]);
+
   const v = state.video;
   const fps = state.stats?.activeFps;
   const ready = state.engineReady && !!ed;

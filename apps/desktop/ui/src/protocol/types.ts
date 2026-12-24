@@ -24,6 +24,7 @@ export const COMMANDS = [
   'output.stopAll',
   'preview.setBounds',
   'preview.detach',
+  'preview.showMenu',
   'diag.ping',
   'settings.get',
   'settings.set',
@@ -45,6 +46,9 @@ export const COMMANDS = [
   'scene.remove',
   'scene.rename',
   'scene.duplicate',
+  'scene.createPortrait',
+  'scene.linkPortrait',
+  'scene.editPortrait',
   'scene.move',
   'source.types',
   'source.listAll',
@@ -58,6 +62,9 @@ export const COMMANDS = [
   'source.moveToGroup',
   'source.removeFromGroup',
   'source.setBlend',
+  'source.setDeinterlace',
+  'source.setItemExtras',
+  'source.missingFiles',
   'source.copy',
   'source.paste',
   'source.pasteTransform',
@@ -191,6 +198,7 @@ export const EVENTS = [
   'output.error',
   'preview.pointer',
   'preview.detached',
+  'preview.menu',
   'app.closeRequested',
   'app.shutdown',
   'config.changed',
@@ -267,6 +275,8 @@ export interface ObsImportResult {
 export interface SceneInfo {
   id: string;
   name: string;
+  portrait?: boolean;
+  portraitSceneId?: string;
 }
 
 export interface ScenesData {
@@ -275,6 +285,7 @@ export interface ScenesData {
   /** A scene transition is running (Phase 5.5). */
   transitioning?: boolean;
   /** Scene asked for during the running transition; started when it ends ('' = none). */
+  editPortraitSceneId?: string;
   pendingSceneId?: string;
   /** Studio mode (Phase 6.1): Preview/Program state, read back from the engine. */
   studio?: StudioState;
@@ -329,6 +340,12 @@ export interface SceneItem {
   isGroup?: boolean;
   children?: SceneItem[];
   blendMode?: string;
+  showTransition?: string;
+  hideTransition?: string;
+  transitionMs?: number;
+  color?: string;
+  deinterlaceMode?: string;
+  deinterlaceFieldOrder?: string;
   blendMethod?: string;
   scaleFilter?: string;
   isScene: boolean;
@@ -684,6 +701,7 @@ export interface EventPayloads {
   /** x/y: canvas coordinates (-1 outside the video); viewX/viewY: CSS px inside the preview area. */
   'preview.pointer': { kind: string; button: number; inCanvas: boolean; x: number; y: number; viewX: number; viewY: number; forwardedToBrowser?: boolean };
   'preview.detached': { detached: boolean };
+  'preview.menu': { id: string };
   'app.closeRequested': CloseRequest;
   'app.shutdown': ShutdownProgress;
   'config.changed': ConfigSnapshot;
