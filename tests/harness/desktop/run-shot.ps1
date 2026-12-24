@@ -69,7 +69,7 @@ function Save-Window([IntPtr] $h, [string] $path) {
 $exe = Join-Path $Preview 'runtime\bin\64bit\broadcast-studio-desktop.exe'
 $log = [IO.Path]::ChangeExtension($Out, '.log')
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
-$appArgs = @('--qt', '--dev-url', "http://127.0.0.1:$DevPort/?shot=$Shot$Query", '--settings-dir', $Settings, '--log', $log) + $ExtraArgs
+$appArgs = @('--qt', '--dev-url', "http://127.0.0.1:$DevPort/?shot=$Shot$Query", '--settings-dir', $Settings, '--webview-data', "$Settings-webview", '--log', $log) + $ExtraArgs
 $p = Start-Process -FilePath $exe -ArgumentList $appArgs -WorkingDirectory (Split-Path $exe) -PassThru
 try {
 	$main = $null

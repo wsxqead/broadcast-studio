@@ -46,6 +46,7 @@ struct AppOptions {
 	instances::Context instances;  // WP2: the other instances of this program
 	ULONG_PTR window_key = 0;      // marks the main window of this instance
 	std::wstring obs_dir;      // test automation: OBS configuration folder instead of %APPDATA%\obs-studio (never the real one in tests)
+	std::wstring log_path;     // this run's log (diagnostic export)
 	std::wstring dialog_file;  // test automation: answer export/import file dialogs with this path
 	// Phase 7 (D-76~D-80)
 	std::wstring updates_dir;        // downloaded installers + anti-rollback state (user-writable, outside the install folder)
@@ -111,6 +112,9 @@ private:
 	std::unique_ptr<RemoteControl> remote_; // external control (WebSocket); exists while the engine runs
 	// A command for the engine, from the UI or an external controller.
 	// A command from the frontend API or the remote control.
+	bool screenshot_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
+	std::string diagnostic_facts() const;
+	bool virtualcam_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	bool outside_command(const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err);
 	bool engine_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	DockHost docks_;           // after config_: destroyed first (its windows are children of hwnd_)

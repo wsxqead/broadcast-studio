@@ -295,6 +295,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	std::error_code ec;
 	fs::create_directories(fs::path(log_path).parent_path(), ec);
 	host_log::open_file(utf8(log_path));
+	opt.log_path = log_path;
 	if (dev_url_rejected)
 		host_log::error("--dev-url ignored (only a loopback address in a development build)");
 	host_log::info("%s %s starting (exe dir set as working directory)", utf8(product::kNameW).c_str(),

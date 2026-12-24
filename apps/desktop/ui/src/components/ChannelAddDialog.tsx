@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { freeChannelName } from '../app/channelDefaults';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
 import { fitInside } from '../app/resolution';
@@ -40,19 +41,16 @@ export function ChannelAddDialog({ onClose, defaults }: { onClose: () => void; d
   const wanted = defaults?.platformId;
   const platform = picked !== undefined ? picked : ((wanted && platforms.find((x) => x.id === wanted)) || null);
   const setPlatform = (p: PlatformInfo | null) => setPicked(p);
-  const sameCount = useMemo(
-    () => (cfg?.items.streamPreset ?? []).filter((p) => (p as StreamPresetDoc).service?.adapter === platform?.id).length,
-    [cfg, platform],
-  );
+  const taken = useMemo(() => (cfg?.items.streamPreset ?? []).map((p) => (p as StreamPresetDoc).name), [cfg]);
   const choose = (p: PlatformInfo) => {
     setPlatform(p);
-    setName(sameCount > 0 || p.id === 'custom-rtmp' ? '' : p.name);
+    setName(''); // empty = the free name shown as the placeholder
     setServer('');
     setKey('');
     setError('');
   };
   const full = (profile?.outputs.length ?? 0) >= 8;
-  const defaultName = platform ? `${platform.name}${(cfg?.items.streamPreset ?? []).some((p) => p.name === platform.name) ? ` ${sameCount + 1}` : ''}` : '';
+  const defaultName = platform ? freeChannelName(platform.name, taken) : '';
 
   const create = async () => {
     if (!platform || !profile) return;
@@ -112,7 +110,7 @@ export function ChannelAddDialog({ onClose, defaults }: { onClose: () => void; d
       actions={
         <>
           {platform && (
-            <Button onClick={() => setPlatform(null)} disabled={busy}>
+            <Button onClick={() => setPlatform(null)} disabled={busy} data-testid="channel-add-back">
               {t('p13.add.back')}
             </Button>
           )}

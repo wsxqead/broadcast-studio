@@ -1,6 +1,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <util/platform.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -24,11 +25,15 @@ constexpr size_t kMaxUnidentified = 4; // waiting logins cannot take every slot
 constexpr size_t kMaxMessage = 64 * 1024;
 constexpr size_t kMaxQueued = 1024 * 1024; // a client that does not read is dropped
 constexpr size_t kMaxInbox = 256;
+constexpr size_t kMaxBatch = 64; // requests in one batch
+constexpr size_t kMaxBatchReply = 512 * 1024; // later requests of a batch are not run beyond this
+constexpr size_t kMaxCustomEvent = 4 * 1024;
+constexpr size_t kMaxCustomPerSecond = 20;    // all controllers together, so none can flood the others
 constexpr uint64_t kLoginTimeoutMs = 10000;
 constexpr size_t kMaxFailures = 5; // wrong passwords within a minute, then that address is not let in for that minute
 constexpr const char *kSecretId = "websocket-password";
 constexpr unsigned kAllEvents = 2047;
-enum Intent : unsigned { kGeneral = 1, kScenes = 4, kInputs = 8, kOutputs = 64, kSceneItems = 128 };
+enum Intent : unsigned { kGeneral = 1, kScenes = 4, kInputs = 8, kTransitions = 16, kOutputs = 64, kSceneItems = 128 };
 
 std::string base64(const unsigned char *data, size_t size)
 {
@@ -165,7 +170,10 @@ const char *const kRequests[] = {
 	"GetSceneItemId", "GetSceneItemEnabled", "SetSceneItemEnabled", "GetInputList", "GetInputMute", "SetInputMute",
 	"ToggleInputMute", "GetInputVolume", "SetInputVolume", "GetStreamStatus", "StartStream", "StopStream", "ToggleStream",
 	"GetRecordStatus", "StartRecord", "StopRecord", "ToggleRecord", "PauseRecord", "ResumeRecord", "ToggleRecordPause",
-	"GetReplayBufferStatus", "StartReplayBuffer", "StopReplayBuffer", "ToggleReplayBuffer", "SaveReplayBuffer"};
+	"GetReplayBufferStatus", "StartReplayBuffer", "StopReplayBuffer", "ToggleReplayBuffer", "SaveReplayBuffer",
+	"GetStats", "GetVideoSettings", "BroadcastCustomEvent", "GetVirtualCamStatus", "StartVirtualCam", "StopVirtualCam",
+	"ToggleVirtualCam", "GetSceneTransitionList", "GetCurrentSceneTransition", "SetCurrentSceneTransition",
+	"SetCurrentSceneTransitionDuration"};
 
 } // namespace
 
@@ -496,11 +504,11 @@ bool RemoteControl::on_message(Client &c, const std::string &json)
 		c.out += frame(1, envelope(2, reply));
 		return true;
 	}
-	if (op != 6)
-		return refuse(4006); // request batches are not supported
+	if (op != 6 && op != 8)
+		return refuse(4006);
 	if (inbox_.size() >= kMaxInbox)
 		return refuse(1008);
-	inbox_.push_back({c.id, text_of(d)});
+	inbox_.push_back({c.id, text_of(d), op == 8});
 	wake_();
 	return true;
 }
@@ -528,10 +536,19 @@ void RemoteControl::publish(const char *type, unsigned intent, obs_data_t *data)
 
 void RemoteControl::on_app_event(const char *event)
 {
-	if (!running_ || dirty_)
+	if (!running_)
+		return;
+	if (std::strcmp(event, "replay.saved") == 0) {
+		replay_saved_ = true;
+		dirty_ = true;
+		wake_();
+		return;
+	}
+	if (dirty_)
 		return;
 	static const char *const kWatched[] = {"engine.ready",           "scene.changed",       "source.changed", "audio.changed",
-					       "output.stateChanged",    "replay.stateChanged", "recording.stateChanged"};
+					       "output.stateChanged",    "replay.stateChanged", "recording.stateChanged",
+					       "transition.changed",     "virtualcam.stateChanged"};
 	for (const char *w : kWatched)
 		if (std::strcmp(event, w) == 0) {
 			dirty_ = true;
@@ -553,13 +570,18 @@ void RemoteControl::process()
 			anyone = anyone || c->identified;
 	}
 	for (const auto &in : todo)
-		answer(in.client, in.json);
+		in.batch ? answer_batch(in.client, in.json) : answer(in.client, in.json);
 	if (!dirty_ && todo.empty())
 		return;
 	dirty_ = false;
 	if (!anyone) {
 		last_ = {};
+		replay_saved_ = false;
 		return;
+	}
+	if (replay_saved_.exchange(false)) {
+		OBSDataAutoRelease d = obs_data_create(); // the file's path is not sent
+		publish("ReplayBufferSaved", kOutputs, d);
 	}
 	Snapshot now = snapshot();
 	if (!now.valid)
@@ -603,6 +625,15 @@ void RemoteControl::process()
 	}
 	if (now.replay != was.replay)
 		output("ReplayBufferStateChanged", now.replay);
+	if (now.camera != was.camera)
+		output("VirtualcamStateChanged", now.camera);
+	if (now.transition != was.transition)
+		publish("CurrentSceneTransitionChanged", kTransitions, named("transitionName", now.transition));
+	if (now.transition_ms != was.transition_ms) {
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_int(d, "transitionDuration", now.transition_ms);
+		publish("CurrentSceneTransitionDurationChanged", kTransitions, d);
+	}
 	for (const auto &[name, state] : now.inputs) {
 		const auto old = was.inputs.find(name);
 		if (old == was.inputs.end())
@@ -672,25 +703,32 @@ RemoteControl::Snapshot RemoteControl::snapshot()
 	if (call_("source.list", p, items, err))
 		for (const auto &it : array_of(items, "items"))
 			s.items[obs_data_get_int(it, "itemId")] = obs_data_get_bool(it, "visible");
+	OBSDataAutoRelease camera, transition;
+	if (call_("virtualcam.get", none, camera, err))
+		s.camera = obs_data_get_bool(camera, "active");
+	if (call_("transition.list", none, transition, err)) {
+		s.transition_ms = obs_data_get_int(transition, "durationMs");
+		for (const auto &t : array_of(transition, "types"))
+			if (std::strcmp(obs_data_get_string(t, "id"), obs_data_get_string(transition, "type")) == 0)
+				s.transition = obs_data_get_string(t, "name");
+	}
 	s.valid = true;
 	return s;
 }
 
-void RemoteControl::answer(uint64_t client, const std::string &json)
+// Main thread: one request -> its entry in a reply (requestType, requestId, requestStatus, responseData).
+obs_data_t *RemoteControl::run_request(obs_data_t *message, bool &ok)
 {
-	OBSDataAutoRelease d = obs_data_create_from_json(json.c_str());
-	if (!d)
-		return;
-	const std::string type = obs_data_get_string(d, "requestType");
-	const std::string id = obs_data_get_string(d, "requestId");
-	OBSDataAutoRelease in = obs_data_get_obj(d, "requestData");
+	const std::string type = obs_data_get_string(message, "requestType");
+	const std::string id = obs_data_get_string(message, "requestId");
+	OBSDataAutoRelease in = obs_data_get_obj(message, "requestData");
 	if (!in)
 		in = obs_data_create();
 	OBSDataAutoRelease out;
 	int code = 100;
 	std::string comment;
-	const bool ok = request(type, in, out, code, comment);
-	OBSDataAutoRelease reply = obs_data_create();
+	ok = request(type, in, out, code, comment);
+	obs_data_t *reply = obs_data_create();
 	obs_data_set_string(reply, "requestType", type.c_str());
 	obs_data_set_string(reply, "requestId", id.c_str());
 	OBSDataAutoRelease status = obs_data_create();
@@ -701,7 +739,61 @@ void RemoteControl::answer(uint64_t client, const std::string &json)
 	obs_data_set_obj(reply, "requestStatus", status);
 	if (ok && out)
 		obs_data_set_obj(reply, "responseData", out);
+	return reply;
+}
+
+void RemoteControl::answer(uint64_t client, const std::string &json)
+{
+	OBSDataAutoRelease d = obs_data_create_from_json(json.c_str());
+	if (!d)
+		return;
+	bool ok = false;
+	OBSDataAutoRelease reply = run_request(d, ok);
 	queue_to(client, envelope(7, reply));
+}
+
+// RequestBatch: run one after another ("serial realtime", the protocol's default).
+void RemoteControl::answer_batch(uint64_t client, const std::string &json)
+{
+	OBSDataAutoRelease d = obs_data_create_from_json(json.c_str());
+	if (!d)
+		return;
+	const bool halt = obs_data_get_bool(d, "haltOnFailure");
+	const auto requests = array_of(d, "requests");
+	std::vector<OBSDataAutoRelease> results;
+	const auto refused = [](obs_data_t *request, const char *why) {
+		obs_data_t *entry = obs_data_create();
+		obs_data_set_string(entry, "requestType", obs_data_get_string(request, "requestType"));
+		obs_data_set_string(entry, "requestId", obs_data_get_string(request, "requestId"));
+		OBSDataAutoRelease status = obs_data_create();
+		obs_data_set_bool(status, "result", false);
+		obs_data_set_int(status, "code", 402);
+		obs_data_set_string(status, "comment", why);
+		obs_data_set_obj(entry, "requestStatus", status);
+		return entry;
+	};
+	// A batch that is too large, or asks for frame-timed execution, runs nothing and says why once.
+	if (requests.size() > kMaxBatch || obs_data_get_int(d, "executionType") != 0) {
+		OBSDataAutoRelease none = obs_data_create();
+		results.emplace_back(refused(none, "at most 64 requests, serial realtime execution only"));
+	} else {
+		size_t bytes = 0;
+		for (const auto &r : requests) {
+			if (bytes > kMaxBatchReply) {
+				results.emplace_back(refused(r, "not run: the batch reply is full"));
+				continue;
+			}
+			bool ok = false;
+			results.emplace_back(run_request(r, ok));
+			bytes += text_of(results.back()).size();
+			if (!ok && halt)
+				break;
+		}
+	}
+	OBSDataAutoRelease reply = obs_data_create();
+	obs_data_set_string(reply, "requestId", obs_data_get_string(d, "requestId"));
+	set_items(reply, "results", results);
+	queue_to(client, envelope(9, reply));
 }
 
 // Main thread. Codes are obs-websocket's RequestStatus values.
@@ -744,6 +836,113 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 			names.emplace_back(n);
 		}
 		set_items(out, "availableRequestNames", names); // objects, as obs_data has no string arrays
+		return true;
+	}
+
+	// ---- program statistics and settings (no paths, no addresses)
+	if (type == "GetStats") {
+		video_t *video = obs_get_video();
+		obs_data_set_double(out, "activeFps", obs_get_active_fps());
+		obs_data_set_double(out, "averageFrameRenderTime", obs_get_average_frame_time_ns() / 1000000.0);
+		obs_data_set_int(out, "renderSkippedFrames", obs_get_lagged_frames());
+		obs_data_set_int(out, "renderTotalFrames", obs_get_total_frames());
+		obs_data_set_int(out, "outputSkippedFrames", video ? video_output_get_skipped_frames(video) : 0);
+		obs_data_set_int(out, "outputTotalFrames", video ? video_output_get_total_frames(video) : 0);
+		obs_data_set_double(out, "memoryUsage", os_get_proc_resident_size() / (1024.0 * 1024.0));
+		return true;
+	}
+	if (type == "GetVideoSettings") {
+		obs_video_info info{};
+		if (!obs_get_video_info(&info))
+			return fail(207, "video is not ready");
+		obs_data_set_int(out, "baseWidth", info.base_width);
+		obs_data_set_int(out, "baseHeight", info.base_height);
+		obs_data_set_int(out, "outputWidth", info.output_width);
+		obs_data_set_int(out, "outputHeight", info.output_height);
+		obs_data_set_int(out, "fpsNumerator", info.fps_num);
+		obs_data_set_int(out, "fpsDenominator", info.fps_den);
+		return true;
+	}
+	if (type == "BroadcastCustomEvent") {
+		OBSDataAutoRelease data = obs_data_get_obj(in, "eventData");
+		if (!data)
+			return fail(300, "missing eventData");
+		if (text_of(data).size() > kMaxCustomEvent)
+			return fail(402, "eventData is larger than 4 KiB");
+		const uint64_t now = GetTickCount64();
+		std::erase_if(custom_events_, [now](uint64_t at) { return now - at >= 1000; });
+		if (custom_events_.size() >= kMaxCustomPerSecond)
+			return fail(207, "too many custom events; try again later");
+		custom_events_.push_back(now);
+		publish("CustomEvent", kGeneral, data);
+		return true;
+	}
+	if (type.find("VirtualCam") != std::string::npos) {
+		OBSDataAutoRelease state, r;
+		if (!call("virtualcam.get", nullptr, state))
+			return false;
+		const bool active = obs_data_get_bool(state, "active");
+		if (type == "GetVirtualCamStatus") {
+			obs_data_set_bool(out, "outputActive", active);
+			return true;
+		}
+		const bool start = type == "StartVirtualCam" || (type == "ToggleVirtualCam" && !active);
+		if (type == "StartVirtualCam" && active)
+			return fail(500, "already running");
+		if (type == "StopVirtualCam" && !active)
+			return fail(501, "not running");
+		obs_data_set_bool(out, "outputActive", start);
+		return call(start ? "virtualcam.start" : "virtualcam.stop", nullptr, r);
+	}
+	if (type.find("SceneTransition") != std::string::npos) {
+		OBSDataAutoRelease list, r, p = obs_data_create();
+		if (!call("transition.list", nullptr, list))
+			return false;
+		const std::string current = obs_data_get_string(list, "type");
+		const auto types = array_of(list, "types");
+		if (type == "SetCurrentSceneTransitionDuration") {
+			if (!obs_data_has_user_value(in, "transitionDuration"))
+				return fail(300, "missing transitionDuration");
+			const long long ms = obs_data_get_int(in, "transitionDuration");
+			if (ms < obs_data_get_int(list, "minDurationMs") || ms > obs_data_get_int(list, "maxDurationMs"))
+				return fail(402, "the duration is out of range");
+			obs_data_set_int(p, "durationMs", ms);
+			return call("transition.set", p, r);
+		}
+		if (type == "SetCurrentSceneTransition") {
+			std::string name;
+			if (!param("transitionName", name))
+				return false;
+			for (const auto &t : types)
+				if (name == obs_data_get_string(t, "name") && obs_data_get_bool(t, "available")) {
+					obs_data_set_string(p, "type", obs_data_get_string(t, "id"));
+					return call("transition.set", p, r);
+				}
+			return fail(600, "no such transition");
+		}
+		std::vector<OBSDataAutoRelease> rows;
+		for (const auto &t : types) {
+			if (!obs_data_get_bool(t, "available"))
+				continue;
+			const bool is_current = current == obs_data_get_string(t, "id");
+			if (is_current) {
+				const bool alone = type == "GetCurrentSceneTransition";
+				obs_data_set_string(out, alone ? "transitionName" : "currentSceneTransitionName",
+						    obs_data_get_string(t, "name"));
+				obs_data_set_string(out, alone ? "transitionKind" : "currentSceneTransitionKind", current.c_str());
+				if (alone) {
+					obs_data_set_bool(out, "transitionFixed", obs_data_get_bool(t, "fixed"));
+					obs_data_set_int(out, "transitionDuration", obs_data_get_int(list, "durationMs"));
+				}
+			}
+			obs_data_t *row = obs_data_create();
+			obs_data_set_string(row, "transitionName", obs_data_get_string(t, "name"));
+			obs_data_set_string(row, "transitionKind", obs_data_get_string(t, "id"));
+			obs_data_set_bool(row, "transitionFixed", obs_data_get_bool(t, "fixed"));
+			rows.emplace_back(row);
+		}
+		if (type == "GetSceneTransitionList")
+			set_items(out, "transitions", rows);
 		return true;
 	}
 

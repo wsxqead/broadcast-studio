@@ -40,7 +40,7 @@ if (Test-Path $log) { Remove-Item $log }
 
 & (Join-Path $Preview 'tools\servers.ps1') start | Out-Host
 try {
-	$appArgs = @('--qt', '--dev-url', "http://127.0.0.1:5173/?$Test=$Mode&autoQuit=1", '--settings-dir', $settings, '--log', $log, '--recordings', $rec)
+	$appArgs = @('--qt', '--dev-url', "http://127.0.0.1:5173/?$Test=$Mode&autoQuit=1", '--settings-dir', $settings, '--webview-data', (Join-Path $Work 'webview-data'), '--log', $log, '--recordings', $rec)
 	if ($DialogFile) { $appArgs += @('--dialog-file', $DialogFile) }
 	$p = Start-Process -FilePath $exe -ArgumentList $appArgs -WorkingDirectory (Split-Path $exe) -PassThru
 	if (-not $p.WaitForExit($TimeoutSec * 1000)) {

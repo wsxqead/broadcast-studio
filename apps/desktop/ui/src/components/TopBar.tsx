@@ -45,6 +45,8 @@ export function TopBar(props: {
   onRemote: () => void;
   onPlugins: () => void;
   onVirtualCamera: () => void;
+  onScreenshot: () => void;
+  onDiagExport: () => void;
   /** WP2: name of this instance (absent = default). */
   instance?: string;
   onObsImport: () => void;
@@ -84,6 +86,7 @@ export function TopBar(props: {
             { label: t('menu.remote'), onSelect: props.onRemote },
             { label: t('menu.plugins'), onSelect: props.onPlugins },
             { label: t('menu.vcam'), onSelect: props.onVirtualCamera },
+            { label: t('menu.screenshot'), onSelect: props.onScreenshot },
             { label: t('menu.obsImport'), onSelect: props.onObsImport, separator: true },
             { label: t('menu.quit'), onSelect: props.onQuit, separator: true },
           ]}
@@ -118,7 +121,7 @@ export function TopBar(props: {
             { label: t('menu.lang.en'), checked: props.lang === 'en', onSelect: () => props.onLang('en') },
           ]}
         />
-        <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.guide'), onSelect: props.onGuide }, { label: t('menu.wizard'), onSelect: props.onWizard }, { label: t('menu.update'), onSelect: props.onUpdate, separator: true }, { label: t('menu.about'), onSelect: props.onAbout }]} />
+        <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.guide'), onSelect: props.onGuide }, { label: t('menu.wizard'), onSelect: props.onWizard }, { label: t('menu.update'), onSelect: props.onUpdate, separator: true }, { label: t('menu.diag'), onSelect: props.onDiagExport }, { label: t('menu.about'), onSelect: props.onAbout }]} />
       </nav>
       <span className="topbar__spacer" />
       {props.children}

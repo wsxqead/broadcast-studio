@@ -243,7 +243,11 @@ bool OutputSession::start()
 		obs_data_set_string(ss, "server", destination_.server.c_str());
 		obs_data_set_string(ss, "key", destination_.key.c_str());
 		OBSServiceAutoRelease service = obs_service_create("rtmp_custom", (base + "_svc").c_str(), ss, nullptr);
-		OBSOutputAutoRelease output = obs_output_create("rtmp_output", base.c_str(), nullptr, nullptr);
+		OBSDataAutoRelease network = obs_data_create();
+		obs_data_set_bool(network, "dyn_bitrate", destination_.dynamic_bitrate);
+		obs_data_set_bool(network, "new_socket_loop_enabled", destination_.low_latency);
+		obs_data_set_bool(network, "low_latency_mode_enabled", destination_.low_latency);
+		OBSOutputAutoRelease output = obs_output_create("rtmp_output", base.c_str(), network, nullptr);
 		rt->service = service.Get(); // OBSService copy adds a reference; the AutoRelease drops the creation one
 		rt->output = output.Get();
 	}

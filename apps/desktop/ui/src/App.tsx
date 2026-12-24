@@ -3,7 +3,10 @@ import { bridge } from './app/bridgeInstance';
 import { testQuery } from './app/testBuild';
 import { createActions } from './app/actions';
 import { AppContext, type AppContextValue } from './app/context';
+import { CHANNEL_DEFAULTS_KEY, parseChannelDefaults } from './app/channelDefaults';
 import { ChannelAddDialog } from './components/ChannelAddDialog';
+import { DiagExportDialog } from './components/DiagExportDialog';
+import { ScreenshotDialog } from './components/ScreenshotDialog';
 import { FeatureGuide } from './components/FeatureGuide';
 import { SetupWizard, type ChannelDefaults } from './components/SetupWizard';
 import { WelcomeDialog, type WelcomeChoice } from './components/WelcomeDialog';
@@ -111,20 +114,16 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
   const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
-  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'remote' | 'plugins' | 'vcam' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'remote' | 'plugins' | 'vcam' | 'screenshot' | 'diag' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
   const [takenAtStart, setTakenAtStart] = useState(0);
   // Phase 14: first-run state (host onboarding), the feature guide and the wizard's channel defaults.
   const [onboarding, setOnboarding] = useState<AppSettings['onboarding']>('');
   const guideSeen = useRef(false);
   const [showGuide, setShowGuide] = useState(false);
   const [guidePending, setGuidePending] = useState(false);
-  const [channelDefaults, setChannelDefaults] = useState<ChannelDefaults | null>(() => {
-    try {
-      return JSON.parse(window.localStorage.getItem('ui.channelDefaults') ?? 'null') as ChannelDefaults | null;
-    } catch {
-      return null;
-    }
-  });
+  const [channelDefaults, setChannelDefaults] = useState<ChannelDefaults | null>(() => parseChannelDefaults(window.localStorage.getItem(CHANNEL_DEFAULTS_KEY)));
+  // The wizard's platform, for the next "add channel" dialog only.
+  const [suggestedPlatform, setSuggestedPlatform] = useState<string | undefined>(undefined);
   const [crash, setCrash] = useState<CrashInfo | null>(null);
   const [dockInitial, setDockInitial] = useState<string | undefined>(undefined);
   // Keyboard shortcuts (Phase 5.5): the host's list; local ones are matched here.
@@ -662,6 +661,8 @@ export function App() {
               onRemote={() => setDialog('remote')}
               onPlugins={() => setDialog('plugins')}
               onVirtualCamera={() => setDialog('vcam')}
+              onScreenshot={() => setDialog('screenshot')}
+              onDiagExport={() => setDialog('diag')}
               instance={state.info?.instance}
               onObsImport={() => setDialog('obsImport')}
               onWizard={() => setDialog('wizard')}
@@ -696,15 +697,23 @@ export function App() {
           {!WINDOW_PANEL && crash && dialog === null && <CrashNoticeDialog info={crash} onClose={() => setCrash(null)} />}
           {dialog === 'about' && <AboutDialog onClose={() => setDialog(null)} />}
           {dialog === 'config' && <ConfigManager initial={configInitial} onClose={() => setDialog(null)} onWorkspace={applyWorkspace} />}
-          {dialog === 'channelAdd' && <ChannelAddDialog onClose={() => setDialog(null)} defaults={channelDefaults} />}
+          {dialog === 'channelAdd' && <ChannelAddDialog
+              onClose={() => {
+                setSuggestedPlatform(undefined);
+                setDialog(null);
+              }}
+              defaults={suggestedPlatform ? { ...channelDefaults, platformId: suggestedPlatform } : channelDefaults}
+            />}
           {dialog === 'welcome' && !WINDOW_PANEL && <WelcomeDialog onChoose={onWelcome} />}
           {dialog === 'wizard' && (
             <SetupWizard
               onClose={() => setDialog(onboarding === 'pending' ? 'welcome' : null)}
               onDone={({ channel, openChannel }) => {
                 if (channel) {
-                  setChannelDefaults(channel);
-                  window.localStorage.setItem('ui.channelDefaults', JSON.stringify(channel));
+                  const { platformId, ...kept } = channel;
+                  setChannelDefaults(kept);
+                  setSuggestedPlatform(platformId);
+                  window.localStorage.setItem(CHANNEL_DEFAULTS_KEY, JSON.stringify(kept));
                 }
                 if (onboarding === 'pending' || onboarding === 'later') finishOnboarding('done');
                 setDialog(openChannel ? 'channelAdd' : null);
@@ -718,6 +727,8 @@ export function App() {
           {dialog === 'obsImport' && <ObsImportDialog autoPreview={obsAutoPreview} onClose={() => setDialog(null)} />}
           {dialog === 'instances' && <InstanceDialog onClose={() => setDialog(null)} />}
           {dialog === 'vcam' && <VirtualCameraDialog onClose={() => setDialog(null)} />}
+          {dialog === 'screenshot' && <ScreenshotDialog onClose={() => setDialog(null)} />}
+          {dialog === 'diag' && <DiagExportDialog onClose={() => setDialog(null)} />}
           {dialog === 'plugins' && <PluginsDialog onClose={() => setDialog(null)} />}
           {dialog === 'remote' && <RemoteControlDialog onClose={() => setDialog(null)} />}
           {dialog === 'scripts' && <ScriptsDialog onClose={() => setDialog(null)} />}

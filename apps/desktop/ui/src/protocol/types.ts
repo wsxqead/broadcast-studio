@@ -130,6 +130,8 @@ export const COMMANDS = [
   'virtualcam.get',
   'virtualcam.start',
   'virtualcam.stop',
+  'screenshot.take',
+  'diag.export',
   'plugin.list',
   'plugin.add',
   'plugin.remove',
@@ -788,6 +790,8 @@ export interface StreamPresetDoc extends ConfigDoc {
   reconnect: { enabled: boolean; retryDelaySec: number; maxRetries: number };
   /** WP2: stream delay; sec 0 = off */
   delay?: { sec: number; preserve: boolean };
+  /** WP2: OBS's advanced network options. Dynamic bitrate applies only with the channel's own encoder. */
+  network?: { dynamicBitrate?: boolean; lowLatency?: boolean };
 }
 export const RECORD_FORMATS = ['mkv', 'mp4', 'fragmented_mp4', 'mov', 'fragmented_mov'] as const;
 export type RecordFormat = (typeof RECORD_FORMATS)[number];

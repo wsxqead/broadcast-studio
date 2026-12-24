@@ -13,6 +13,7 @@
   --color-surface: #12161d;
   --color-surface-2: #1a2029;
   --color-surface-3: #232b37;
+  --color-logo-tile: #ffffff; /* behind brand logos, the same in both themes */
   --color-preview-bg: #06080b;
   --color-overlay: rgb(5 7 10 / 62%);
   /* lines */
@@ -121,6 +122,7 @@
   --color-surface: #ffffff;
   --color-surface-2: #f4f6f9;
   --color-surface-3: #e7eaf0;
+  --color-logo-tile: #ffffff; /* behind brand logos, the same in both themes */
   --color-preview-bg: #12161d;
   --color-overlay: rgb(17 21 28 / 42%);
   --color-border: #dce0e8;

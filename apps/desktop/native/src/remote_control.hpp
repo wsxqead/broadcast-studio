@@ -49,11 +49,14 @@ private:
 	struct Incoming {
 		uint64_t client;
 		std::string json;
+		bool batch = false;
 	};
 	struct Snapshot {
 		bool valid = false;
 		std::string scene, preview, scenes;
-		bool studio = false, streaming = false, recording = false, paused = false, replay = false;
+		bool studio = false, streaming = false, recording = false, paused = false, replay = false, camera = false;
+		std::string transition;
+		int64_t transition_ms = 0;
 		std::map<std::string, std::pair<bool, double>> inputs; // name -> muted, dB
 		std::map<int64_t, bool> items;                         // item of the current scene -> visible
 	};
@@ -66,6 +69,8 @@ private:
 	void queue_to(uint64_t client, const std::string &json);
 	void publish(const char *type, unsigned intent, obs_data_t *data);
 	void answer(uint64_t client, const std::string &json);
+	void answer_batch(uint64_t client, const std::string &json);
+	obs_data_t *run_request(obs_data_t *request, bool &ok);
 	bool request(const std::string &type, obs_data_t *in, OBSDataAutoRelease &out, int &code, std::string &comment);
 	Snapshot snapshot();
 	void load();
@@ -89,6 +94,8 @@ private:
 	uint64_t next_client_ = 1;
 	std::vector<std::pair<uint32_t, uint64_t>> failures_; // (address, when) // times (ms) of recent wrong passwords
 
+	std::vector<uint64_t> custom_events_; // main thread: times (ms) of recent custom events
 	std::atomic<bool> dirty_{false};
+	std::atomic<bool> replay_saved_{false};
 	Snapshot last_;
 };

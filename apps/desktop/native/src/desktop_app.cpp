@@ -1,4 +1,6 @@
 #include "desktop_app.hpp"
+#include "diag_export.hpp"
+#include "screenshot.hpp"
 
 #include "crash_report.hpp"
 
@@ -539,8 +541,14 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		pending_files_.push_back(pf);
 		PostMessageW(hwnd_, WM_APP + 12, 0, 0);
 		return; // answered by run_file_command()
-	} else if (req.cmd == "config.export" || req.cmd == "config.import") {
+	} else if (req.cmd == "screenshot.take") {
+		ok = screenshot_command(req, result, err);
+	} else if (req.cmd == "config.export" || req.cmd == "config.import" || req.cmd == "diag.export") {
 		// A file dialog runs a modal loop: not inside this WebView2 callback.
+		if (req.cmd == "diag.export" && !obs_data_get_bool(req.params, "consent")) {
+			send_to(panel, protocol::make_error(req.id, {"rejected", "consent_required|"}));
+			return;
+		}
 		PendingFileCommand pf{req.id, req.cmd, {}};
 		if (req.cmd == "config.export" && !protocol::get_string(req.params, "profileId", pf.profile_id, err)) {
 			send_to(panel, protocol::make_error(req.id, err));
@@ -591,10 +599,7 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			ok = scripts_->handle(req, result, err);
 		}
 	} else if (VirtualCamera::owns(req.cmd)) {
-		if (!vcam_)
-			err = {"not_ready", "engine is starting"};
-		else
-			ok = vcam_->handle(req, result, err);
+		ok = virtualcam_command(req, result, err);
 	} else if (PluginHost::owns(req.cmd)) {
 		if (!plugins_)
 			err = {"not_ready", "engine is starting"};
@@ -632,7 +637,78 @@ bool DesktopApp::outside_command(const char *cmd, obs_data_t *params, OBSDataAut
 	req.cmd = cmd;
 	obs_data_addref(params);
 	req.params = params;
+	if (VirtualCamera::owns(req.cmd))
+		return virtualcam_command(req, result, err);
+	if (req.cmd == "screenshot.take")
+		return screenshot_command(req, result, err);
 	return engine_command(req, result, err);
+}
+
+// The UI, controllers and scripts use the same path, so the others learn about a start or stop.
+bool DesktopApp::virtualcam_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (!vcam_) {
+		err = {"not_ready", "engine is starting"};
+		return false;
+	}
+	const bool ok = vcam_->handle(req, result, err);
+	if (ok && req.cmd != "virtualcam.get") {
+		if (remote_)
+			remote_->on_app_event("virtualcam.stateChanged");
+		if (frontend_)
+			frontend_->on_app_event("virtualcam.stateChanged");
+	}
+	return ok;
+}
+
+// The file goes to the recording folder. The reply names it without its folder.
+bool DesktopApp::screenshot_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (!engine_ || !engine_->ready()) {
+		err = {"not_ready", "the engine is not running"};
+		return false;
+	}
+	std::string source, message;
+	if (obs_data_has_user_value(req.params, "source") && !protocol::get_string(req.params, "source", source, err, 256))
+		return false;
+	const std::string folder = engine_->recording_folder();
+	std::filesystem::path file;
+	if (!screenshot::save(source, std::filesystem::path(std::u8string(folder.begin(), folder.end())), file, message)) {
+		err = {"rejected", message};
+		return false;
+	}
+	host_log::info("screenshot saved");
+	result = obs_data_create();
+	obs_data_set_string(result, "file", narrow(file.filename().wstring()).c_str());
+	return true;
+}
+
+// Program and system facts that go at the top of a diagnostic report (no names, addresses or keys).
+std::string DesktopApp::diagnostic_facts() const
+{
+	std::string text = narrow(product::kDisplayNameW) + " " + narrow(product::kVersionW) + "\nlibobs " + obs_get_version_string() + "\n";
+	OSVERSIONINFOEXW os{sizeof(os)};
+	using RtlGetVersionFn = LONG(WINAPI *)(OSVERSIONINFOEXW *);
+	if (const auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")))
+		if (fn(&os) == 0)
+			text += "Windows " + std::to_string(os.dwMajorVersion) + "." + std::to_string(os.dwMinorVersion) + "." +
+				std::to_string(os.dwBuildNumber) + "\n";
+	DISPLAY_DEVICEW device{sizeof(device)};
+	for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &device, 0); ++i)
+		if (device.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)
+			text += "GPU " + narrow(device.DeviceString) + "\n";
+	SYSTEM_INFO cpu{};
+	GetSystemInfo(&cpu);
+	MEMORYSTATUSEX memory{sizeof(memory)};
+	GlobalMemoryStatusEx(&memory);
+	text += "CPU threads " + std::to_string(cpu.dwNumberOfProcessors) + ", memory " +
+		std::to_string(memory.ullTotalPhys >> 30) + " GiB\n";
+	obs_video_info info{};
+	if (obs_get_video_info(&info))
+		text += "video " + std::to_string(info.base_width) + "x" + std::to_string(info.base_height) + " -> " +
+			std::to_string(info.output_width) + "x" + std::to_string(info.output_height) + " @ " +
+			std::to_string(info.fps_num) + "/" + std::to_string(info.fps_den) + "\n";
+	return text;
 }
 
 bool DesktopApp::engine_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
@@ -715,11 +791,14 @@ void DesktopApp::run_file_command()
 			run_open_dialog(pf);
 			continue;
 		}
-		const bool is_export = pf.cmd == "config.export";
+		const bool is_report = pf.cmd == "diag.export";
+		const bool is_export = pf.cmd == "config.export" || is_report;
 		std::wstring path = options_.dialog_file;
 		if (path.empty()) {
 			wchar_t buf[MAX_PATH] = L"";
-			if (is_export) {
+			if (is_report) {
+				wcscpy_s(buf, L"onframe-diagnostics");
+			} else if (is_export) {
 				const std::string name = config_->profile_name(pf.profile_id);
 				const int n = MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, buf, MAX_PATH - 8);
 				if (n <= 0)
@@ -730,10 +809,10 @@ void DesktopApp::run_file_command()
 			}
 			OPENFILENAMEW ofn = {sizeof(ofn)};
 			ofn.hwndOwner = hwnd_;
-			ofn.lpstrFilter = L"JSON (*.json)\0*.json\0";
+			ofn.lpstrFilter = is_report ? L"Text (*.txt)\0*.txt\0" : L"JSON (*.json)\0*.json\0";
 			ofn.lpstrFile = buf;
 			ofn.nMaxFile = MAX_PATH;
-			ofn.lpstrDefExt = L"json";
+			ofn.lpstrDefExt = is_report ? L"txt" : L"json";
 			ofn.Flags = OFN_NOCHANGEDIR | (is_export ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
 			const BOOL chosen = is_export ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
 			if (!chosen) {
@@ -743,8 +822,15 @@ void DesktopApp::run_file_command()
 			path = buf;
 		}
 		std::string error, new_id;
-		const bool ok = is_export ? config_->export_profile(pf.profile_id, path, error)
-					  : config_->import_file(path, new_id, error);
+		bool ok;
+		if (is_report) {
+			ok = diag_export::write(path, options_.log_path, diagnostic_facts());
+			if (!ok)
+				error = "write_failed|";
+		} else {
+			ok = is_export ? config_->export_profile(pf.profile_id, path, error)
+				       : config_->import_file(path, new_id, error);
+		}
 		if (!ok) {
 			send_to(pf.panel, protocol::make_error(pf.id, {"rejected", error}));
 			continue;

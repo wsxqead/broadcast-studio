@@ -45,6 +45,10 @@ struct Destination {
 	// kind "rtmp": stream delay (0 = off). preserve: keep the delayed part over a reconnect.
 	int delay_sec = 0;
 	bool delay_preserve = true;
+	// kind "rtmp", OBS's advanced network options. Dynamic bitrate changes the video encoder while on air, so
+	// it is only set for a destination with its own encoder.
+	bool dynamic_bitrate = false;
+	bool low_latency = false; // new socket loop + low-latency mode
 };
 
 // libobs output id and muxer settings of a recording format, the file

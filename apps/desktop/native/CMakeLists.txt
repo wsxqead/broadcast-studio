@@ -91,6 +91,8 @@ add_executable(broadcast-studio-desktop WIN32
   src/frontend_api.cpp
   src/plugin_host.cpp
   src/virtual_camera.cpp
+  src/screenshot.cpp
+  src/diag_export.cpp
   src/obs_import.cpp
   src/preview_host.cpp
   src/protocol.cpp
@@ -116,7 +118,7 @@ target_include_directories(broadcast-studio-desktop PRIVATE src "${CMAKE_CURRENT
 target_include_directories(broadcast-studio-desktop SYSTEM PRIVATE "${BS_WEBVIEW2_SDK}/build/native/include")
 # Static WebView2 loader: no WebView2Loader.dll to ship. version.lib is its dependency.
 target_link_libraries(broadcast-studio-desktop PRIVATE bs_core bcrypt winhttp dbghelp
-  "${BS_WEBVIEW2_SDK}/build/native/x64/WebView2LoaderStatic.lib" version ole32 shell32 advapi32 comdlg32 ws2_32)
+  "${BS_WEBVIEW2_SDK}/build/native/x64/WebView2LoaderStatic.lib" version ole32 shell32 advapi32 comdlg32 ws2_32 windowscodecs)
 set_property(TARGET broadcast-studio-desktop PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
 # Lua scripts (WP2): OBS's scripting library, loaded only when the user has a script.

@@ -1435,6 +1435,14 @@ textarea.ui-input {
   height: 70%;
   object-fit: contain;
 }
+.platform-mark img {
+  width: 80%;
+  height: 80%;
+}
+/* Brand logos keep their own colours, so they sit on a white tile in both themes. */
+.platform-mark:has(img) {
+  background: var(--color-logo-tile);
+}
 .platform-mark--sm {
   width: 18px;
   height: 18px;

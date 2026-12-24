@@ -16,7 +16,7 @@ for i in 0 1 2; do
 done
 sleep 2
 ( cd "$(dirname "$exe")" && exec "$exe" --qt --dev-url "http://127.0.0.1:5173/?p13Test=3&autoQuit=1" \
-  --settings-dir "$(cygpath -w "$work/settings")" --log "$(cygpath -w "$log")" --recordings "$(cygpath -w "$work/recordings")" >/dev/null 2>&1 ) &
+  --settings-dir "$(cygpath -w "$work/settings")" --webview-data "$(cygpath -w "$work/webview-data")" --log "$(cygpath -w "$log")" --recordings "$(cygpath -w "$work/recordings")" >/dev/null 2>&1 ) &
 app=$!
 waited=0
 while kill -0 $app 2>/dev/null && [ $waited -lt 200 ]; do

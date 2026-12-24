@@ -122,6 +122,8 @@
     "virtualcam.get",
     "virtualcam.start",
     "virtualcam.stop",
+    "screenshot.take",
+    "diag.export",
     "plugin.list",
     "plugin.add",
     "plugin.remove",
@@ -1099,6 +1101,16 @@
       "params": {},
       "result": "{active,registered}",
       "notes": "virtual_camera.cpp"
+    },
+    "screenshot.take": {
+      "params": {"source": "string?"},
+      "result": "{file}",
+      "notes": "screenshot.cpp; source = a source name, omitted = the Program picture; a PNG in the recording folder, never replaces a file"
+    },
+    "diag.export": {
+      "params": {"consent": "bool"},
+      "result": "{file}",
+      "notes": "diag_export.cpp; consent must be true; the user picks the file; logs are redacted; nothing is sent"
     },
     "plugin.list": {
       "params": {},

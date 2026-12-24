@@ -1,7 +1,7 @@
 // OBS frontend API compatibility (WP2), exercised from a Lua script: scene list and current scene, switching,
 // recording control and state, events, and calls from the graphics thread (script timer).
 // Usage: node frontend.mjs <new workdir>  Env: BS_PREVIEW
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { launch, sleep, purgeKeys } from '../wp1/app.mjs';
 
 const work = process.argv[2].replaceAll('\\', '/');
@@ -37,6 +37,9 @@ local function on_event(e)
   if e == obs.OBS_FRONTEND_EVENT_SCENE_CHANGED then write("event scene " .. current())
   elseif e == obs.OBS_FRONTEND_EVENT_RECORDING_STARTED then write("event recording started")
   elseif e == obs.OBS_FRONTEND_EVENT_RECORDING_STOPPED then write("event recording stopped")
+  elseif e == obs.OBS_FRONTEND_EVENT_VIRTUALCAM_STARTED then write("event camera started")
+  elseif e == obs.OBS_FRONTEND_EVENT_VIRTUALCAM_STOPPED then write("event camera stopped")
+  elseif e == obs.OBS_FRONTEND_EVENT_TRANSITION_DURATION_CHANGED then write("event duration " .. obs.obs_frontend_get_transition_duration())
   end
 end
 function script_properties()
@@ -56,6 +59,10 @@ function script_properties()
   end)
   obs.obs_properties_add_button(p, "rec", "rec", function() obs.obs_frontend_recording_start(); return false end)
   obs.obs_properties_add_button(p, "stop", "stop", function() obs.obs_frontend_recording_stop(); return false end)
+  obs.obs_properties_add_button(p, "camera", "camera", function() obs.obs_frontend_start_virtualcam(); return false end)
+  obs.obs_properties_add_button(p, "cameraoff", "cameraoff", function() obs.obs_frontend_stop_virtualcam(); return false end)
+  obs.obs_properties_add_button(p, "duration", "duration", function() obs.obs_frontend_set_transition_duration(900); return false end)
+  obs.obs_properties_add_button(p, "shot", "shot", function() obs.obs_frontend_take_screenshot(); return false end)
   return p
 end
 function script_load(settings)
@@ -89,6 +96,15 @@ try {
   await press('stop');
   await sleep(2000);
   check('and stops it', (await app.req('output.list')).recording.state === 'Idle' && /event recording stopped/.test(ran()));
+  await press('duration');
+  check('a script changes the transition duration', (await app.req('transition.list')).durationMs === 900 && /event duration 900/.test(ran()), ran().slice(-200));
+  await press('camera');
+  const cameraOn = (await app.req('virtualcam.get')).active;
+  await press('cameraoff');
+  check('a script starts and stops the virtual camera', cameraOn && !(await app.req('virtualcam.get')).active && /event camera started/.test(ran()) && /event camera stopped/.test(ran()), ran().slice(-200));
+  await press('shot');
+  const pictures = () => (existsSync(`${data}/recordings`) ? readdirSync(`${data}/recordings`).filter((n) => n.endsWith('.png')) : []);
+  check('a script saves a screenshot', pictures().length === 1, pictures().join());
   await app.quit();
   check('closes normally', app.exit === 0, `${app.exit}`);
   const log = readFileSync(`${data}/logs/desktop.log`, 'utf8');

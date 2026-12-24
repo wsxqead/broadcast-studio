@@ -802,6 +802,10 @@ Destination ConfigService::stream_destination(obs_data_t *preset, bool enabled, 
 		d.delay_sec = static_cast<int>(num(delay, "sec", 0));
 		d.delay_preserve = !has(delay, "preserve") || obs_data_get_bool(delay, "preserve");
 	}
+	if (OBSDataAutoRelease network = obs_data_get_obj(preset, "network")) {
+		d.dynamic_bitrate = obs_data_get_bool(network, "dynamicBitrate") && !d.profile.own_tag.empty();
+		d.low_latency = obs_data_get_bool(network, "lowLatency");
+	}
 	d.enabled = enabled;
 	blocked.clear();
 	if (!credential_store::get(d.id, d.key)) // in memory only, for the output settings
@@ -1198,6 +1202,12 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 			if (!int_field(din, d, "sec", 0, 1800, false, e))
 				return false;
 			obs_data_set_obj(out, "delay", d);
+		}
+		if (OBSDataAutoRelease nin = obs_data_get_obj(in, "network")) {
+			OBSDataAutoRelease n = child(out, "network");
+			bool_field(nin, n, "dynamicBitrate");
+			bool_field(nin, n, "lowLatency");
+			obs_data_set_obj(out, "network", n);
 		}
 		return true;
 	}
@@ -2095,6 +2105,32 @@ bool ConfigService::export_profile(const std::string &profile_id, const fs::path
 	return true;
 }
 
+namespace {
+
+// Lowers every "webpage_control_level" above read access, at any depth.
+void limit_page_control(obs_data_t *data, int depth = 0)
+{
+	if (!data || depth > 64)
+		return;
+	if (obs_data_has_user_value(data, "webpage_control_level") && obs_data_get_double(data, "webpage_control_level") > 1.0)
+		obs_data_set_int(data, "webpage_control_level", 1);
+	for (obs_data_item_t *item = obs_data_first(data); item; obs_data_item_next(&item)) {
+		const obs_data_type type = obs_data_item_gettype(item);
+		if (type == OBS_DATA_OBJECT) {
+			OBSDataAutoRelease child = obs_data_item_get_obj(item);
+			limit_page_control(child, depth + 1);
+		} else if (type == OBS_DATA_ARRAY) {
+			OBSDataArrayAutoRelease array = obs_data_item_get_array(item);
+			for (size_t n = 0; n < obs_data_array_count(array); ++n) {
+				OBSDataAutoRelease entry = obs_data_array_item(array, n);
+				limit_page_control(entry, depth + 1);
+			}
+		}
+	}
+}
+
+} // namespace
+
 bool ConfigService::import_file(const fs::path &file, std::string &new_profile_id, std::string &error)
 {
 	std::ifstream in(file, std::ios::binary);
@@ -2124,9 +2160,9 @@ bool ConfigService::import_file(const fs::path &file, std::string &new_profile_i
 			// Scene collections are copied as they are (sources/scenes are data the engine validates when loading).
 			if (std::string(kind) == "sceneCollection") {
 				// A browser source from an imported file gets no control of the program (streaming, scenes).
-				static const std::regex control("(\"webpage_control_level\"\\s*:\\s*)[2-9]");
-				const std::string safe = std::regex_replace(std::string(obs_data_get_json(d)), control, "$011");
-				OBSDataAutoRelease copy = obs_data_create_from_json(safe.c_str());
+				// Done on the parsed document: however the number or the key was written.
+				OBSDataAutoRelease copy = deep_copy(d);
+				limit_page_control(copy);
 				obs_data_apply(out, copy);
 				if (!valid_name(str(out, "name")))
 					obs_data_set_string(out, "name", "가져온 장면 컬렉션");

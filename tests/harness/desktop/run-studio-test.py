@@ -99,7 +99,7 @@ try:
     time.sleep(2)
     if args.mode == 1:
         threading.Thread(target=watch, daemon=True).start()
-    app = start("app", [EXE, "--qt", "--dev-url", f"http://127.0.0.1:5173/?studioTest={args.mode}&autoQuit=1", "--settings-dir", SET, "--log", LOG,
+    app = start("app", [EXE, "--qt", "--dev-url", f"http://127.0.0.1:5173/?studioTest={args.mode}&autoQuit=1", "--settings-dir", SET, "--webview-data", os.path.join(WORK, "webview-data"), "--log", LOG,
                         "--recordings", os.path.join(WORK, "recordings")], os.path.dirname(EXE), "the app under test")
     t0 = time.time()
     while app.poll() is None and time.time() - t0 < args.timeout:

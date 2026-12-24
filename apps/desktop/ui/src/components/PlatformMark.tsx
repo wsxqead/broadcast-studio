@@ -1,9 +1,9 @@
 /**
  * Identifies a streaming platform next to a channel or a choice.
  *
- * An official logo is shown only when its file is in assets/platforms/<adapter id>.svg (or .png), added after its
- * terms of use were checked and recorded there (README.md). Without one the platform gets a plain two-letter tag:
- * no logo is redrawn. Custom RTMP has this program's own broadcast icon. Files are bundled; nothing is fetched.
+ * The official logo in assets/platforms/<adapter id>.svg (or .png) is shown, unmodified; sources and terms are
+ * recorded in README.md there. A platform without a file gets a plain two-letter tag: no logo is redrawn.
+ * Custom RTMP has this program's own broadcast icon. Files are bundled; nothing is fetched.
  */
 const FILES = import.meta.glob<string>('../assets/platforms/*.{svg,png}', { eager: true, query: '?url', import: 'default' });
 const LOGOS = new Map(Object.entries(FILES).map(([path, url]) => [path.replace(/^.*\/|\.(svg|png)$/g, ''), url]));

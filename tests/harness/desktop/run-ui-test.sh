@@ -22,7 +22,7 @@ timeout_s=${TIMEOUT_S:-300}
 mkdir -p "$work/recordings"
 if [ "$fresh" = "--fresh" ] && [ -d "$work/settings" ]; then
   "$exe" --purge-credentials --settings-dir "$(cygpath -w "$work/settings")" --log "$(cygpath -w "$work/purge.log")" </dev/null >/dev/null 2>&1
-  rm -rf "$work/settings"
+  rm -rf "$work/settings" "$work/webview-data"
 fi
 log="$work/$test_name-$mode.log"; rm -f "$log"
 pids=()
@@ -32,7 +32,7 @@ for i in 0 1 2; do
 done
 sleep 2
 ( cd "$(dirname "$exe")" && exec "$exe" --qt --dev-url "http://127.0.0.1:5173/?$test_name=$mode&autoQuit=1" \
-  --settings-dir "$(cygpath -w "$work/settings")" --log "$(cygpath -w "$log")" --recordings "$(cygpath -w "$work/recordings")" \
+  --settings-dir "$(cygpath -w "$work/settings")" --webview-data "$(cygpath -w "$work/webview-data")" --log "$(cygpath -w "$log")" --recordings "$(cygpath -w "$work/recordings")" \
   ${EXTRA_ARGS:-} >/dev/null 2>&1 ) &
 app=$!
 waited=0

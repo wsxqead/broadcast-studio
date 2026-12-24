@@ -423,7 +423,7 @@ def main():
         stop_all(); sys.exit("servers did not come up")
     threading.Thread(target=sampler, daemon=True).start()
     url = f"http://127.0.0.1:5173/?integrationTest={args.mode}&autoQuit=1&minutes={args.minutes}&speed={args.speed}"
-    app = start("app", [EXE, "--qt", "--dev-url", url, "--settings-dir", settings, "--log", LOG, "--recordings", os.path.join(WORK, "recordings"),
+    app = start("app", [EXE, "--qt", "--dev-url", url, "--settings-dir", settings, "--webview-data", os.path.join(WORK, "webview-data"), "--log", LOG, "--recordings", os.path.join(WORK, "recordings"),
                         "--dock-data", os.path.join(WORK, "dock-data")], os.path.dirname(EXE), f"desktop app, integrationTest={args.mode}")
     app_pid[0] = app.pid
     ev(f"app pid {app.pid}")

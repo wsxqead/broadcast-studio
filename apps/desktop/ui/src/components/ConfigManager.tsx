@@ -300,6 +300,18 @@ export function ConfigManager({
               ))}
             </select>
           </Field>
+          <Field label={t('cfg.dynamicBitrate')} hint={t('cfg.dynamicBitrateHint')}>
+            <input
+              type="checkbox"
+              data-testid="cfg-dynamic-bitrate"
+              disabled={s.video.encoderMode !== 'own'}
+              checked={s.video.encoderMode === 'own' && !!s.network?.dynamicBitrate}
+              onChange={(e) => set({ ...doc, network: { ...s.network, dynamicBitrate: e.target.checked } })}
+            />
+          </Field>
+          <Field label={t('cfg.lowLatency')} hint={t('cfg.lowLatencyHint')}>
+            <input type="checkbox" data-testid="cfg-low-latency" checked={!!s.network?.lowLatency} onChange={(e) => set({ ...doc, network: { ...s.network, lowLatency: e.target.checked } })} />
+          </Field>
           <Field label={t('cfg.reconnect')}>
             <input type="checkbox" checked={s.reconnect.enabled} onChange={(e) => set({ ...doc, reconnect: { ...s.reconnect, enabled: e.target.checked } })} />
           </Field>

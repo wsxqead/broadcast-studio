@@ -40,6 +40,13 @@ function controller(password, { identify = true } = {}) {
         ws.send(JSON.stringify({ op: 6, d: { requestType, requestId, requestData } }));
         setTimeout(() => res({ requestStatus: { result: false, code: -1 } }), 5000);
       });
+    c.batch = (requests, haltOnFailure = false) =>
+      new Promise((res) => {
+        const requestId = `b${c.next++}`;
+        c.waiting.set(requestId, res);
+        ws.send(JSON.stringify({ op: 8, d: { requestId, haltOnFailure, requests } }));
+        setTimeout(() => res({ results: null }), 5000);
+      });
     ws.onmessage = (m) => {
       const { op, d } = JSON.parse(m.data);
       if (op === 0) {
@@ -50,7 +57,7 @@ function controller(password, { identify = true } = {}) {
         c.identified = true;
         done(c);
       } else if (op === 5) c.events.push(d);
-      else if (op === 7) c.waiting.get(d.requestId)?.(d);
+      else if (op === 7 || op === 9) c.waiting.get(d.requestId)?.(d);
     };
     ws.onclose = (e) => {
       c.closed = e.code;
@@ -148,6 +155,44 @@ try {
   check('an unknown scene (600)', (await c.req('SetCurrentProgramScene', { sceneName: 'none' })).requestStatus.code === 600);
   const many = await Promise.all(Array.from({ length: 50 }, () => c.req('GetSceneList')));
   check('50 requests at once are all answered', many.every((r) => r.requestStatus.result));
+  // ---- batches, statistics, transitions, custom events, virtual camera
+  const ran = await c.batch([{ requestType: 'GetVersion' }, { requestType: 'Nope' }, { requestType: 'GetStats', requestId: 's' }]);
+  check('a request batch is answered in order', ran.results?.map((r) => r.requestStatus.code).join() === '100,204,100', JSON.stringify(ran.results?.map((r) => r.requestStatus.code)));
+  const halted = await c.batch([{ requestType: 'Nope' }, { requestType: 'GetVersion' }], true);
+  check('haltOnFailure stops the batch', halted.results?.length === 1, `${halted.results?.length}`);
+  const tooMany = await c.batch(Array.from({ length: 65 }, () => ({ requestType: 'GetVersion' })));
+  check('a batch over 64 requests runs nothing and says so', tooMany.results?.length === 1 && tooMany.results[0].requestStatus.code === 402);
+  check('a large custom event is refused', (await c.req('BroadcastCustomEvent', { eventData: { big: 'x'.repeat(5000) } })).requestStatus.code === 402);
+  const burst = await Promise.all(Array.from({ length: 30 }, () => c.req('BroadcastCustomEvent', { eventData: { n: 1 } })));
+  check('custom events are limited to 20 a second', burst.filter((r) => r.requestStatus.result).length === 20, `${burst.filter((r) => r.requestStatus.result).length}`);
+  await sleep(1100);
+  const stats = (await c.req('GetStats')).responseData;
+  check('GetStats', stats.activeFps > 0 && stats.renderTotalFrames > 0 && stats.memoryUsage > 0, JSON.stringify(stats));
+  const videoSettings = (await c.req('GetVideoSettings')).responseData;
+  check('GetVideoSettings', videoSettings.baseWidth > 0 && videoSettings.fpsNumerator > 0, JSON.stringify(videoSettings));
+  const transitions = (await c.req('GetSceneTransitionList')).responseData;
+  const other = transitions.transitions.find((t) => t.transitionName !== transitions.currentSceneTransitionName && !t.transitionFixed);
+  c.events.length = 0;
+  const changedTo = await c.req('SetCurrentSceneTransition', { transitionName: other?.transitionName });
+  await c.req('SetCurrentSceneTransitionDuration', { transitionDuration: 700 });
+  await sleep(900);
+  const current = (await c.req('GetCurrentSceneTransition')).responseData;
+  check('changes the transition and its duration', changedTo.requestStatus.result && current.transitionName === other?.transitionName && current.transitionDuration === 700, JSON.stringify(current));
+  check('and reports both', ['CurrentSceneTransitionChanged', 'CurrentSceneTransitionDurationChanged'].every((n) => c.events.some((e) => e.eventType === n)), JSON.stringify(c.events.map((e) => e.eventType)));
+  check('an unknown transition (600)', (await c.req('SetCurrentSceneTransition', { transitionName: 'none' })).requestStatus.code === 600);
+  c.events.length = 0;
+  await c.req('BroadcastCustomEvent', { eventData: { hello: 'world' } });
+  await sleep(500);
+  check('a custom event reaches controllers', c.events.some((e) => e.eventType === 'CustomEvent' && e.eventData.hello === 'world'));
+  c.events.length = 0;
+  const camera = await c.req('StartVirtualCam');
+  await sleep(900);
+  const on2 = (await c.req('GetVirtualCamStatus')).responseData.outputActive;
+  await c.req('StopVirtualCam');
+  await sleep(900);
+  const off2 = (await c.req('GetVirtualCamStatus')).responseData.outputActive;
+  const cameraEvents = c.events.filter((e) => e.eventType === 'VirtualcamStateChanged').map((e) => e.eventData.outputActive);
+  check('starts and stops the virtual camera and reports it', camera.requestStatus.result && on2 === true && off2 === false && cameraEvents.join() === 'true,false', `${camera.requestStatus.code} ${on2} ${off2} ${cameraEvents}`);
   c.ws.close();
 
   const file = readFileSync(`${data}/settings/websocket.json`, 'utf8');

@@ -20,6 +20,8 @@ public:
 		std::vector<std::pair<std::string, std::string>> scenes; // id, name
 		std::string current, preview;
 		bool studio = false, streaming = false, stream_busy = false, recording = false, paused = false, replay = false;
+		bool camera = false;
+		std::string transition;
 		int duration = 0;
 	};
 
@@ -41,6 +43,11 @@ public:
 	{
 		if (ready_ && !dirty_.exchange(true))
 			host_.wake();
+	}
+	void replay_saved()
+	{
+		saved_ = true;
+		changed();
 	}
 	void process()
 	{
@@ -84,6 +91,14 @@ public:
 			fire(now.paused ? OBS_FRONTEND_EVENT_RECORDING_PAUSED : OBS_FRONTEND_EVENT_RECORDING_UNPAUSED);
 		if (now.replay != was.replay)
 			fire(now.replay ? OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED : OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED);
+		if (saved_.exchange(false))
+			fire(OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED);
+		if (now.camera != was.camera)
+			fire(now.camera ? OBS_FRONTEND_EVENT_VIRTUALCAM_STARTED : OBS_FRONTEND_EVENT_VIRTUALCAM_STOPPED);
+		if (now.transition != was.transition)
+			fire(OBS_FRONTEND_EVENT_TRANSITION_CHANGED);
+		if (now.duration != was.duration)
+			fire(OBS_FRONTEND_EVENT_TRANSITION_DURATION_CHANGED);
 	}
 
 	// ---- windows ----
@@ -115,9 +130,19 @@ public:
 				da_push_back(sources->sources, &ref);
 	}
 	obs_source_t *obs_frontend_get_current_transition() override { return on_main() ? host_.transition_ref() : nullptr; }
-	void obs_frontend_set_current_transition(obs_source_t *) override {}
+	void obs_frontend_set_current_transition(obs_source_t *transition) override
+	{
+		const char *type = transition ? obs_source_get_id(transition) : nullptr;
+		if (!type)
+			return;
+		const std::string id = type;
+		act("transition.set", [id](obs_data_t *p) { obs_data_set_string(p, "type", id.c_str()); });
+	}
 	int obs_frontend_get_transition_duration() override { return snapshot().duration; }
-	void obs_frontend_set_transition_duration(int) override {}
+	void obs_frontend_set_transition_duration(int ms) override
+	{
+		act("transition.set", [ms](obs_data_t *p) { obs_data_set_int(p, "durationMs", ms); });
+	}
 	void obs_frontend_release_tbar() override {}
 	int obs_frontend_get_tbar_position() override { return 0; }
 	void obs_frontend_set_tbar_position(int) override {}
@@ -211,12 +236,30 @@ public:
 	void on_load(obs_data_t *) override {}
 	void on_preload(obs_data_t *) override {}
 	void on_save(obs_data_t *) override {}
-	void obs_frontend_take_screenshot() override {}
-	void obs_frontend_take_source_screenshot(obs_source_t *) override {}
+	// A script calling in a loop must not fill the disk: one picture a second.
+	bool picture_due()
+	{
+		const uint64_t now = GetTickCount64();
+		uint64_t last = last_picture_.load();
+		return now - last >= 1000 && last_picture_.compare_exchange_strong(last, now);
+	}
+	void obs_frontend_take_screenshot() override
+	{
+		if (picture_due())
+			act("screenshot.take");
+	}
+	void obs_frontend_take_source_screenshot(obs_source_t *source) override
+	{
+		const char *name = source ? obs_source_get_name(source) : nullptr;
+		if (!name || !picture_due())
+			return;
+		const std::string copy = name;
+		act("screenshot.take", [copy](obs_data_t *p) { obs_data_set_string(p, "source", copy.c_str()); });
+	}
 	obs_output_t *obs_frontend_get_virtualcam_output() override { return nullptr; }
-	void obs_frontend_start_virtualcam() override {}
-	void obs_frontend_stop_virtualcam() override {}
-	bool obs_frontend_virtualcam_active() override { return false; }
+	void obs_frontend_start_virtualcam() override { act("virtualcam.start"); }
+	void obs_frontend_stop_virtualcam() override { act("virtualcam.stop"); }
+	bool obs_frontend_virtualcam_active() override { return snapshot().camera; }
 	void obs_frontend_reset_video() override {}
 	void obs_frontend_open_source_properties(obs_source_t *) override {}
 	void obs_frontend_open_source_filters(obs_source_t *) override {}
@@ -290,6 +333,11 @@ private:
 			s.replay = busy(replay);
 		}
 		s.duration = host_.transition_ms();
+		OBSDataAutoRelease camera;
+		if (host_.call("virtualcam.get", none, camera, err))
+			s.camera = obs_data_get_bool(camera, "active");
+		if (host_.call("transition.list", none, transition, err))
+			s.transition = obs_data_get_string(transition, "type");
 		out = std::move(s);
 		return true;
 	}
@@ -378,7 +426,8 @@ private:
 	State state_;
 	std::vector<std::pair<obs_frontend_event_cb, void *>> listeners_;
 	std::vector<std::function<void()>> later_;
-	std::atomic<bool> ready_{false}, dirty_{false};
+	std::atomic<bool> ready_{false}, dirty_{false}, saved_{false};
+	std::atomic<uint64_t> last_picture_{0};
 };
 
 FrontendApi::FrontendApi(Host host) : callbacks_(new Callbacks(std::move(host)))
@@ -404,7 +453,11 @@ void FrontendApi::closing()
 void FrontendApi::on_app_event(const char *event)
 {
 	static const char *const kWatched[] = {"scene.changed", "transition.changed", "output.stateChanged",
-					       "replay.stateChanged", "recording.stateChanged"};
+					       "replay.stateChanged", "recording.stateChanged", "virtualcam.stateChanged"};
+	if (std::strcmp(event, "replay.saved") == 0) {
+		callbacks_->replay_saved();
+		return;
+	}
 	for (const char *w : kWatched)
 		if (std::strcmp(event, w) == 0) {
 			callbacks_->changed();

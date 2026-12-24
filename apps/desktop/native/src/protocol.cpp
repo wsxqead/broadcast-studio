@@ -44,6 +44,7 @@ const std::vector<std::string> &commands()
 		// Phase 6: platform adapters
 		"platform.list",    "service.list",    
 		"virtualcam.get",  "virtualcam.start", "virtualcam.stop",
+		"screenshot.take",  "diag.export",
 		"plugin.list",      "plugin.add",      "plugin.remove",
 		"websocket.get",    "websocket.set",   "websocket.setPassword",
 		"script.setPython", "script.list",      "script.add",      "script.remove",   "script.reload",
