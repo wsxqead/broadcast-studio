@@ -1413,6 +1413,39 @@ textarea.ui-input {
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: var(--space-2);
 }
+/* Platform identification (PlatformMark): a bundled official logo, or a plain tag. */
+.platform-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-control);
+  height: var(--size-control);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-3);
+  color: var(--color-text);
+  font-size: 11px;
+  font-weight: var(--font-weight-strong);
+  line-height: 1;
+}
+.platform-mark img,
+.platform-mark svg {
+  width: 70%;
+  height: 70%;
+  object-fit: contain;
+}
+.platform-mark--sm {
+  width: 18px;
+  height: 18px;
+  font-size: 9px;
+  vertical-align: middle;
+}
+.platform-select {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
 .platform-card {
   display: flex;
   flex-direction: column;

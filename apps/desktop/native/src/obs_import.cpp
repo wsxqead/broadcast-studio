@@ -772,6 +772,11 @@ private:
 		static const std::set<std::string> kWeb = {"http", "https"};
 		bool stripped = false;
 		if (ours == "browser_source") {
+			// A page from an imported file gets no control of the program (streaming, scenes).
+			if (obs_data_get_int(s, "webpage_control_level") > 1) {
+				obs_data_set_int(s, "webpage_control_level", 1);
+				notes.push_back("browser_control_reset");
+			}
 			const bool local = obs_data_get_bool(s, "is_local_file");
 			const std::string url = str(s, "url");
 			if (!local && !url.empty() && url != "about:blank") {

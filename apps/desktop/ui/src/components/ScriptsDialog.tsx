@@ -14,40 +14,55 @@ interface Script {
   log: string;
 }
 
-/** Lua scripts (WP2): added only by choosing a file here; they run with this user's rights. */
+interface List {
+  scripts: Script[];
+  python: string;
+  pythonLoaded: boolean;
+  restartNeeded: boolean;
+}
+
+/** Lua and Python scripts (WP2): added only by choosing a file here; they run with this user's rights. */
 export function ScriptsDialog({ onClose }: { onClose: () => void }) {
   const { bridge } = useApp();
   const t = useT();
   const lang = useLang();
   const [scripts, setScripts] = useState<Script[]>([]);
   const [open, setOpen] = useState('');
+  const [python, setPython] = useState({ path: '', loaded: false, restart: false });
+  const [folder, setFolder] = useState('');
   const [error, setError] = useState('');
 
+  const show = useCallback((r: List) => {
+    setScripts(r.scripts);
+    setPython({ path: r.python, loaded: r.pythonLoaded, restart: r.restartNeeded });
+    setFolder(r.python);
+  }, []);
+
   const run = useCallback(
-    async (cmd: 'script.list' | 'script.add' | 'script.remove' | 'script.reload', params?: Record<string, unknown>) => {
+    async (cmd: 'script.list' | 'script.add' | 'script.remove' | 'script.reload' | 'script.setPython', params?: Record<string, unknown>) => {
       try {
         setError('');
-        setScripts((await bridge.request<{ scripts: Script[] }>(cmd, params)).scripts);
+        show(await bridge.request<List>(cmd, params));
       } catch (e) {
         setError(describeError(lang, e));
       }
     },
-    [bridge, lang],
+    [bridge, lang, show],
   );
   useEffect(() => {
     let alive = true;
     bridge
-      .request<{ scripts: Script[] }>('script.list')
-      .then((r) => alive && setScripts(r.scripts))
+      .request<List>('script.list')
+      .then((r) => alive && show(r))
       .catch(() => undefined);
     return () => {
       alive = false;
     };
-  }, [bridge]);
+  }, [bridge, show]);
 
   const add = async () => {
     try {
-      const r = await bridge.request<{ path: string }>('dialog.openFile', { mode: 'open', filter: 'Lua (*.lua)|*.lua' }, 600000);
+      const r = await bridge.request<{ path: string }>('dialog.openFile', { mode: 'open', filter: 'Lua, Python (*.lua;*.py)|*.lua;*.py' }, 600000);
       if (r.path) await run('script.add', { path: r.path });
     } catch (e) {
       setError(describeError(lang, e));
@@ -72,6 +87,21 @@ export function ScriptsDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <p className="small muted">{t('scripts.warning')}</p>
+      <div className="cfg-row small">
+        <input
+          className="grow"
+          value={folder}
+          placeholder={t('scripts.pythonPlaceholder')}
+          onChange={(e) => setFolder(e.target.value)}
+          aria-label={t('scripts.pythonFolder')}
+        />
+        <Button small disabled={folder === python.path} onClick={() => void run('script.setPython', { path: folder.trim() })}>
+          {t('scripts.pythonApply')}
+        </Button>
+      </div>
+      <p className="small muted">
+        {python.restart ? t('scripts.pythonRestart') : python.loaded ? t('scripts.pythonLoaded') : t('scripts.pythonNone')}
+      </p>
       {scripts.length === 0 && <p className="small">{t('scripts.none')}</p>}
       <ul data-testid="scripts-list">
         {scripts.map((s) => (

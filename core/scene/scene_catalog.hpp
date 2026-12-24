@@ -106,6 +106,8 @@ public:
 	static constexpr uint32_t kMinDurationMs = 50;
 	static constexpr uint32_t kMaxDurationMs = 20000;
 	static std::vector<TransitionType> transition_types();
+	// An input type registered by a plugin the user approved: offered and restorable like the built-in ones.
+	static void allow_plugin_type(const std::string &id);
 	// Replaces the transition (cuts to the current scene). Refused while a
 	// transition is running ("transitioning").
 	bool set_transition(const std::string &type, uint32_t duration_ms, CatalogError &err);

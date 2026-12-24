@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
-import { channelMonogram } from '../app/format';
 import { fitInside } from '../app/resolution';
 import { useLang, useT, type MessageKey } from '../i18n';
 import type { PlatformInfo, ProfileDoc, StreamPresetDoc } from '../protocol/types';
+import { PlatformMark } from './PlatformMark';
 import { PresetFindings, usePlatforms } from './PlatformFields';
 import { ServicePicker } from './ServicePicker';
 import { Badge } from './ui/Badge';
@@ -17,7 +17,7 @@ import type { ChannelDefaults } from './SetupWizard';
  * address and stream key by hand (no account, no login). Several channels of the
  * same platform are fine. The key goes straight to secret.set (Windows
  * credential manager); it is not kept in this component after saving.
- * Platform logos are not used (trademark terms not checked): text monograms.
+ * Platform marks come from PlatformMark: official logos only where their terms allow.
  */
 export function ChannelAddDialog({ onClose, defaults }: { onClose: () => void; defaults?: ChannelDefaults | null }) {
   const { bridge, state, openConfig } = useApp();
@@ -136,9 +136,7 @@ export function ChannelAddDialog({ onClose, defaults }: { onClose: () => void; d
           <div className="platform-grid">
             {platforms.map((p) => (
               <button key={p.id} type="button" className="platform-card" data-testid={`platform-card-${p.id}`} onClick={() => choose(p)}>
-                <span className="rail-tile__icon" aria-hidden="true">
-                  {channelMonogram(p.name)}
-                </span>
+                <PlatformMark adapter={p.id} />
                 <span className="platform-card__name">{p.name}</span>
                 {p.verified ? <Badge tone="ok">{t('p13.add.verified')}</Badge> : <Badge tone="warn">{t('platform.unverified')}</Badge>}
               </button>
@@ -148,7 +146,7 @@ export function ChannelAddDialog({ onClose, defaults }: { onClose: () => void; d
       ) : (
         <div className="channel-add__form" data-testid="channel-add-form">
           <div className="small platform-note" data-testid="channel-add-note">
-            <strong>{platform.name}</strong> · {platform.verified ? t('platform.verified', { d: platform.checked }) : t('platform.unverified')}
+            <PlatformMark adapter={platform.id} size="sm" /> <strong>{platform.name}</strong> · {platform.verified ? t('platform.verified', { d: platform.checked }) : t('platform.unverified')}
             <div className="muted">{platform.note}</div>
             {platform.source && <div className="mono muted">{platform.source}</div>}
             <div className="muted">{t(`p13.add.account.${platform.account}` as MessageKey)}</div>

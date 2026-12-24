@@ -8,6 +8,7 @@
 #include "source_filters.hpp"
 
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <graphics/matrix4.h>
 #include <graphics/vec3.h>
@@ -115,10 +116,18 @@ constexpr TypeDef kTypes[] = {
 	{"decklink", "decklink-input", false}, {"aja", "aja_source", false},
 };
 
+std::set<std::string> &plugin_types() // filled while the engine starts, read afterwards
+{
+	static std::set<std::string> ids;
+	return ids;
+}
+
 // A stored or imported document may create only the input types this program offers: a filter or plugin type
 // named as a "source" would skip the checks of its own path (a VST filter loads the DLL it names).
 bool offered_type(const std::string &type)
 {
+	if (plugin_types().count(type))
+		return true;
 	const char *id = nullptr, *unv = nullptr;
 	for (size_t i = 0; obs_enum_input_types2(i, &id, &unv); ++i) {
 		if (!id || type != id)
@@ -1326,6 +1335,11 @@ std::vector<SourceInfo> SceneCatalog::sources() const
 	return out;
 }
 
+void SceneCatalog::allow_plugin_type(const std::string &id)
+{
+	plugin_types().insert(id);
+}
+
 std::vector<SourceTypeInfo> SceneCatalog::source_types()
 {
 	std::vector<SourceTypeInfo> out;
@@ -1342,6 +1356,18 @@ std::vector<SourceTypeInfo> SceneCatalog::source_types()
 			i.has_audio = (flags & OBS_SOURCE_AUDIO) != 0;
 			i.has_video = (flags & OBS_SOURCE_VIDEO) != 0;
 		}
+		out.push_back(std::move(i));
+	}
+	for (const auto &id : plugin_types()) {
+		SourceTypeInfo i;
+		i.category = "plugin";
+		i.id = id;
+		i.available = true;
+		const char *display = obs_source_get_display_name(id.c_str());
+		i.name = display ? display : id;
+		const uint32_t flags = obs_get_source_output_flags(id.c_str());
+		i.has_audio = (flags & OBS_SOURCE_AUDIO) != 0;
+		i.has_video = (flags & OBS_SOURCE_VIDEO) != 0;
 		out.push_back(std::move(i));
 	}
 	SourceTypeInfo scene;

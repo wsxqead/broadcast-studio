@@ -119,6 +119,16 @@
     "hotkey.set",
     "platform.list",
     "service.list",
+    "virtualcam.get",
+    "virtualcam.start",
+    "virtualcam.stop",
+    "plugin.list",
+    "plugin.add",
+    "plugin.remove",
+    "websocket.get",
+    "websocket.set",
+    "websocket.setPassword",
+    "script.setPython",
     "script.list",
     "script.add",
     "script.remove",
@@ -1054,6 +1064,56 @@
       "params": {"id": "string", "name": "string"},
       "result": "{properties:[...]}",
       "notes": "script_host.cpp (Lua, OBS obs-scripting)"
+    },
+    "websocket.get": {
+      "params": {},
+      "result": "{enabled,external,port,listening,error,hasPassword,clients}",
+      "notes": "remote_control.cpp (obs-websocket v5 subset)"
+    },
+    "websocket.set": {
+      "params": {"enabled": "bool", "external": "bool", "port": "int"},
+      "result": "as websocket.get",
+      "notes": "remote_control.cpp; off by default, 127.0.0.1 unless external"
+    },
+    "websocket.setPassword": {
+      "params": {"password": "string?"},
+      "result": "as websocket.get, plus password when it was generated",
+      "notes": "remote_control.cpp; stored in the Credential Manager"
+    },
+    "script.setPython": {
+      "params": {"path": "string"},
+      "result": "as script.list",
+      "notes": "script_host.cpp; a Python 3.6-3.12 installation folder, empty to clear"
+    },
+    "virtualcam.get": {
+      "params": {},
+      "result": "{active,registered}",
+      "notes": "virtual_camera.cpp"
+    },
+    "virtualcam.start": {
+      "params": {},
+      "result": "{active,registered}",
+      "notes": "virtual_camera.cpp"
+    },
+    "virtualcam.stop": {
+      "params": {},
+      "result": "{active,registered}",
+      "notes": "virtual_camera.cpp"
+    },
+    "plugin.list": {
+      "params": {},
+      "result": "{plugins:[{id,path,status,types,frontend}],restartNeeded}",
+      "notes": "plugin_host.cpp"
+    },
+    "plugin.add": {
+      "params": {"path": "string"},
+      "result": "as plugin.list",
+      "notes": "plugin_host.cpp; records the file's SHA-256, loaded at the next start"
+    },
+    "plugin.remove": {
+      "params": {"id": "string"},
+      "result": "as plugin.list",
+      "notes": "plugin_host.cpp"
     },
     "service.list": {
       "params": {},

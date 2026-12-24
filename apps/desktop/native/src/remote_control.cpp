@@ -1,0 +1,1100 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <bcrypt.h>
+
+#include "remote_control.hpp"
+
+#include "credential_store.hpp"
+#include "host_log.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <sstream>
+#include <utility>
+
+namespace {
+
+constexpr size_t kMaxClients = 8;
+constexpr size_t kMaxUnidentified = 4; // waiting logins cannot take every slot
+constexpr size_t kMaxMessage = 64 * 1024;
+constexpr size_t kMaxQueued = 1024 * 1024; // a client that does not read is dropped
+constexpr size_t kMaxInbox = 256;
+constexpr uint64_t kLoginTimeoutMs = 10000;
+constexpr size_t kMaxFailures = 5; // wrong passwords within a minute, then that address is not let in for that minute
+constexpr const char *kSecretId = "websocket-password";
+constexpr unsigned kAllEvents = 2047;
+enum Intent : unsigned { kGeneral = 1, kScenes = 4, kInputs = 8, kOutputs = 64, kSceneItems = 128 };
+
+std::string base64(const unsigned char *data, size_t size)
+{
+	static const char *const t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	for (size_t i = 0; i < size; i += 3) {
+		const unsigned v = (data[i] << 16) | (i + 1 < size ? data[i + 1] << 8 : 0) | (i + 2 < size ? data[i + 2] : 0);
+		out += t[v >> 18];
+		out += t[(v >> 12) & 63];
+		out += i + 1 < size ? t[(v >> 6) & 63] : '=';
+		out += i + 2 < size ? t[v & 63] : '=';
+	}
+	return out;
+}
+
+std::string digest(const wchar_t *algorithm, const std::string &in)
+{
+	BCRYPT_ALG_HANDLE alg = nullptr;
+	if (BCryptOpenAlgorithmProvider(&alg, algorithm, nullptr, 0) != 0)
+		return {};
+	unsigned char out[64] = {};
+	DWORD size = 0, got = 0;
+	BCryptGetProperty(alg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&size), sizeof(size), &got, 0);
+	const bool ok = size <= sizeof(out) &&
+			BCryptHash(alg, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char *>(in.data())), static_cast<ULONG>(in.size()), out,
+				   size) == 0;
+	BCryptCloseAlgorithmProvider(alg, 0);
+	return ok ? std::string(reinterpret_cast<char *>(out), size) : std::string();
+}
+
+std::string digest64(const wchar_t *algorithm, const std::string &in)
+{
+	const std::string d = digest(algorithm, in);
+	return base64(reinterpret_cast<const unsigned char *>(d.data()), d.size());
+}
+
+std::string random_text(size_t bytes)
+{
+	std::vector<unsigned char> b(bytes);
+	if (BCryptGenRandom(nullptr, b.data(), static_cast<ULONG>(b.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+		return {};
+	std::string s = base64(b.data(), b.size());
+	std::replace(s.begin(), s.end(), '+', 'a');
+	std::replace(s.begin(), s.end(), '/', 'b');
+	std::replace(s.begin(), s.end(), '=', 'c');
+	return s;
+}
+
+bool same(const std::string &a, const std::string &b) // constant time for equal lengths
+{
+	if (a.size() != b.size())
+		return false;
+	unsigned char diff = 0;
+	for (size_t i = 0; i < a.size(); ++i)
+		diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+	return diff == 0;
+}
+
+std::string frame(unsigned opcode, const std::string &payload)
+{
+	std::string out;
+	out += static_cast<char>(0x80 | opcode);
+	const size_t n = payload.size();
+	if (n < 126) {
+		out += static_cast<char>(n);
+	} else if (n <= 0xFFFF) {
+		out += static_cast<char>(126);
+		out += static_cast<char>(n >> 8);
+		out += static_cast<char>(n);
+	} else {
+		out += static_cast<char>(127);
+		for (int i = 7; i >= 0; --i)
+			out += static_cast<char>(static_cast<uint64_t>(n) >> (8 * i));
+	}
+	return out + payload;
+}
+
+std::string close_frame(unsigned code)
+{
+	std::string body;
+	body += static_cast<char>(code >> 8);
+	body += static_cast<char>(code);
+	return frame(8, body);
+}
+
+std::string text_of(obs_data_t *data)
+{
+	const char *json = obs_data_get_json(data);
+	return json ? json : "{}";
+}
+
+std::string envelope(int op, obs_data_t *d)
+{
+	OBSDataAutoRelease m = obs_data_create();
+	obs_data_set_int(m, "op", op);
+	obs_data_set_obj(m, "d", d);
+	return text_of(m);
+}
+
+std::vector<OBSDataAutoRelease> array_of(obs_data_t *data, const char *key)
+{
+	std::vector<OBSDataAutoRelease> out;
+	OBSDataArrayAutoRelease a = obs_data_get_array(data, key);
+	for (size_t i = 0; a && i < obs_data_array_count(a); ++i)
+		out.emplace_back(obs_data_array_item(a, i));
+	return out;
+}
+
+void set_items(obs_data_t *data, const char *key, const std::vector<OBSDataAutoRelease> &items)
+{
+	OBSDataArrayAutoRelease a = obs_data_array_create();
+	for (const auto &it : items)
+		obs_data_array_push_back(a, it);
+	obs_data_set_array(data, key, a);
+}
+
+bool busy(const std::string &state)
+{
+	return state == "Starting" || state == "Connecting" || state == "Streaming" || state == "Reconnecting" || state == "Stopping";
+}
+
+std::string timecode(double seconds)
+{
+	const long long ms = static_cast<long long>(seconds * 1000);
+	char text[32] = {};
+	snprintf(text, sizeof(text), "%02lld:%02lld:%02lld.%03lld", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
+	return text;
+}
+
+// The requests this program answers. Stream service settings are deliberately absent (they hold the key).
+const char *const kRequests[] = {
+	"GetVersion", "GetSceneList", "GetCurrentProgramScene", "SetCurrentProgramScene", "GetCurrentPreviewScene",
+	"SetCurrentPreviewScene", "GetStudioModeEnabled", "SetStudioModeEnabled", "TriggerStudioModeTransition", "GetSceneItemList",
+	"GetSceneItemId", "GetSceneItemEnabled", "SetSceneItemEnabled", "GetInputList", "GetInputMute", "SetInputMute",
+	"ToggleInputMute", "GetInputVolume", "SetInputVolume", "GetStreamStatus", "StartStream", "StopStream", "ToggleStream",
+	"GetRecordStatus", "StartRecord", "StopRecord", "ToggleRecord", "PauseRecord", "ResumeRecord", "ToggleRecordPause",
+	"GetReplayBufferStatus", "StartReplayBuffer", "StopReplayBuffer", "ToggleReplayBuffer", "SaveReplayBuffer"};
+
+} // namespace
+
+struct RemoteControl::Client {
+	uint64_t id = 0;
+	SOCKET socket = INVALID_SOCKET;
+	uint32_t address = 0; // the peer, for the wrong-password limit
+	std::string in, out, message;
+	std::string challenge, salt;
+	bool upgraded = false, identified = false, closing = false;
+	unsigned subscriptions = kAllEvents;
+	uint64_t since = 0;
+};
+
+RemoteControl::RemoteControl(std::filesystem::path settings_file, CallFn call, WakeFn wake)
+	: file_(std::move(settings_file)), call_(std::move(call)), wake_(std::move(wake))
+{
+	load();
+}
+
+RemoteControl::~RemoteControl()
+{
+	stop();
+}
+
+void RemoteControl::load()
+{
+	const auto u8 = file_.u8string();
+	OBSDataAutoRelease d = obs_data_create_from_json_file(std::string(u8.begin(), u8.end()).c_str());
+	if (!d)
+		return;
+	enabled_ = obs_data_get_bool(d, "enabled");
+	external_ = obs_data_get_bool(d, "external");
+	const long long port = obs_data_get_int(d, "port");
+	if (port >= 1024 && port <= 65535)
+		port_ = static_cast<int>(port);
+}
+
+bool RemoteControl::save() const
+{
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_bool(d, "enabled", enabled_);
+	obs_data_set_bool(d, "external", external_);
+	obs_data_set_int(d, "port", port_);
+	const auto u8 = file_.u8string();
+	return obs_data_save_json_safe(d, std::string(u8.begin(), u8.end()).c_str(), "tmp", "bak");
+}
+
+void RemoteControl::start()
+{
+	stop();
+	error_.clear();
+	if (!enabled_)
+		return;
+	if (!credential_store::get(kSecretId, password_) || password_.empty()) {
+		error_ = "no_password";
+		return;
+	}
+	if (!listen_now(error_)) {
+		host_log::error("remote control: not listening on port %d (%s)", port_, error_.c_str());
+		return;
+	}
+	running_ = true;
+	thread_ = std::thread([this] { run(); });
+	host_log::info("remote control: listening on %s:%d", external_ ? "0.0.0.0" : "127.0.0.1", port_);
+}
+
+bool RemoteControl::listen_now(std::string &error)
+{
+	WSADATA wsa = {};
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+		error = "network";
+		return false;
+	}
+	SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (s == INVALID_SOCKET) {
+		error = "network";
+		WSACleanup();
+		return false;
+	}
+	// Exclusive: a second instance (or program) on the same port must fail, not silently share it.
+	const BOOL on = TRUE;
+	setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&on), sizeof(on));
+	sockaddr_in addr = {};
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(static_cast<u_short>(port_));
+	addr.sin_addr.s_addr = htonl(external_ ? INADDR_ANY : INADDR_LOOPBACK);
+	u_long nonblocking = 1;
+	if (bind(s, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) != 0 || listen(s, 8) != 0 ||
+	    ioctlsocket(s, FIONBIO, &nonblocking) != 0) {
+		error = "port_in_use";
+		closesocket(s);
+		WSACleanup();
+		return false;
+	}
+	listener_ = static_cast<uintptr_t>(s);
+	return true;
+}
+
+void RemoteControl::stop()
+{
+	if (!running_.exchange(false))
+		return;
+	if (thread_.joinable())
+		thread_.join();
+	for (auto &c : clients_)
+		closesocket(c->socket);
+	clients_.clear();
+	inbox_.clear();
+	closesocket(static_cast<SOCKET>(listener_));
+	listener_ = ~static_cast<uintptr_t>(0);
+	WSACleanup();
+	SecureZeroMemory(password_.data(), password_.size());
+	password_.clear();
+	last_ = {};
+}
+
+void RemoteControl::run()
+{
+	while (running_) {
+		std::vector<WSAPOLLFD> fds{{static_cast<SOCKET>(listener_), POLLRDNORM, 0}};
+		std::unique_lock<std::mutex> lock(mutex_);
+		for (auto &c : clients_)
+			fds.push_back({c->socket, static_cast<SHORT>(POLLRDNORM | (c->out.empty() ? 0 : POLLWRNORM)), 0});
+		lock.unlock();
+		if (WSAPoll(fds.data(), static_cast<ULONG>(fds.size()), 15) < 0) {
+			Sleep(50);
+			continue;
+		}
+		lock.lock();
+		const uint64_t now = GetTickCount64();
+		failures_.erase(std::remove_if(failures_.begin(), failures_.end(), [now](const std::pair<uint32_t, uint64_t> &f) { return now - f.second > 60000; }),
+				failures_.end());
+		// Only this thread adds or removes clients, so fds[i + 1] is clients_[i].
+		for (size_t i = fds.size() - 1; i-- > 0;) {
+			Client &c = *clients_[i];
+			const SHORT ev = fds[i + 1].revents;
+			bool keep = !(ev & (POLLERR | POLLNVAL));
+			if (keep && (ev & (POLLRDNORM | POLLHUP)) && !c.closing)
+				keep = read_client(c);
+			if (keep && !c.out.empty()) {
+				const int n = send(c.socket, c.out.data(), static_cast<int>(std::min<size_t>(c.out.size(), 65536)), 0);
+				if (n > 0)
+					c.out.erase(0, static_cast<size_t>(n));
+				else if (WSAGetLastError() != WSAEWOULDBLOCK)
+					keep = false;
+			}
+			if (c.out.size() > kMaxQueued || (c.closing && c.out.empty()) || (!c.identified && now - c.since > kLoginTimeoutMs))
+				keep = false;
+			if (!keep) {
+				closesocket(c.socket);
+				clients_.erase(clients_.begin() + static_cast<std::ptrdiff_t>(i));
+			}
+		}
+		if (fds[0].revents & POLLRDNORM) {
+			sockaddr_in peer = {};
+			int peer_size = sizeof(peer);
+			const SOCKET s = accept(static_cast<SOCKET>(listener_), reinterpret_cast<sockaddr *>(&peer), &peer_size);
+			if (s != INVALID_SOCKET) {
+				u_long nonblocking = 1;
+				const uint32_t from = peer.sin_addr.s_addr;
+				const auto wrong = std::count_if(failures_.begin(), failures_.end(), [from](const auto &f) { return f.first == from; });
+				const auto waiting = std::count_if(clients_.begin(), clients_.end(), [](const auto &c) { return !c->identified; });
+				if (clients_.size() >= kMaxClients || static_cast<size_t>(waiting) >= kMaxUnidentified ||
+				    static_cast<size_t>(wrong) >= kMaxFailures ||
+				    ioctlsocket(s, FIONBIO, &nonblocking) != 0) {
+					closesocket(s);
+				} else {
+					auto c = std::make_unique<Client>();
+					c->id = next_client_++;
+					c->socket = s;
+					c->address = from;
+					c->since = now;
+					clients_.push_back(std::move(c));
+				}
+			}
+		}
+	}
+}
+
+// Network thread, mutex_ held.
+bool RemoteControl::read_client(Client &c)
+{
+	char buf[8192];
+	const int n = recv(c.socket, buf, sizeof(buf), 0);
+	if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK))
+		return false;
+	if (n > 0)
+		c.in.append(buf, static_cast<size_t>(n));
+
+	if (!c.upgraded) {
+		const size_t end = c.in.find("\r\n\r\n");
+		if (end == std::string::npos)
+			return c.in.size() <= 8192;
+		std::istringstream head(c.in.substr(0, end));
+		std::string line, key;
+		bool get = false, upgrade = false, json = false, protocols = false;
+		for (bool first = true; std::getline(head, line); first = false) {
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			if (first) {
+				get = line.rfind("GET ", 0) == 0;
+				continue;
+			}
+			const size_t colon = line.find(':');
+			if (colon == std::string::npos)
+				continue;
+			std::string name = line.substr(0, colon), value = line.substr(colon + 1);
+			std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+			value.erase(0, value.find_first_not_of(' '));
+			if (name == "sec-websocket-key")
+				key = value;
+			else if (name == "upgrade")
+				upgrade = _stricmp(value.c_str(), "websocket") == 0;
+			else if (name == "origin" && value.rfind("http", 0) == 0)
+				return false; // a web page in some browser: controllers are programs
+			else if (name == "sec-websocket-protocol") {
+				protocols = true;
+				json = value.find("obswebsocket.json") != std::string::npos;
+			}
+		}
+		if (!get || !upgrade || key.empty() || (protocols && !json))
+			return false;
+		c.in.erase(0, end + 4);
+		c.upgraded = true;
+		c.out += "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
+			 digest64(BCRYPT_SHA1_ALGORITHM, key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11") + "\r\n" +
+			 (protocols ? "Sec-WebSocket-Protocol: obswebsocket.json\r\n" : "") + "\r\n";
+		c.salt = random_text(24);
+		c.challenge = random_text(24);
+		if (c.salt.empty() || c.challenge.empty())
+			return false;
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_string(d, "obsWebSocketVersion", "5.5.0");
+		obs_data_set_int(d, "rpcVersion", 1);
+		OBSDataAutoRelease auth = obs_data_create();
+		obs_data_set_string(auth, "challenge", c.challenge.c_str());
+		obs_data_set_string(auth, "salt", c.salt.c_str());
+		obs_data_set_obj(d, "authentication", auth);
+		c.out += frame(1, envelope(0, d));
+	}
+
+	while (c.in.size() >= 2 && !c.closing) {
+		const auto *p = reinterpret_cast<const unsigned char *>(c.in.data());
+		const bool fin = p[0] & 0x80, masked = p[1] & 0x80;
+		const unsigned opcode = p[0] & 0x0F;
+		size_t len = p[1] & 0x7F, at = 2;
+		if (len == 126) {
+			if (c.in.size() < 4)
+				break;
+			len = (p[2] << 8) | p[3];
+			at = 4;
+		} else if (len == 127) {
+			return false; // larger than anything this program accepts
+		}
+		if (!masked || len > kMaxMessage || c.message.size() + len > kMaxMessage)
+			return false;
+		if (c.in.size() < at + 4 + len)
+			break;
+		std::string payload = c.in.substr(at + 4, len);
+		for (size_t i = 0; i < payload.size(); ++i)
+			payload[i] ^= c.in[at + (i % 4)];
+		c.in.erase(0, at + 4 + len);
+		if (opcode == 8) {
+			c.out += close_frame(1000);
+			c.closing = true;
+		} else if (opcode == 9) {
+			c.out += frame(10, payload);
+		} else if (opcode == 1 || opcode == 0) {
+			c.message += payload;
+			if (fin) {
+				if (!on_message(c, c.message))
+					c.closing = true;
+				c.message.clear();
+			}
+		} else if (opcode != 10) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Network thread, mutex_ held. false: a close frame was queued.
+bool RemoteControl::on_message(Client &c, const std::string &json)
+{
+	const auto refuse = [&c](unsigned code) {
+		c.out += close_frame(code);
+		return false;
+	};
+	OBSDataAutoRelease m = obs_data_create_from_json(json.c_str());
+	if (!m)
+		return refuse(4002);
+	const long long op = obs_data_get_int(m, "op");
+	OBSDataAutoRelease d = obs_data_get_obj(m, "d");
+	if (!d)
+		return refuse(4003);
+	if (op == 1) { // Identify
+		if (c.identified)
+			return refuse(4008);
+		const std::string secret = digest64(BCRYPT_SHA256_ALGORITHM, password_ + c.salt);
+		const std::string expected = digest64(BCRYPT_SHA256_ALGORITHM, secret + c.challenge);
+		if (secret.empty() || expected.empty() || !same(obs_data_get_string(d, "authentication"), expected)) {
+			failures_.emplace_back(c.address, GetTickCount64());
+			host_log::info("remote control: wrong password");
+			return refuse(4009);
+		}
+		if (obs_data_get_int(d, "rpcVersion") != 1)
+			return refuse(4010);
+		c.identified = true;
+		if (obs_data_has_user_value(d, "eventSubscriptions"))
+			c.subscriptions = static_cast<unsigned>(obs_data_get_int(d, "eventSubscriptions"));
+		OBSDataAutoRelease reply = obs_data_create();
+		obs_data_set_int(reply, "negotiatedRpcVersion", 1);
+		c.out += frame(1, envelope(2, reply));
+		host_log::info("remote control: a controller connected");
+		dirty_ = true; // take the state that later changes are compared with
+		wake_();
+		return true;
+	}
+	if (!c.identified)
+		return refuse(4007);
+	if (op == 3) { // Reidentify
+		c.subscriptions = obs_data_has_user_value(d, "eventSubscriptions")
+					  ? static_cast<unsigned>(obs_data_get_int(d, "eventSubscriptions"))
+					  : kAllEvents;
+		OBSDataAutoRelease reply = obs_data_create();
+		obs_data_set_int(reply, "negotiatedRpcVersion", 1);
+		c.out += frame(1, envelope(2, reply));
+		return true;
+	}
+	if (op != 6)
+		return refuse(4006); // request batches are not supported
+	if (inbox_.size() >= kMaxInbox)
+		return refuse(1008);
+	inbox_.push_back({c.id, text_of(d)});
+	wake_();
+	return true;
+}
+
+void RemoteControl::queue_to(uint64_t client, const std::string &json)
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	for (auto &c : clients_)
+		if (c->id == client)
+			c->out += frame(1, json);
+}
+
+void RemoteControl::publish(const char *type, unsigned intent, obs_data_t *data)
+{
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_string(d, "eventType", type);
+	obs_data_set_int(d, "eventIntent", intent);
+	obs_data_set_obj(d, "eventData", data);
+	const std::string json = envelope(5, d);
+	std::lock_guard<std::mutex> lock(mutex_);
+	for (auto &c : clients_)
+		if (c->identified && (c->subscriptions & intent))
+			c->out += frame(1, json);
+}
+
+void RemoteControl::on_app_event(const char *event)
+{
+	if (!running_ || dirty_)
+		return;
+	static const char *const kWatched[] = {"engine.ready",           "scene.changed",       "source.changed", "audio.changed",
+					       "output.stateChanged",    "replay.stateChanged", "recording.stateChanged"};
+	for (const char *w : kWatched)
+		if (std::strcmp(event, w) == 0) {
+			dirty_ = true;
+			wake_();
+			return;
+		}
+}
+
+void RemoteControl::process()
+{
+	if (!running_)
+		return;
+	std::vector<Incoming> todo;
+	bool anyone = false;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		todo.swap(inbox_);
+		for (auto &c : clients_)
+			anyone = anyone || c->identified;
+	}
+	for (const auto &in : todo)
+		answer(in.client, in.json);
+	if (!dirty_ && todo.empty())
+		return;
+	dirty_ = false;
+	if (!anyone) {
+		last_ = {};
+		return;
+	}
+	Snapshot now = snapshot();
+	if (!now.valid)
+		return;
+	const Snapshot was = std::exchange(last_, now);
+	if (!was.valid)
+		return;
+	const auto named = [](const char *key, const std::string &value) {
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_string(d, key, value.c_str());
+		return d;
+	};
+	if (now.scenes != was.scenes) {
+		OBSDataAutoRelease d = obs_data_create_from_json(now.scenes.c_str());
+		publish("SceneListChanged", kScenes, d);
+	}
+	if (now.scene != was.scene)
+		publish("CurrentProgramSceneChanged", kScenes, named("sceneName", now.scene));
+	if (now.studio != was.studio) {
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_bool(d, "studioModeEnabled", now.studio);
+		publish("StudioModeStateChanged", 1024, d);
+	}
+	if (now.studio && now.preview != was.preview)
+		publish("CurrentPreviewSceneChanged", kScenes, named("sceneName", now.preview));
+	const auto output = [this](const char *type, bool active) {
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_bool(d, "outputActive", active);
+		obs_data_set_string(d, "outputState", active ? "OBS_WEBSOCKET_OUTPUT_STARTED" : "OBS_WEBSOCKET_OUTPUT_STOPPED");
+		publish(type, kOutputs, d);
+	};
+	if (now.streaming != was.streaming)
+		output("StreamStateChanged", now.streaming);
+	if (now.recording != was.recording)
+		output("RecordStateChanged", now.recording);
+	else if (now.paused != was.paused) {
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_bool(d, "outputActive", true);
+		obs_data_set_string(d, "outputState", now.paused ? "OBS_WEBSOCKET_OUTPUT_PAUSED" : "OBS_WEBSOCKET_OUTPUT_RESUMED");
+		publish("RecordStateChanged", kOutputs, d);
+	}
+	if (now.replay != was.replay)
+		output("ReplayBufferStateChanged", now.replay);
+	for (const auto &[name, state] : now.inputs) {
+		const auto old = was.inputs.find(name);
+		if (old == was.inputs.end())
+			continue;
+		if (old->second.first != state.first) {
+			OBSDataAutoRelease d = named("inputName", name);
+			obs_data_set_bool(d, "inputMuted", state.first);
+			publish("InputMuteStateChanged", kInputs, d);
+		}
+		if (old->second.second != state.second) {
+			OBSDataAutoRelease d = named("inputName", name);
+			obs_data_set_double(d, "inputVolumeDb", state.second);
+			obs_data_set_double(d, "inputVolumeMul", std::pow(10.0, state.second / 20.0));
+			publish("InputVolumeChanged", kInputs, d);
+		}
+	}
+	if (now.scene == was.scene)
+		for (const auto &[item, visible] : now.items) {
+			const auto old = was.items.find(item);
+			if (old == was.items.end() || old->second == visible)
+				continue;
+			OBSDataAutoRelease d = named("sceneName", now.scene);
+			obs_data_set_int(d, "sceneItemId", item);
+			obs_data_set_bool(d, "sceneItemEnabled", visible);
+			publish("SceneItemEnableStateChanged", kSceneItems, d);
+		}
+}
+
+RemoteControl::Snapshot RemoteControl::snapshot()
+{
+	Snapshot s;
+	OBSDataAutoRelease none = obs_data_create();
+	OBSDataAutoRelease scenes, outputs, audio, items;
+	protocol::Error err;
+	if (!call_("scene.list", none, scenes, err) || !call_("output.list", none, outputs, err) ||
+	    !call_("audio.list", none, audio, err))
+		return s;
+	const std::string current = obs_data_get_string(scenes, "currentSceneId");
+	OBSDataAutoRelease studio = obs_data_get_obj(scenes, "studio");
+	s.studio = studio && obs_data_get_bool(studio, "enabled");
+	const std::string preview = studio ? obs_data_get_string(studio, "previewSceneId") : "";
+	std::vector<OBSDataAutoRelease> names;
+	for (const auto &sc : array_of(scenes, "scenes")) {
+		const std::string id = obs_data_get_string(sc, "id");
+		if (id == current)
+			s.scene = obs_data_get_string(sc, "name");
+		if (id == preview)
+			s.preview = obs_data_get_string(sc, "name");
+		obs_data_t *n = obs_data_create();
+		obs_data_set_string(n, "sceneName", obs_data_get_string(sc, "name"));
+		names.emplace_back(n);
+	}
+	OBSDataAutoRelease list = obs_data_create();
+	set_items(list, "scenes", names);
+	s.scenes = text_of(list);
+	for (const auto &o : array_of(outputs, "outputs"))
+		s.streaming = s.streaming || busy(obs_data_get_string(o, "state"));
+	OBSDataAutoRelease rec = obs_data_get_obj(outputs, "recording");
+	s.recording = rec && busy(obs_data_get_string(rec, "state"));
+	s.paused = rec && obs_data_get_bool(rec, "paused");
+	OBSDataAutoRelease replay = obs_data_get_obj(outputs, "replay");
+	s.replay = replay && busy(obs_data_get_string(replay, "state"));
+	for (const auto &c : array_of(audio, "channels"))
+		s.inputs[obs_data_get_string(c, "name")] = {obs_data_get_bool(c, "muted"), obs_data_get_double(c, "volumeDb")};
+	OBSDataAutoRelease p = obs_data_create();
+	obs_data_set_string(p, "sceneId", current.c_str());
+	if (call_("source.list", p, items, err))
+		for (const auto &it : array_of(items, "items"))
+			s.items[obs_data_get_int(it, "itemId")] = obs_data_get_bool(it, "visible");
+	s.valid = true;
+	return s;
+}
+
+void RemoteControl::answer(uint64_t client, const std::string &json)
+{
+	OBSDataAutoRelease d = obs_data_create_from_json(json.c_str());
+	if (!d)
+		return;
+	const std::string type = obs_data_get_string(d, "requestType");
+	const std::string id = obs_data_get_string(d, "requestId");
+	OBSDataAutoRelease in = obs_data_get_obj(d, "requestData");
+	if (!in)
+		in = obs_data_create();
+	OBSDataAutoRelease out;
+	int code = 100;
+	std::string comment;
+	const bool ok = request(type, in, out, code, comment);
+	OBSDataAutoRelease reply = obs_data_create();
+	obs_data_set_string(reply, "requestType", type.c_str());
+	obs_data_set_string(reply, "requestId", id.c_str());
+	OBSDataAutoRelease status = obs_data_create();
+	obs_data_set_bool(status, "result", ok);
+	obs_data_set_int(status, "code", code);
+	if (!comment.empty())
+		obs_data_set_string(status, "comment", comment.c_str());
+	obs_data_set_obj(reply, "requestStatus", status);
+	if (ok && out)
+		obs_data_set_obj(reply, "responseData", out);
+	queue_to(client, envelope(7, reply));
+}
+
+// Main thread. Codes are obs-websocket's RequestStatus values.
+bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAutoRelease &out, int &code, std::string &comment)
+{
+	const auto fail = [&](int c, const std::string &why) {
+		code = c;
+		comment = why;
+		return false;
+	};
+	if (std::none_of(std::begin(kRequests), std::end(kRequests), [&](const char *r) { return type == r; }))
+		return fail(204, "this request is not supported");
+
+	OBSDataAutoRelease none = obs_data_create();
+	const auto call = [&](const char *cmd, obs_data_t *params, OBSDataAutoRelease &result) {
+		protocol::Error err;
+		if (call_(cmd, params ? params : none.Get(), result, err))
+			return true;
+		code = err.code == "not_ready" ? 207 : err.code == "not_found" ? 600 : err.code == "invalid_params" ? 400 : 702;
+		comment = err.message;
+		return false;
+	};
+	const auto param = [&](const char *key, std::string &value) {
+		value = obs_data_get_string(in, key);
+		return !value.empty() || fail(300, std::string("missing ") + key);
+	};
+	out = obs_data_create();
+
+	if (type == "GetVersion") {
+		obs_data_set_string(out, "obsVersion", obs_get_version_string());
+		obs_data_set_string(out, "obsWebSocketVersion", "5.5.0");
+		obs_data_set_int(out, "rpcVersion", 1);
+		obs_data_set_string(out, "platform", "windows");
+		OBSDataArrayAutoRelease formats = obs_data_array_create();
+		obs_data_set_array(out, "supportedImageFormats", formats);
+		std::vector<OBSDataAutoRelease> names;
+		for (const char *r : kRequests) {
+			obs_data_t *n = obs_data_create();
+			obs_data_set_string(n, "name", r);
+			names.emplace_back(n);
+		}
+		set_items(out, "availableRequestNames", names); // objects, as obs_data has no string arrays
+		return true;
+	}
+
+	// ---- scenes
+	OBSDataAutoRelease scenes;
+	const bool wants_scenes = type.find("Scene") != std::string::npos || type.find("StudioMode") != std::string::npos;
+	if (wants_scenes) {
+		if (!call("scene.list", nullptr, scenes))
+			return false;
+		const std::string current = obs_data_get_string(scenes, "currentSceneId");
+		OBSDataAutoRelease studio = obs_data_get_obj(scenes, "studio");
+		const bool studio_on = studio && obs_data_get_bool(studio, "enabled");
+		const std::string preview = studio ? obs_data_get_string(studio, "previewSceneId") : "";
+		std::map<std::string, std::string> id_of, name_of;
+		std::vector<std::string> order;
+		for (const auto &s : array_of(scenes, "scenes")) {
+			id_of[obs_data_get_string(s, "name")] = obs_data_get_string(s, "id");
+			name_of[obs_data_get_string(s, "id")] = obs_data_get_string(s, "name");
+			order.push_back(obs_data_get_string(s, "id"));
+		}
+		const auto put = [&](obs_data_t *to, const char *prefix, const std::string &id) {
+			obs_data_set_string(to, (std::string(prefix) + "Name").c_str(), name_of[id].c_str());
+			obs_data_set_string(to, (std::string(prefix) + "Uuid").c_str(), id.c_str());
+		};
+		const auto target = [&](std::string &id) {
+			const std::string uuid = obs_data_get_string(in, "sceneUuid"), name = obs_data_get_string(in, "sceneName");
+			if (uuid.empty() && name.empty())
+				return fail(300, "missing sceneName");
+			id = !uuid.empty() ? (name_of.count(uuid) ? uuid : "") : (id_of.count(name) ? id_of[name] : "");
+			return !id.empty() || fail(600, "no such scene");
+		};
+		OBSDataAutoRelease p = obs_data_create(), r;
+
+		if (type == "GetSceneList") {
+			std::vector<OBSDataAutoRelease> list;
+			// obs-websocket lists the scenes bottom-up.
+			for (size_t i = order.size(); i-- > 0;) {
+				obs_data_t *s = obs_data_create();
+				put(s, "scene", order[i]);
+				obs_data_set_int(s, "sceneIndex", static_cast<long long>(order.size() - 1 - i));
+				list.emplace_back(s);
+			}
+			set_items(out, "scenes", list);
+			put(out, "currentProgramScene", current);
+			if (studio_on)
+				put(out, "currentPreviewScene", preview);
+			return true;
+		}
+		if (type == "GetCurrentProgramScene") {
+			put(out, "scene", current);
+			put(out, "currentProgramScene", current);
+			return true;
+		}
+		if (type == "GetCurrentPreviewScene") {
+			if (!studio_on)
+				return fail(506, "studio mode is not on");
+			put(out, "scene", preview);
+			put(out, "currentPreviewScene", preview);
+			return true;
+		}
+		if (type == "GetStudioModeEnabled") {
+			obs_data_set_bool(out, "studioModeEnabled", studio_on);
+			return true;
+		}
+		if (type == "SetStudioModeEnabled") {
+			if (!obs_data_has_user_value(in, "studioModeEnabled"))
+				return fail(300, "missing studioModeEnabled");
+			obs_data_set_bool(p, "enabled", obs_data_get_bool(in, "studioModeEnabled"));
+			return call("studio.set", p, r);
+		}
+		if (type == "TriggerStudioModeTransition")
+			return studio_on ? call("studio.transition", nullptr, r) : fail(506, "studio mode is not on");
+
+		std::string id;
+		if (!target(id))
+			return false;
+		obs_data_set_string(p, "sceneId", id.c_str());
+		if (type == "SetCurrentPreviewScene")
+			return studio_on ? call("studio.setPreview", p, r) : fail(506, "studio mode is not on");
+		if (type == "SetCurrentProgramScene") {
+			if (!studio_on)
+				return call("scene.select", p, r);
+			return call("studio.setPreview", p, r) && (id == current || call("studio.transition", nullptr, r));
+		}
+
+		OBSDataAutoRelease items;
+		if (!call("source.list", p, items))
+			return false;
+		const auto list = array_of(items, "items");
+		if (type == "GetSceneItemList") {
+			std::vector<OBSDataAutoRelease> rows;
+			for (size_t i = list.size(); i-- > 0;) {
+				obs_data_t *row = obs_data_create();
+				obs_data_set_int(row, "sceneItemId", obs_data_get_int(list[i], "itemId"));
+				obs_data_set_int(row, "sceneItemIndex", static_cast<long long>(list.size() - 1 - i));
+				obs_data_set_string(row, "sourceName", obs_data_get_string(list[i], "name"));
+				obs_data_set_string(row, "inputKind", obs_data_get_string(list[i], "type"));
+				obs_data_set_bool(row, "sceneItemEnabled", obs_data_get_bool(list[i], "visible"));
+				obs_data_set_bool(row, "sceneItemLocked", obs_data_get_bool(list[i], "locked"));
+				obs_data_set_bool(row, "isGroup", obs_data_get_bool(list[i], "isGroup"));
+				rows.emplace_back(row);
+			}
+			set_items(out, "sceneItems", rows);
+			return true;
+		}
+		if (type == "GetSceneItemId") {
+			std::string name;
+			if (!param("sourceName", name))
+				return false;
+			for (const auto &it : list)
+				if (name == obs_data_get_string(it, "name")) {
+					obs_data_set_int(out, "sceneItemId", obs_data_get_int(it, "itemId"));
+					return true;
+				}
+			return fail(600, "no such source in the scene");
+		}
+		if (!obs_data_has_user_value(in, "sceneItemId"))
+			return fail(300, "missing sceneItemId");
+		const long long item = obs_data_get_int(in, "sceneItemId");
+		const auto found = std::find_if(list.begin(), list.end(),
+						[item](const OBSDataAutoRelease &it) { return obs_data_get_int(it, "itemId") == item; });
+		if (found == list.end())
+			return fail(600, "no such scene item");
+		if (type == "GetSceneItemEnabled") {
+			obs_data_set_bool(out, "sceneItemEnabled", obs_data_get_bool(*found, "visible"));
+			return true;
+		}
+		if (!obs_data_has_user_value(in, "sceneItemEnabled"))
+			return fail(300, "missing sceneItemEnabled");
+		obs_data_set_int(p, "itemId", item);
+		obs_data_set_bool(p, "visible", obs_data_get_bool(in, "sceneItemEnabled"));
+		return call("source.setVisible", p, r);
+	}
+
+	// ---- audio inputs (the mixer's channels)
+	if (type.find("Input") != std::string::npos) {
+		OBSDataAutoRelease audio;
+		if (!call("audio.list", nullptr, audio))
+			return false;
+		const auto channels = array_of(audio, "channels");
+		if (type == "GetInputList") {
+			std::vector<OBSDataAutoRelease> list;
+			for (const auto &c : channels) {
+				obs_data_t *row = obs_data_create();
+				obs_data_set_string(row, "inputName", obs_data_get_string(c, "name"));
+				obs_data_set_string(row, "inputUuid", obs_data_get_string(c, "id"));
+				obs_data_set_string(row, "inputKind", obs_data_get_string(c, "sourceType"));
+				list.emplace_back(row);
+			}
+			set_items(out, "inputs", list);
+			return true;
+		}
+		const std::string uuid = obs_data_get_string(in, "inputUuid"), name = obs_data_get_string(in, "inputName");
+		if (uuid.empty() && name.empty())
+			return fail(300, "missing inputName");
+		const auto found = std::find_if(channels.begin(), channels.end(), [&](const OBSDataAutoRelease &c) {
+			return uuid.empty() ? name == obs_data_get_string(c, "name") : uuid == obs_data_get_string(c, "id");
+		});
+		if (found == channels.end())
+			return fail(600, "no such audio input");
+		const bool muted = obs_data_get_bool(*found, "muted");
+		const double db = obs_data_get_double(*found, "volumeDb");
+		OBSDataAutoRelease p = obs_data_create(), r;
+		obs_data_set_string(p, "id", obs_data_get_string(*found, "id"));
+		if (type == "GetInputMute") {
+			obs_data_set_bool(out, "inputMuted", muted);
+			return true;
+		}
+		if (type == "SetInputMute" || type == "ToggleInputMute") {
+			if (type == "SetInputMute" && !obs_data_has_user_value(in, "inputMuted"))
+				return fail(300, "missing inputMuted");
+			const bool next = type == "ToggleInputMute" ? !muted : obs_data_get_bool(in, "inputMuted");
+			obs_data_set_bool(p, "muted", next);
+			obs_data_set_bool(out, "inputMuted", next);
+			return call("audio.setMuted", p, r);
+		}
+		if (type == "GetInputVolume") {
+			obs_data_set_double(out, "inputVolumeDb", db);
+			obs_data_set_double(out, "inputVolumeMul", std::pow(10.0, db / 20.0));
+			return true;
+		}
+		double next = 0;
+		if (obs_data_has_user_value(in, "inputVolumeDb"))
+			next = obs_data_get_double(in, "inputVolumeDb");
+		else if (obs_data_has_user_value(in, "inputVolumeMul") && obs_data_get_double(in, "inputVolumeMul") >= 0)
+			next = std::max(-96.0, 20.0 * std::log10(std::max(1e-9, obs_data_get_double(in, "inputVolumeMul"))));
+		else
+			return fail(300, "missing inputVolumeDb");
+		if (next > 0.0 || next < -96.0)
+			return fail(402, "this program's volume range is -96 to 0 dB");
+		obs_data_set_double(p, "volumeDb", next);
+		return call("audio.setVolume", p, r);
+	}
+
+	// ---- outputs
+	OBSDataAutoRelease outputs, r;
+	if (!call("output.list", nullptr, outputs))
+		return false;
+	if (type.find("Stream") != std::string::npos) {
+		bool active = false, reconnecting = false;
+		double seconds = 0, bytes = 0, dropped = 0, frames = 0, congestion = 0;
+		for (const auto &o : array_of(outputs, "outputs")) {
+			const std::string state = obs_data_get_string(o, "state");
+			if (!busy(state))
+				continue;
+			active = true;
+			reconnecting = reconnecting || state == "Reconnecting";
+			seconds = std::max(seconds, obs_data_get_double(o, "uptimeS"));
+			bytes += static_cast<double>(obs_data_get_int(o, "bytesTotal"));
+			dropped += static_cast<double>(obs_data_get_int(o, "droppedFrames"));
+			frames += static_cast<double>(obs_data_get_int(o, "frames"));
+			congestion = std::max(congestion, obs_data_get_double(o, "congestion"));
+		}
+		if (type == "GetStreamStatus") {
+			obs_data_set_bool(out, "outputActive", active);
+			obs_data_set_bool(out, "outputReconnecting", reconnecting);
+			obs_data_set_string(out, "outputTimecode", timecode(seconds).c_str());
+			obs_data_set_int(out, "outputDuration", static_cast<long long>(seconds * 1000));
+			obs_data_set_double(out, "outputCongestion", congestion);
+			obs_data_set_int(out, "outputBytes", static_cast<long long>(bytes));
+			obs_data_set_int(out, "outputSkippedFrames", static_cast<long long>(dropped));
+			obs_data_set_int(out, "outputTotalFrames", static_cast<long long>(frames));
+			return true;
+		}
+		if (type == "StartStream" && active)
+			return fail(500, "already streaming");
+		if (type == "StopStream" && !active)
+			return fail(501, "not streaming");
+		const bool start = type == "StartStream" || (type == "ToggleStream" && !active);
+		obs_data_set_bool(out, "outputActive", start);
+		return call(start ? "output.startAll" : "output.stopAll", nullptr, r);
+	}
+	const bool replay = type.find("Replay") != std::string::npos;
+	OBSDataAutoRelease session = obs_data_get_obj(outputs, replay ? "replay" : "recording");
+	const bool active = session && busy(obs_data_get_string(session, "state"));
+	const bool paused = session && obs_data_get_bool(session, "paused");
+	if (type == "GetRecordStatus") {
+		const double seconds = session ? obs_data_get_double(session, "uptimeS") : 0;
+		obs_data_set_bool(out, "outputActive", active);
+		obs_data_set_bool(out, "outputPaused", paused);
+		obs_data_set_string(out, "outputTimecode", timecode(seconds).c_str());
+		obs_data_set_int(out, "outputDuration", static_cast<long long>(seconds * 1000));
+		obs_data_set_int(out, "outputBytes", session ? obs_data_get_int(session, "bytesTotal") : 0);
+		return true;
+	}
+	if (type == "GetReplayBufferStatus") {
+		obs_data_set_bool(out, "outputActive", active);
+		return true;
+	}
+	if (type == "SaveReplayBuffer")
+		return active ? call("replay.save", nullptr, r) : fail(501, "the replay buffer is not running");
+	if (type == "PauseRecord" || type == "ResumeRecord" || type == "ToggleRecordPause") {
+		if (!active)
+			return fail(501, "not recording");
+		const bool pause = type == "PauseRecord" || (type == "ToggleRecordPause" && !paused);
+		if (type != "ToggleRecordPause" && pause == paused)
+			return fail(pause ? 502 : 503, pause ? "already paused" : "not paused");
+		obs_data_set_bool(out, "outputPaused", pause);
+		return call(pause ? "recording.pause" : "recording.resume", nullptr, r);
+	}
+	const bool start = type.rfind("Start", 0) == 0 || (type.rfind("Toggle", 0) == 0 && !active);
+	if (type.rfind("Start", 0) == 0 && active)
+		return fail(500, "already running");
+	if (type.rfind("Stop", 0) == 0 && !active)
+		return fail(501, "not running");
+	obs_data_set_bool(out, "outputActive", start);
+	if (replay)
+		return call(start ? "replay.start" : "replay.stop", nullptr, r);
+	return call(start ? "recording.start" : "recording.stop", nullptr, r);
+}
+
+obs_data_t *RemoteControl::status() const
+{
+	obs_data_t *d = obs_data_create();
+	obs_data_set_bool(d, "enabled", enabled_);
+	obs_data_set_bool(d, "external", external_);
+	obs_data_set_int(d, "port", port_);
+	obs_data_set_bool(d, "listening", running_.load());
+	obs_data_set_string(d, "error", error_.c_str());
+	obs_data_set_bool(d, "hasPassword", credential_store::exists(kSecretId));
+	long long clients = 0;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		for (const auto &c : clients_)
+			clients += c->identified ? 1 : 0;
+	}
+	obs_data_set_int(d, "clients", clients);
+	return d;
+}
+
+bool RemoteControl::handle(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (req.cmd == "websocket.get") {
+		result = status();
+		return true;
+	}
+	if (req.cmd == "websocket.set") {
+		bool enabled = false, external = false;
+		int64_t port = 0;
+		if (!protocol::get_bool(req.params, "enabled", enabled, err) || !protocol::get_bool(req.params, "external", external, err) ||
+		    !protocol::get_int(req.params, "port", port, err))
+			return false;
+		if (port < 1024 || port > 65535) {
+			err = {"invalid_params", "websocket_port|"};
+			return false;
+		}
+		if (enabled && !credential_store::exists(kSecretId)) {
+			err = {"rejected", "websocket_no_password|"};
+			return false;
+		}
+		stop();
+		const bool was_enabled = enabled_, was_external = external_;
+		const int was_port = port_;
+		enabled_ = enabled;
+		external_ = external;
+		port_ = static_cast<int>(port);
+		if (!save()) {
+			enabled_ = was_enabled;
+			external_ = was_external;
+			port_ = was_port;
+			start();
+			err = {"internal", "save_failed|websocket.json"};
+			return false;
+		}
+		start();
+		result = status();
+		return true;
+	}
+	if (req.cmd == "websocket.setPassword") {
+		std::string password;
+		const bool generate = !obs_data_has_user_value(req.params, "password");
+		if (!generate && !protocol::get_string(req.params, "password", password, err, 128))
+			return false;
+		if (generate)
+			password = random_text(18);
+		if (password.size() < 8) {
+			err = {"invalid_params", "websocket_short_password|"};
+			return false;
+		}
+		std::string why;
+		if (!credential_store::set(kSecretId, password, why, "remote control password")) {
+			err = {"internal", "save_failed|" + why};
+			return false;
+		}
+		start(); // controllers using the old password are disconnected
+		OBSDataAutoRelease d = status();
+		if (generate)
+			obs_data_set_string(d, "password", password.c_str()); // shown once, to be copied into the controller
+		result = std::move(d);
+		return true;
+	}
+	err = {"unknown_command", "not handled: " + req.cmd};
+	return false;
+}

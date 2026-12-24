@@ -18,7 +18,7 @@ const GROUPS: { id: 'capture' | 'media' | 'web' | 'audio' | 'other'; categories:
   { id: 'media', categories: ['image', 'slideshow', 'media', 'text', 'color'] },
   { id: 'web', categories: ['browser'] },
   { id: 'audio', categories: ['audioInput', 'audioOutput', 'audioProcess'] },
-  { id: 'other', categories: ['scene'] },
+  { id: 'other', categories: ['plugin', 'scene'] },
 ];
 
 export function typeLabel(t: (k: MessageKey) => string, type: Pick<SourceType, 'category' | 'name'>): string {
@@ -160,7 +160,7 @@ export function AddSourceDialog({
                       const disabled = !ty.available || ty.deferred;
                       return (
                         <button
-                          key={ty.category}
+                          key={ty.id || ty.category}
                           type="button"
                           className="type-grid__item"
                           disabled={disabled}

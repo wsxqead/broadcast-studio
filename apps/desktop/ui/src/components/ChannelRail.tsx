@@ -4,6 +4,7 @@ import { useDock } from '../app/dockState';
 import { channelMonogram as monogram, formatBytes, formatDuration, formatKbps } from '../app/format';
 import { useT, type MessageKey } from '../i18n';
 import type { ConfigSnapshot, OutputInfo, PlatformInfo, ProfileDoc, SessionState, StreamPresetDoc } from '../protocol/types';
+import { PlatformMark } from './PlatformMark';
 import { usePlatforms } from './PlatformFields';
 import { canStart, canStop, stateTone } from './stateTone';
 import { Badge } from './ui/Badge';
@@ -14,9 +15,13 @@ import { Popover } from './ui/Popover';
 import { Tooltip } from './ui/Tooltip';
 import { usePending } from './usePending';
 
-function platformName(cfg: ConfigSnapshot | null | undefined, platforms: PlatformInfo[], id: string): string {
+function adapterOf(cfg: ConfigSnapshot | null | undefined, id: string): string {
   const sp = cfg?.items.streamPreset.find((x) => x.id === id) as StreamPresetDoc | undefined;
-  const adapter = sp?.service.adapter ?? 'custom-rtmp';
+  return sp?.service.adapter ?? 'custom-rtmp';
+}
+
+function platformName(cfg: ConfigSnapshot | null | undefined, platforms: PlatformInfo[], id: string): string {
+  const adapter = adapterOf(cfg, id);
   return platforms.find((p) => p.id === adapter)?.name ?? adapter;
 }
 
@@ -29,7 +34,7 @@ const STATE_ICON: Partial<Record<SessionState, IconName>> = {
   Failed: 'error',
 };
 
-function ChannelTile({ o, platform, selected, onSelect }: { o: OutputInfo; platform: string; selected: boolean; onSelect: (el: HTMLElement) => void }) {
+function ChannelTile({ o, platform, adapter, selected, onSelect }: { o: OutputInfo; platform: string; adapter: string; selected: boolean; onSelect: (el: HTMLElement) => void }) {
   const t = useT();
   const stateText = t(`state.${o.state}`);
   const uptime = o.state === 'Streaming' || o.state === 'Reconnecting' ? ` · ${formatDuration(o.uptimeS)}` : '';
@@ -48,6 +53,7 @@ function ChannelTile({ o, platform, selected, onSelect }: { o: OutputInfo; platf
         <span className="rail-tile__icon" aria-hidden="true">
           {monogram(o.name)}
         </span>
+        <PlatformMark adapter={adapter} size="sm" />
         <span className="rail-tile__state">
           {icon && <Icon name={icon} size={10} />}
           {t(`rail.s.${o.state}` as MessageKey)}
@@ -58,7 +64,7 @@ function ChannelTile({ o, platform, selected, onSelect }: { o: OutputInfo; platf
 }
 
 /** Details and per-channel controls: opened on demand beside the rail (over the preview, cut out of it). */
-function ChannelDetail({ o, profile, anchor, platform, onClose }: { o: OutputInfo; profile: ProfileDoc | undefined; anchor: HTMLElement | null; platform: string; onClose: () => void }) {
+function ChannelDetail({ o, profile, anchor, platform, adapter, onClose }: { o: OutputInfo; profile: ProfileDoc | undefined; anchor: HTMLElement | null; platform: string; adapter: string; onClose: () => void }) {
   const { run, actions, state, openConfig } = useApp();
   const t = useT();
   const [pending, wrap] = usePending();
@@ -102,7 +108,7 @@ function ChannelDetail({ o, profile, anchor, platform, onClose }: { o: OutputInf
               <strong>{o.name}</strong>
             )}
             <span className="small muted mono rail-detail__sub">
-              {platform} · {o.server} · {o.profile}
+              <PlatformMark adapter={adapter} size="sm" /> {platform} · {o.server} · {o.profile}
             </span>
           </span>
           <IconButton icon="close" label={t('rail.close')} small onClick={onClose} />
@@ -269,6 +275,7 @@ export function ChannelRail() {
               key={id}
               o={o}
               platform={platformName(cfg, platforms, id)}
+              adapter={adapterOf(cfg, id)}
               selected={open?.id === id}
               onSelect={(el) => setOpen((cur) => (cur?.id === id ? null : { id, el }))}
             />
@@ -304,6 +311,7 @@ export function ChannelRail() {
           profile={profile}
           anchor={open.el}
           platform={platformName(cfg, platforms, open.id)}
+          adapter={adapterOf(cfg, open.id)}
           onClose={() => setOpen(null)}
         />
       )}

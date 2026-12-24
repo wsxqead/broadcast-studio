@@ -5,6 +5,7 @@ import { formatKbps } from '../app/format';
 import { useLang, useT } from '../i18n';
 import type { PreflightResult } from '../protocol/types';
 import { FindingList } from './FindingList';
+import { PlatformMark } from './PlatformMark';
 import { usePlatforms } from './PlatformFields';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
@@ -103,6 +104,7 @@ export function PreflightDialog({ onClose }: { onClose: () => void }) {
               {res.targets.map((tg) => (
                 <li key={tg.id} data-testid="preflight-target" data-id={tg.id} data-enabled={tg.enabled}>
                   <div className="cfg-row">
+                    <PlatformMark adapter={tg.adapter} size="sm" />
                     <strong>{tg.name}</strong>
                     <span className="small muted">{platforms.find((p) => p.id === tg.adapter)?.name ?? tg.adapter}</span>
                     {!tg.enabled && <Badge>{t('outputs.excluded')}</Badge>}

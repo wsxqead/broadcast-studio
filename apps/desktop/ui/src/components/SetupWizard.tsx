@@ -19,6 +19,7 @@ import { orientation } from '../app/resolution';
 import { useLang, useT, type MessageKey } from '../i18n';
 import type { AudioDevices, AudioPresetDoc, ProfileDoc, SourceType } from '../protocol/types';
 import { broadcastSummary } from '../state/store';
+import { PlatformMark } from './PlatformMark';
 import { usePlatforms } from './PlatformFields';
 import { deviceOptions } from './AudioDeviceSettings';
 import { ResolutionFields } from './VideoSettings';
@@ -182,7 +183,7 @@ export function SetupWizard({
               </button>
               {platforms.map((p) => (
                 <button key={p.id} type="button" role="radio" aria-checked={platformId === p.id} className={`wiz__chip${platformId === p.id ? ' is-on' : ''}`} data-testid={`wiz-platform-${p.id}`} onClick={() => setPlatformId(p.id)}>
-                  {p.name}
+                  <PlatformMark adapter={p.id} size="sm" /> {p.name}
                 </button>
               ))}
             </div>

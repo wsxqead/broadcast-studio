@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -31,7 +32,8 @@ public:
 	// allow-list keeps them from loading. An empty list loads every module.
 	// locale: libobs/plugin text language (e.g. "ko-KR"), fixed until shutdown.
 	bool start(const std::string &module_config_dir, const VideoSettings &video, const char *graphics_module,
-		   const std::vector<std::string> &allowed_modules, const char *locale = "en-US");
+		   const std::vector<std::string> &allowed_modules, const char *locale = "en-US",
+		   const std::function<void()> &load_more = {}); // after the core modules, before post-load
 
 	// Logs loaded modules and the registered source/encoder/output/service ids.
 	void log_registry() const;

@@ -43,7 +43,10 @@ const std::vector<std::string> &commands()
 		"transition.list",  "transition.set",   "hotkey.get",        "hotkey.set",
 		// Phase 6: platform adapters
 		"platform.list",    "service.list",    
-		"script.list",      "script.add",      "script.remove",   "script.reload",
+		"virtualcam.get",  "virtualcam.start", "virtualcam.stop",
+		"plugin.list",      "plugin.add",      "plugin.remove",
+		"websocket.get",    "websocket.set",   "websocket.setPassword",
+		"script.setPython", "script.list",      "script.add",      "script.remove",   "script.reload",
 		"script.getProperties", "script.setProperties", "script.pressButton","preset.check",    "video.check",     "preflight.run",
 		// Phase 6.1: studio mode
 		"studio.get",       "studio.set",       "studio.setPreview", "studio.transition",

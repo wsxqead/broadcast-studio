@@ -121,6 +121,15 @@ public:
 
 	// Executes one request. Fills `result` on success, `error` otherwise.
 	bool handle(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
+	// Runs during start(), after OBS's own modules and before the content is built (approved plugins).
+	void set_module_loader(std::function<void()> load) { load_more_ = std::move(load); }
+	// For the frontend API adapter: a scene (by id) or the transition, with a reference; null when there is none.
+	obs_source_t *scene_source_ref(const std::string &id) const
+	{
+		return scenes_.has_scene(id) ? obs_source_get_ref(scenes_.source(id)) : nullptr;
+	}
+	int transition_ms() const { return static_cast<int>(scenes_.transition_duration()); }
+	obs_source_t *transition_ref() const { return obs_source_get_ref(scenes_.transition_source()); }
 
 	// Engine events from libobs threads (via the event queue).
 	void on_engine_event(const EngineEvent &event);
@@ -217,7 +226,9 @@ private:
 	AudioSpec audio_spec_;
 	std::vector<audio_source::Device> inputs_, outputs_, monitors_; // device lists (refreshed every 3 s)
 	uint64_t device_ticks_ = 0;
+	std::function<void()> load_more_;
 	bool has_browser_ = false;
+	std::string browser_block_error_; // empty: background requests of the browser component are turned off
 	StudioViewFn view_fn_;
 
 	bool ready_ = false;

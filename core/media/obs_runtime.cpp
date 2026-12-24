@@ -50,7 +50,7 @@ ObsRuntime::~ObsRuntime()
 }
 
 bool ObsRuntime::start(const std::string &module_config_dir, const VideoSettings &video, const char *graphics_module,
-		       const std::vector<std::string> &allowed_modules, const char *locale)
+		       const std::vector<std::string> &allowed_modules, const char *locale, const std::function<void()> &load_more)
 {
 	// The handler must be installed before obs_startup() so startup logs are captured.
 	base_set_log_handler(host_log::libobs_handler, nullptr);
@@ -88,6 +88,8 @@ bool ObsRuntime::start(const std::string &module_config_dir, const VideoSettings
 	// listed module file must exist, or loading stops at the missing one.
 	core_modules_ok_ = obs_load_core_modules();
 	host_log::info("obs_load_core_modules returned %s", core_modules_ok_ ? "true" : "false");
+	if (load_more)
+		load_more();
 	obs_post_load_modules();
 	return true;
 }

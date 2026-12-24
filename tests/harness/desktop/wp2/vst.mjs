@@ -102,6 +102,30 @@ try {
     await sleep(1500);
     const after = await loudness();
     check('after restart the plugin is loaded again', Math.abs(plain - after - 12) < 1, `${plain} -> ${after}`);
+    // the plugin's internal state: restored from the saved file, and written back when saving
+    await app.quit();
+    const state4 = Buffer.alloc(4);
+    state4.writeFloatLE(0.5);
+    const saved = () => JSON.parse(readFileSync(file, 'utf8'));
+    const eachVst = (node, visit) => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'vst_filter' && node.settings) visit(node.settings);
+      Object.values(node).forEach((n) => eachVst(n, visit));
+    };
+    const edited = saved();
+    eachVst(edited, (s) => Object.assign(s, { chunk_data: state4.toString('base64'), chunk_hash: '' }));
+    writeFileSync(file, JSON.stringify(edited));
+    app = await launch(data);
+    await sleep(1500);
+    const half = await loudness();
+    check('a saved plugin state is restored (-6 dB)', Math.abs(plain - half - 6) < 1, `${plain} -> ${half}`);
+    await app.quit();
+    const written = [];
+    eachVst(saved(), (s) => written.push(s.chunk_data));
+    const expected = Buffer.concat([Buffer.from('BSG1'), state4]).toString('base64');
+    check('saving asks the plugin for its state', written.includes(expected), written.join(','));
+    app = await launch(data);
+    await sleep(1500);
     await app.req('filter.remove', { sourceId, name: 'vst' });
     const removed = await loudness();
     check('removing the filter restores the sound', Math.abs(plain - removed) < 1, `${removed}`);

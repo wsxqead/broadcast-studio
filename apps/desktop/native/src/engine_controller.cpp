@@ -92,13 +92,17 @@ bool EngineController::start(const EngineConfig &config, const ContentSpec &cont
 	if (config_.browser && browser_files) {
 		modules.push_back("obs-browser");
 		const std::wstring libcef = std::filesystem::absolute("../../core/obs-browser/libcef.dll").wstring();
-		if (!cef_switches::apply(libcef))
-			host_log::error("engine: the browser component's background requests could not be turned off");
+		browser_block_error_ = cef_switches::apply(libcef);
+		if (browser_block_error_.empty())
+			host_log::info("engine: the browser component's background requests are turned off");
+		else
+			host_log::error("engine: the browser component's background requests could not be turned off: %s",
+					browser_block_error_.c_str());
 	}
 	host_log::info("engine: browser source %s", config_.browser && browser_files ? "enabled" : "not available");
 
 	video_ = content.video;
-	if (!runtime_.start(config_.module_config_dir, video_, "libobs-d3d11", modules, config_.locale.c_str())) {
+	if (!runtime_.start(config_.module_config_dir, video_, "libobs-d3d11", modules, config_.locale.c_str(), load_more_)) {
 		start_error_ = "libobs initialization failed";
 		return false;
 	}
@@ -771,6 +775,7 @@ obs_data_t *EngineController::engine_state() const
 	obs_data_set_obj(d, "outputs", out);
 	OBSDataAutoRelease caps = obs_data_create();
 	obs_data_set_bool(caps, "browserSource", has_browser_);
+	obs_data_set_string(caps, "browserBlockError", browser_block_error_.c_str());
 	obs_data_set_bool(caps, "qtApplication", config_.qt_app);
 	obs_data_set_string(caps, "videoEncoder", video_encoder_label().c_str());
 	// Phase 5.4: encoders this runtime registered (NVENC registers only what the GPU can encode).

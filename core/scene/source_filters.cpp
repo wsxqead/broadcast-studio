@@ -3,6 +3,7 @@
 #include "host_log.hpp"
 
 #include <algorithm>
+#include <list>
 #include <cwchar>
 #include <cwctype>
 #include <filesystem>
@@ -35,11 +36,21 @@ constexpr Entry kTypes[] = {
 	{"vst_filter", Kind::Audio},
 };
 
+// Types of approved plugins (a list: entries stay where they are while names point into them).
+std::list<std::pair<std::string, Entry>> &plugin_entries()
+{
+	static std::list<std::pair<std::string, Entry>> list;
+	return list;
+}
+
 const Entry *entry(const std::string &id)
 {
 	for (const auto &e : kTypes)
 		if (id == e.id)
 			return &e;
+	for (const auto &e : plugin_entries())
+		if (id == e.first)
+			return &e.second;
 	return nullptr;
 }
 
@@ -65,10 +76,21 @@ const char *kind_name(Kind k)
 	return k == Kind::Video ? "video" : "audio";
 }
 
+void allow_plugin_type(const std::string &id, bool video)
+{
+	if (entry(id))
+		return;
+	auto &added = plugin_entries().emplace_back(id, Entry{nullptr, video ? Kind::Video : Kind::Audio});
+	added.second.id = added.first.c_str();
+}
+
 std::vector<FilterType> filter_types()
 {
 	std::vector<FilterType> out;
-	for (const auto &e : kTypes) {
+	std::vector<Entry> all(std::begin(kTypes), std::end(kTypes));
+	for (const auto &e : plugin_entries())
+		all.push_back(e.second);
+	for (const auto &e : all) {
 		FilterType t;
 		t.id = e.id;
 		t.kind = e.kind;

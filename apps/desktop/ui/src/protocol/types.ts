@@ -127,6 +127,16 @@ export const COMMANDS = [
   'hotkey.set',
   'platform.list',
   'service.list',
+  'virtualcam.get',
+  'virtualcam.start',
+  'virtualcam.stop',
+  'plugin.list',
+  'plugin.add',
+  'plugin.remove',
+  'websocket.get',
+  'websocket.set',
+  'websocket.setPassword',
+  'script.setPython',
   'script.list',
   'script.add',
   'script.remove',
@@ -569,6 +579,8 @@ export interface EncoderCapability {
 }
 export interface Capabilities {
   browserSource: boolean;
+  /** Why the browser component's own background requests could not be turned off; "" when they are off. */
+  browserBlockError?: '' | 'not_loaded' | 'not_found';
   qtApplication: boolean;
   videoEncoder: string;
   /** Video encoders the runtime registered (Phase 5.4). */
@@ -862,6 +874,7 @@ export type SourceCategory =
   | 'display'
   | 'window'
   | 'game'
+  | 'plugin'
   | 'camera'
   | 'image'
   | 'media'

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -2122,7 +2123,10 @@ bool ConfigService::import_file(const fs::path &file, std::string &new_profile_i
 			protocol::Error e;
 			// Scene collections are copied as they are (sources/scenes are data the engine validates when loading).
 			if (std::string(kind) == "sceneCollection") {
-				OBSDataAutoRelease copy = deep_copy(d);
+				// A browser source from an imported file gets no control of the program (streaming, scenes).
+				static const std::regex control("(\"webpage_control_level\"\\s*:\\s*)[2-9]");
+				const std::string safe = std::regex_replace(std::string(obs_data_get_json(d)), control, "$011");
+				OBSDataAutoRelease copy = obs_data_create_from_json(safe.c_str());
 				obs_data_apply(out, copy);
 				if (!valid_name(str(out, "name")))
 					obs_data_set_string(out, "name", "가져온 장면 컬렉션");

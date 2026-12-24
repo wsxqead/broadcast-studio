@@ -1,0 +1,418 @@
+#include "frontend_api.hpp"
+
+#include <obs-frontend-internal.hpp>
+#include <util/config-file.h>
+
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <vector>
+
+class FrontendApi::Callbacks : public obs_frontend_callbacks {
+public:
+	explicit Callbacks(Host host) : host_(std::move(host)), main_(GetCurrentThreadId()) {}
+	~Callbacks() override { close_config(); }
+
+	struct State {
+		std::vector<std::pair<std::string, std::string>> scenes; // id, name
+		std::string current, preview;
+		bool studio = false, streaming = false, stream_busy = false, recording = false, paused = false, replay = false;
+		int duration = 0;
+	};
+
+	// ---- main thread ----
+	void loaded()
+	{
+		read(state_);
+		ready_ = true;
+		fire(OBS_FRONTEND_EVENT_FINISHED_LOADING);
+	}
+	void closing()
+	{
+		if (ready_)
+			fire(OBS_FRONTEND_EVENT_EXIT);
+		ready_ = false;
+		close_config(); // before obs_shutdown counts what is left
+	}
+	void changed()
+	{
+		if (ready_ && !dirty_.exchange(true))
+			host_.wake();
+	}
+	void process()
+	{
+		std::vector<std::function<void()>> todo;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			todo.swap(later_);
+		}
+		for (auto &f : todo)
+			f();
+		if (!ready_ || !dirty_.exchange(false))
+			return;
+		State now;
+		if (!read(now))
+			return; // the engine cannot answer (shutting down): no change is made up
+		State was;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			was = std::exchange(state_, now);
+		}
+		if (now.scenes != was.scenes)
+			fire(OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED);
+		if (now.studio != was.studio)
+			fire(now.studio ? OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED : OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED);
+		if (now.current != was.current)
+			fire(OBS_FRONTEND_EVENT_SCENE_CHANGED);
+		if (now.studio && now.preview != was.preview)
+			fire(OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED);
+		if (now.streaming != was.streaming) {
+			if (now.streaming) {
+				fire(OBS_FRONTEND_EVENT_STREAMING_STARTING);
+				fire(OBS_FRONTEND_EVENT_STREAMING_STARTED);
+			} else {
+				fire(OBS_FRONTEND_EVENT_STREAMING_STOPPING);
+				fire(OBS_FRONTEND_EVENT_STREAMING_STOPPED);
+			}
+		}
+		if (now.recording != was.recording)
+			fire(now.recording ? OBS_FRONTEND_EVENT_RECORDING_STARTED : OBS_FRONTEND_EVENT_RECORDING_STOPPED);
+		else if (now.paused != was.paused)
+			fire(now.paused ? OBS_FRONTEND_EVENT_RECORDING_PAUSED : OBS_FRONTEND_EVENT_RECORDING_UNPAUSED);
+		if (now.replay != was.replay)
+			fire(now.replay ? OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED : OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED);
+	}
+
+	// ---- windows ----
+	void *obs_frontend_get_main_window() override { return nullptr; } // no Qt main window
+	void *obs_frontend_get_main_window_handle() override { return host_.window; }
+	void *obs_frontend_get_system_tray() override { return nullptr; }
+
+	// ---- scenes and transitions ----
+	void obs_frontend_get_scenes(obs_frontend_source_list *sources) override
+	{
+		if (!on_main())
+			return; // listing sources belongs to the main thread
+		for (const auto &s : current_state().scenes)
+			if (obs_source_t *ref = host_.source_ref(s.first))
+				da_push_back(sources->sources, &ref);
+	}
+	obs_source_t *obs_frontend_get_current_scene() override { return scene_ref(snapshot().current); }
+	void obs_frontend_set_current_scene(obs_source_t *scene) override { select(scene, "scene.select"); }
+	obs_source_t *obs_frontend_get_current_preview_scene() override
+	{
+		const State s = snapshot();
+		return s.studio ? scene_ref(s.preview) : nullptr;
+	}
+	void obs_frontend_set_current_preview_scene(obs_source_t *scene) override { select(scene, "studio.setPreview"); }
+	void obs_frontend_get_transitions(obs_frontend_source_list *sources) override
+	{
+		if (on_main())
+			if (obs_source_t *ref = host_.transition_ref())
+				da_push_back(sources->sources, &ref);
+	}
+	obs_source_t *obs_frontend_get_current_transition() override { return on_main() ? host_.transition_ref() : nullptr; }
+	void obs_frontend_set_current_transition(obs_source_t *) override {}
+	int obs_frontend_get_transition_duration() override { return snapshot().duration; }
+	void obs_frontend_set_transition_duration(int) override {}
+	void obs_frontend_release_tbar() override {}
+	int obs_frontend_get_tbar_position() override { return 0; }
+	void obs_frontend_set_tbar_position(int) override {}
+
+	// ---- studio mode ----
+	bool obs_frontend_preview_program_mode_active() override { return snapshot().studio; }
+	void obs_frontend_set_preview_program_mode(bool enable) override
+	{
+		act("studio.set", [enable](obs_data_t *p) { obs_data_set_bool(p, "enabled", enable); });
+	}
+	void obs_frontend_preview_program_trigger_transition() override { act("studio.transition"); }
+	bool obs_frontend_preview_enabled() override { return true; }
+	void obs_frontend_set_preview_enabled(bool) override {}
+
+	// ---- outputs ----
+	void obs_frontend_streaming_start() override { act("output.startAll"); }
+	void obs_frontend_streaming_stop() override { act("output.stopAll"); }
+	bool obs_frontend_streaming_active() override { return snapshot().streaming; }
+	void obs_frontend_recording_start() override { act("recording.start"); }
+	void obs_frontend_recording_stop() override { act("recording.stop"); }
+	bool obs_frontend_recording_active() override { return snapshot().recording; }
+	void obs_frontend_recording_pause(bool pause) override { act(pause ? "recording.pause" : "recording.resume"); }
+	bool obs_frontend_recording_paused() override { return snapshot().paused; }
+	bool obs_frontend_recording_split_file() override
+	{
+		if (!snapshot().recording)
+			return false;
+		act("recording.split");
+		return true;
+	}
+	bool obs_frontend_recording_add_chapter(const char *) override { return false; }
+	void obs_frontend_replay_buffer_start() override { act("replay.start"); }
+	void obs_frontend_replay_buffer_save() override { act("replay.save"); }
+	void obs_frontend_replay_buffer_stop() override { act("replay.stop"); }
+	bool obs_frontend_replay_buffer_active() override { return snapshot().replay; }
+	obs_output_t *obs_frontend_get_streaming_output() override { return nullptr; }
+	obs_output_t *obs_frontend_get_recording_output() override { return nullptr; }
+	obs_output_t *obs_frontend_get_replay_buffer_output() override { return nullptr; }
+	obs_service_t *obs_frontend_get_streaming_service() override { return nullptr; } // holds the stream key
+	void obs_frontend_set_streaming_service(obs_service_t *) override {}
+	void obs_frontend_save_streaming_service() override {}
+
+	// ---- events ----
+	void obs_frontend_add_event_callback(obs_frontend_event_cb callback, void *private_data) override
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		listeners_.emplace_back(callback, private_data);
+	}
+	void obs_frontend_remove_event_callback(obs_frontend_event_cb callback, void *private_data) override
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		std::erase(listeners_, std::make_pair(callback, private_data));
+	}
+	void on_event(enum obs_frontend_event event) override { fire(event); }
+
+	// ---- texts and settings ----
+	config_t *obs_frontend_get_profile_config() override { return config(); }
+	config_t *obs_frontend_get_app_config() override { return config(); }
+	config_t *obs_frontend_get_user_config() override { return config(); }
+	const char *obs_frontend_get_locale_string(const char *string) override { return string; }
+	bool obs_frontend_is_theme_dark() override { return true; }
+	bool obs_frontend_is_safe_mode_enabled() override { return false; }
+
+	// ---- not provided ----
+	void obs_frontend_get_scene_collections(std::vector<std::string> &) override {}
+	char *obs_frontend_get_current_scene_collection() override { return bstrdup(""); }
+	void obs_frontend_set_current_scene_collection(const char *) override {}
+	bool obs_frontend_add_scene_collection(const char *) override { return false; }
+	void obs_frontend_get_profiles(std::vector<std::string> &) override {}
+	char *obs_frontend_get_current_profile() override { return bstrdup(""); }
+	char *obs_frontend_get_current_profile_path() override { return bstrdup(""); }
+	void obs_frontend_set_current_profile(const char *) override {}
+	void obs_frontend_create_profile(const char *) override {}
+	void obs_frontend_duplicate_profile(const char *) override {}
+	void obs_frontend_delete_profile(const char *) override {}
+	void *obs_frontend_add_tools_menu_qaction(const char *) override { return nullptr; }
+	void obs_frontend_add_tools_menu_item(const char *, obs_frontend_cb, void *) override {}
+	bool obs_frontend_add_dock_by_id(const char *, const char *, void *) override { return false; }
+	void obs_frontend_remove_dock(const char *) override {}
+	bool obs_frontend_add_custom_qdock(const char *, void *) override { return false; }
+	void obs_frontend_open_projector(const char *, int, const char *, const char *) override {}
+	void obs_frontend_save() override {}
+	void obs_frontend_defer_save_begin() override {}
+	void obs_frontend_defer_save_end() override {}
+	void obs_frontend_add_save_callback(obs_frontend_save_cb, void *) override {}
+	void obs_frontend_remove_save_callback(obs_frontend_save_cb, void *) override {}
+	void obs_frontend_add_preload_callback(obs_frontend_save_cb, void *) override {}
+	void obs_frontend_remove_preload_callback(obs_frontend_save_cb, void *) override {}
+	void obs_frontend_push_ui_translation(obs_frontend_translate_ui_cb) override {}
+	void obs_frontend_pop_ui_translation() override {}
+	void on_load(obs_data_t *) override {}
+	void on_preload(obs_data_t *) override {}
+	void on_save(obs_data_t *) override {}
+	void obs_frontend_take_screenshot() override {}
+	void obs_frontend_take_source_screenshot(obs_source_t *) override {}
+	obs_output_t *obs_frontend_get_virtualcam_output() override { return nullptr; }
+	void obs_frontend_start_virtualcam() override {}
+	void obs_frontend_stop_virtualcam() override {}
+	bool obs_frontend_virtualcam_active() override { return false; }
+	void obs_frontend_reset_video() override {}
+	void obs_frontend_open_source_properties(obs_source_t *) override {}
+	void obs_frontend_open_source_filters(obs_source_t *) override {}
+	void obs_frontend_open_source_interaction(obs_source_t *) override {}
+	void obs_frontend_open_sceneitem_edit_transform(obs_sceneitem_t *) override {}
+	char *obs_frontend_get_current_record_output_path() override { return bstrdup(""); } // paths are not handed out
+	char *obs_frontend_get_last_recording() override { return bstrdup(""); }
+	char *obs_frontend_get_last_screenshot() override { return bstrdup(""); }
+	char *obs_frontend_get_last_replay() override { return bstrdup(""); }
+	void obs_frontend_add_undo_redo_action(const char *, const undo_redo_cb, const undo_redo_cb, const char *, const char *,
+					       bool) override
+	{
+	}
+	obs_canvas_t *obs_frontend_add_canvas(const char *, obs_video_info *, int) override { return nullptr; }
+	bool obs_frontend_remove_canvas(obs_canvas_t *) override { return false; }
+	void obs_frontend_get_canvases(obs_frontend_canvas_list *) override {}
+	void obs_frontend_copy_sceneitem(obs_sceneitem_t *) override {}
+	bool obs_frontend_can_paste_sceneitem(bool) override { return false; }
+	void obs_frontend_paste_sceneitem(obs_scene_t *, bool) override {}
+
+private:
+	config_t *config() // plugins read settings from it; an empty one is safer than none
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (!config_)
+			config_open_string(&config_, "");
+		return config_;
+	}
+	void close_config()
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (config_)
+			config_close(config_);
+		config_ = nullptr;
+	}
+	bool on_main() const { return GetCurrentThreadId() == main_; }
+
+	bool read(State &out) const
+	{
+		State s;
+		OBSDataAutoRelease none = obs_data_create();
+		OBSDataAutoRelease scenes, outputs, transition;
+		protocol::Error err;
+		if (!host_.call("scene.list", none, scenes, err))
+			return false;
+		{
+			s.current = obs_data_get_string(scenes, "currentSceneId");
+			OBSDataAutoRelease studio = obs_data_get_obj(scenes, "studio");
+			s.studio = studio && obs_data_get_bool(studio, "enabled");
+			s.preview = studio ? obs_data_get_string(studio, "previewSceneId") : "";
+			OBSDataArrayAutoRelease arr = obs_data_get_array(scenes, "scenes");
+			for (size_t i = 0; arr && i < obs_data_array_count(arr); ++i) {
+				OBSDataAutoRelease d = obs_data_array_item(arr, i);
+				s.scenes.emplace_back(obs_data_get_string(d, "id"), obs_data_get_string(d, "name"));
+			}
+		}
+		const auto busy = [](obs_data_t *o) {
+			const std::string st = o ? obs_data_get_string(o, "state") : "";
+			return st == "Starting" || st == "Connecting" || st == "Streaming" || st == "Reconnecting" || st == "Stopping";
+		};
+		if (host_.call("output.list", none, outputs, err)) {
+			OBSDataArrayAutoRelease arr = obs_data_get_array(outputs, "outputs");
+			for (size_t i = 0; arr && i < obs_data_array_count(arr); ++i) {
+				OBSDataAutoRelease d = obs_data_array_item(arr, i);
+				s.streaming = s.streaming || busy(d);
+			}
+			OBSDataAutoRelease rec = obs_data_get_obj(outputs, "recording");
+			OBSDataAutoRelease replay = obs_data_get_obj(outputs, "replay");
+			s.recording = busy(rec);
+			s.paused = rec && obs_data_get_bool(rec, "paused");
+			s.replay = busy(replay);
+		}
+		s.duration = host_.transition_ms();
+		out = std::move(s);
+		return true;
+	}
+
+	// The main thread reads the real state; other threads get the one of the last change.
+	State current_state() const
+	{
+		State now;
+		return on_main() && read(now) ? now : snapshot_copy();
+	}
+	State snapshot() const { return current_state(); }
+	State snapshot_copy() const
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		return state_;
+	}
+	obs_source_t *scene_ref(const std::string &id) const
+	{
+		if (id.empty())
+			return nullptr;
+		if (on_main())
+			return host_.source_ref(id);
+		const State s = snapshot_copy();
+		for (const auto &scene : s.scenes)
+			if (scene.first == id)
+				return obs_get_source_by_name(scene.second.c_str());
+		return nullptr;
+	}
+
+	void run(std::function<void()> f)
+	{
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			if (later_.size() >= 256)
+				return; // a script calling in a loop
+			later_.push_back(std::move(f));
+		}
+		host_.wake();
+	}
+	// Always later, so a call made while the program is handling an event never re-enters it.
+	void act(const char *cmd, std::function<void(obs_data_t *)> fill = {})
+	{
+		run([this, cmd, fill] {
+			if (!ready_)
+				return;
+			OBSDataAutoRelease p = obs_data_create(), result;
+			if (fill)
+				fill(p);
+			protocol::Error err;
+			host_.call(cmd, p, result, err);
+		});
+	}
+	void select(obs_source_t *scene, const char *cmd)
+	{
+		const char *name = scene ? obs_source_get_name(scene) : nullptr;
+		if (!name)
+			return;
+		for (const auto &s : current_state().scenes)
+			if (s.second == name) {
+				const std::string id = s.first;
+				act(cmd, [id](obs_data_t *p) { obs_data_set_string(p, "sceneId", id.c_str()); });
+				return;
+			}
+	}
+	void fire(obs_frontend_event event)
+	{
+		std::vector<std::pair<obs_frontend_event_cb, void *>> list;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			list = listeners_;
+		}
+		for (const auto &l : list) {
+			{
+				std::lock_guard<std::mutex> lock(mutex_);
+				if (std::find(listeners_.begin(), listeners_.end(), l) == listeners_.end())
+					continue; // removed by an earlier one
+			}
+			l.first(event, l.second);
+		}
+	}
+
+	Host host_;
+	DWORD main_;
+	config_t *config_ = nullptr;
+	mutable std::mutex mutex_; // state_, listeners_, later_
+	State state_;
+	std::vector<std::pair<obs_frontend_event_cb, void *>> listeners_;
+	std::vector<std::function<void()>> later_;
+	std::atomic<bool> ready_{false}, dirty_{false};
+};
+
+FrontendApi::FrontendApi(Host host) : callbacks_(new Callbacks(std::move(host)))
+{
+	obs_frontend_set_callbacks_internal(callbacks_);
+}
+
+FrontendApi::~FrontendApi()
+{
+	obs_frontend_set_callbacks_internal(nullptr); // deletes the callbacks
+}
+
+void FrontendApi::loaded()
+{
+	callbacks_->loaded();
+}
+
+void FrontendApi::closing()
+{
+	callbacks_->closing();
+}
+
+void FrontendApi::on_app_event(const char *event)
+{
+	static const char *const kWatched[] = {"scene.changed", "transition.changed", "output.stateChanged",
+					       "replay.stateChanged", "recording.stateChanged"};
+	for (const char *w : kWatched)
+		if (std::strcmp(event, w) == 0) {
+			callbacks_->changed();
+			return;
+		}
+}
+
+void FrontendApi::process()
+{
+	callbacks_->process();
+}

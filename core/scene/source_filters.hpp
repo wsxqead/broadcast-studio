@@ -32,6 +32,8 @@ struct FilterInfo {
 constexpr size_t kMaxFilters = 16;
 
 const char *kind_name(Kind k); // "audio" | "video"
+// A filter type registered by a plugin the user approved.
+void allow_plugin_type(const std::string &id, bool video);
 std::vector<FilterType> filter_types(); // the whole allow-list
 bool filter_type_allowed(const std::string &id);
 bool vst_path_allowed(const std::string &path); // a file inside one of the standard VST folders

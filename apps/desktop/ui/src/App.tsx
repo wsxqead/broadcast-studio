@@ -21,6 +21,9 @@ import { DockWorkspace, WindowPanel } from './components/DockWorkspace';
 import { DockManager } from './components/DockManager';
 import { HotkeyDialog } from './components/HotkeyDialog';
 import { InstanceDialog } from './components/InstanceDialog';
+import { VirtualCameraDialog } from './components/VirtualCameraDialog';
+import { PluginsDialog } from './components/PluginsDialog';
+import { RemoteControlDialog } from './components/RemoteControlDialog';
 import { ScriptsDialog } from './components/ScriptsDialog';
 import { ObsImportDialog } from './components/ObsImportDialog';
 import { CrashNoticeDialog, UpdateDialog } from './components/UpdateDialog';
@@ -108,7 +111,7 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
   const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
-  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'remote' | 'plugins' | 'vcam' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
   const [takenAtStart, setTakenAtStart] = useState(0);
   // Phase 14: first-run state (host onboarding), the feature guide and the wizard's channel defaults.
   const [onboarding, setOnboarding] = useState<AppSettings['onboarding']>('');
@@ -316,6 +319,12 @@ export function App() {
   useEffect(() => {
     if (takenAtStart && !WINDOW_PANEL) dispatch({ type: 'notice', level: 'error', text: translate(lang, 'hotkeys.taken', { n: takenAtStart }), at: Date.now() });
   }, [takenAtStart, lang, dispatch]);
+  // Said once per run when the browser component's background requests could not be turned off.
+  const browserBlockError = state.capabilities?.browserBlockError ?? '';
+  useEffect(() => {
+    if (browserBlockError && !WINDOW_PANEL)
+      dispatch({ type: 'notice', level: 'error', text: translate(lang, 'browser.blockFailed', { code: browserBlockError }), at: Date.now() });
+  }, [browserBlockError, lang, dispatch]);
   const openHotkeys = useCallback(() => setDialog('hotkeys'), []);
   const openUpdate = useCallback(() => setDialog('update'), []);
   const openChannelAdd = useCallback(() => setDialog('channelAdd'), []);
@@ -650,6 +659,9 @@ export function App() {
               onHotkeys={openHotkeys}
               onInstances={() => setDialog('instances')}
               onScripts={() => setDialog('scripts')}
+              onRemote={() => setDialog('remote')}
+              onPlugins={() => setDialog('plugins')}
+              onVirtualCamera={() => setDialog('vcam')}
               instance={state.info?.instance}
               onObsImport={() => setDialog('obsImport')}
               onWizard={() => setDialog('wizard')}
@@ -705,6 +717,9 @@ export function App() {
           {dialog === 'docks' && <DockManager initial={dockInitial} onClose={() => setDialog(null)} />}
           {dialog === 'obsImport' && <ObsImportDialog autoPreview={obsAutoPreview} onClose={() => setDialog(null)} />}
           {dialog === 'instances' && <InstanceDialog onClose={() => setDialog(null)} />}
+          {dialog === 'vcam' && <VirtualCameraDialog onClose={() => setDialog(null)} />}
+          {dialog === 'plugins' && <PluginsDialog onClose={() => setDialog(null)} />}
+          {dialog === 'remote' && <RemoteControlDialog onClose={() => setDialog(null)} />}
           {dialog === 'scripts' && <ScriptsDialog onClose={() => setDialog(null)} />}
           {dialog === 'hotkeys' && <HotkeyDialog onClose={() => setDialog(null)} onSaved={(h) => setHotkeyBindings(h.bindings)} />}
           <DockBoundsSync />

@@ -42,6 +42,9 @@ export function TopBar(props: {
   onHotkeys: () => void;
   onInstances: () => void;
   onScripts: () => void;
+  onRemote: () => void;
+  onPlugins: () => void;
+  onVirtualCamera: () => void;
   /** WP2: name of this instance (absent = default). */
   instance?: string;
   onObsImport: () => void;
@@ -78,6 +81,9 @@ export function TopBar(props: {
             { label: t('menu.hotkeys'), onSelect: props.onHotkeys },
             { label: t('menu.instances'), onSelect: props.onInstances },
             { label: t('menu.scripts'), onSelect: props.onScripts },
+            { label: t('menu.remote'), onSelect: props.onRemote },
+            { label: t('menu.plugins'), onSelect: props.onPlugins },
+            { label: t('menu.vcam'), onSelect: props.onVirtualCamera },
             { label: t('menu.obsImport'), onSelect: props.onObsImport, separator: true },
             { label: t('menu.quit'), onSelect: props.onQuit, separator: true },
           ]}

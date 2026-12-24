@@ -13,6 +13,10 @@
 #include "hotkeys.hpp"
 #include "panel_windows.hpp"
 #include "preview_host.hpp"
+#include "frontend_api.hpp"
+#include "plugin_host.hpp"
+#include "virtual_camera.hpp"
+#include "remote_control.hpp"
 #include "script_host.hpp"
 #include "update_service.hpp"
 #include "webview_host.hpp"
@@ -101,6 +105,14 @@ private:
 	std::unique_ptr<ConfigService> config_;
 	std::unique_ptr<ScriptHost> scripts_; // exists while the engine runs
 	std::filesystem::path settings_root_;
+	std::unique_ptr<VirtualCamera> vcam_;
+	std::unique_ptr<PluginHost> plugins_; // third-party OBS plugins the user added
+	std::unique_ptr<FrontendApi> frontend_; // obs_frontend_* for scripts, browser sources and plugins
+	std::unique_ptr<RemoteControl> remote_; // external control (WebSocket); exists while the engine runs
+	// A command for the engine, from the UI or an external controller.
+	// A command from the frontend API or the remote control.
+	bool outside_command(const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err);
+	bool engine_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	DockHost docks_;           // after config_: destroyed first (its windows are children of hwnd_)
 	PanelWindows panels_;      // Phase 15: detached panel windows (owned by hwnd_)
 	hotkeys::Service hotkeys_;
@@ -121,6 +133,7 @@ private:
 	uint64_t seq_ = 0;
 	bool web_ready_ = false;
 	bool shutting_down_ = false;
+	int engine_depth_ = 0; // > 0 while an engine command runs (callers from inside it are turned away)
 	bool finished_ = false;
 	ULONGLONG shutdown_started_ms_ = 0;
 	ULONGLONG ready_at_ms_ = 0;

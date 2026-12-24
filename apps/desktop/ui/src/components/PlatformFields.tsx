@@ -1,3 +1,4 @@
+import { PlatformMark } from './PlatformMark';
 import { useEffect, useState } from 'react';
 import { useApp } from '../app/context';
 import { useT, type MessageKey } from '../i18n';
@@ -36,15 +37,18 @@ export function PlatformSelect({ adapter, onChange }: { adapter: string; onChang
   const cur = platforms.find((p) => p.id === adapter);
   return (
     <>
-      <select value={adapter} onChange={(e) => onChange(e.target.value)} data-testid="platform-select">
-        {platforms.length === 0 && <option value={adapter}>{adapter}</option>}
-        {platforms.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.name}
-            {p.verified ? '' : ` (${t('platform.unverified')})`}
-          </option>
-        ))}
-      </select>
+      <span className="platform-select">
+        <PlatformMark adapter={adapter} />
+        <select value={adapter} onChange={(e) => onChange(e.target.value)} data-testid="platform-select">
+          {platforms.length === 0 && <option value={adapter}>{adapter}</option>}
+          {platforms.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+              {p.verified ? '' : ` (${t('platform.unverified')})`}
+            </option>
+          ))}
+        </select>
+      </span>
       {cur && (
         <div className="small muted platform-note" data-testid="platform-note">
           {cur.verified ? <Badge tone="ok">{t('platform.verified', { d: cur.checked })}</Badge> : <Badge tone="warn">{t('platform.unverified')}</Badge>}{' '}

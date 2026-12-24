@@ -19,8 +19,8 @@ const watch = (pid) => ps(`
   $seen = @{}
   $end = (Get-Date).AddSeconds(15)
   while ((Get-Date) -lt $end) {
-    $all = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name
-    $ids = @(${pid}); for ($i = 0; $i -lt $ids.Count; $i++) { $ids += @($all | Where-Object ParentProcessId -eq $ids[$i] | ForEach-Object ProcessId) }
+    $all = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate
+    $ids = @(${pid}); for ($i = 0; $i -lt $ids.Count; $i++) { $p = $all | Where-Object ProcessId -eq $ids[$i]; $ids += @($all | Where-Object { $_.ParentProcessId -eq $p.ProcessId -and $_.CreationDate -ge $p.CreationDate } | ForEach-Object ProcessId) }
     Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess -and $_.RemoteAddress -notin '127.0.0.1','::1','0.0.0.0','::' } |
       ForEach-Object { $n = ($all | Where-Object ProcessId -eq $_.OwningProcess).Name; $seen["$n $($_.RemoteAddress):$($_.RemotePort)"] = 1 }
   }

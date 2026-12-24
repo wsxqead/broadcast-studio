@@ -54,11 +54,13 @@ bool redirect(HMODULE module)
 
 } // namespace
 
-bool apply(const std::wstring &libcef)
+const char *apply(const std::wstring &libcef)
 {
 	// The same file obs-browser brings in later; it stays loaded.
 	HMODULE module = LoadLibraryExW(libcef.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-	return module && redirect(module);
+	if (!module)
+		return "not_loaded";
+	return redirect(module) ? "" : "not_found";
 }
 
 } // namespace cef_switches

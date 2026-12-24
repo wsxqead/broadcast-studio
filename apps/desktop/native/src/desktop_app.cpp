@@ -22,6 +22,8 @@ namespace {
 
 constexpr wchar_t kClassName[] = L"BroadcastStudioMainWindow";
 constexpr UINT kInitEngineMessage = WM_APP + 10;
+constexpr UINT kRemoteMessage = WM_APP + 14; // external control -> UI thread
+constexpr UINT kFrontendMessage = WM_APP + 15;
 constexpr UINT kUpdateMessage = WM_APP + 13; // UpdateService worker -> UI thread
 constexpr UINT_PTR kTimerTick = 1;   // 100 ms: watchdog, state diff, animation
 constexpr UINT_PTR kTimerLevels = 2; // 50 ms: audio levels
@@ -214,13 +216,36 @@ void DesktopApp::init_engine()
 	const bool spec_ok = config_->active_spec(content, spec_error);
 	if (!spec_ok)
 		host_log::error("settings: no usable profile (%s)", spec_error.c_str());
+	// The frontend functions exist before any module or script asks for them.
+	FrontendApi::Host frontend;
+	frontend.call = [this](const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err) {
+		return outside_command(cmd, params, result, err);
+	};
+	frontend.source_ref = [this](const std::string &id) { return engine_ ? engine_->scene_source_ref(id) : nullptr; };
+	frontend.transition_ref = [this] { return engine_ ? engine_->transition_ref() : nullptr; };
+	frontend.transition_ms = [this] { return engine_ ? engine_->transition_ms() : 0; };
+	frontend.wake = [hwnd = hwnd_] { PostMessageW(hwnd, kFrontendMessage, 0, 0); };
+	frontend.window = hwnd_;
+	frontend_ = std::make_unique<FrontendApi>(std::move(frontend));
+	plugins_ = std::make_unique<PluginHost>(settings_root_ / L"plugins.json");
+	engine_->set_module_loader([this] { plugins_->load_all(); });
 	const bool ok = spec_ok && engine_->start(cfg, content);
+	if (ok)
+		vcam_ = std::make_unique<VirtualCamera>();
 	config_->attach(engine_.get());
 	if (ok) {
 		// Phase 5.3: finished editor edits are saved like command edits; the
 		// editing overlay is drawn in the preview display callback (graphics thread).
 		scripts_ = std::make_unique<ScriptHost>(settings_root_ / L"scripts.json");
 		scripts_->start(); // after the sources exist, so a script finds them
+		remote_ = std::make_unique<RemoteControl>(
+			settings_root_ / L"websocket.json",
+			[this](const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err) {
+				return outside_command(cmd, params, result, err);
+			},
+			[hwnd = hwnd_] { PostMessageW(hwnd, kRemoteMessage, 0, 0); });
+		remote_->start();
+		frontend_->loaded();
 		engine_->editor().set_changed_callback([this]() {
 			if (config_)
 				config_->content_changed();
@@ -328,6 +353,10 @@ LPCWSTR DesktopApp::on_preview_pointer(const PreviewHost::Pointer &p)
 
 void DesktopApp::emit(const char *event, obs_data_t *data)
 {
+	if (remote_)
+		remote_->on_app_event(event);
+	if (frontend_)
+		frontend_->on_app_event(event);
 	// A window that is not ready asks for engine.getState when its UI loads (initial sync).
 	if (!web_ready_ && panels_.count() == 0)
 		return;
@@ -561,18 +590,23 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		} else {
 			ok = scripts_->handle(req, result, err);
 		}
+	} else if (VirtualCamera::owns(req.cmd)) {
+		if (!vcam_)
+			err = {"not_ready", "engine is starting"};
+		else
+			ok = vcam_->handle(req, result, err);
+	} else if (PluginHost::owns(req.cmd)) {
+		if (!plugins_)
+			err = {"not_ready", "engine is starting"};
+		else
+			ok = plugins_->handle(req, result, err);
+	} else if (RemoteControl::owns(req.cmd)) {
+		if (!remote_)
+			err = {"not_ready", "engine is starting"};
+		else
+			ok = remote_->handle(req, result, err);
 	} else {
-		// Structural scene edits need a writable scene collection file (selection,
-		// visibility and volume keep working; they are just not saved, as before).
-		// Placement edits (Phase 5.3 editor) behave like visibility: applied, saved when possible.
-		const bool structural = EngineController::mutates_collection(req.cmd) && req.cmd != "scene.select" &&
-					req.cmd != "source.setVisible" && req.cmd.rfind("audio.", 0) != 0 && req.cmd.rfind("studio.", 0) != 0 &&
-					!SceneEditor::owns(req.cmd);
-		if (!structural || !config_ || config_->collection_writable(err)) {
-			ok = engine_->handle(req, result, err);
-			if (ok && config_)
-				config_->after_engine_command(req.cmd);
-		}
+		ok = engine_command(req, result, err);
 	}
 	if (ok) {
 		send_to(panel, protocol::make_response(req.id, result));
@@ -581,6 +615,42 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			host_log::info("bridge: %s -> %s (%s)", req.cmd.c_str(), err.code.c_str(), err.message.c_str());
 		send_to(panel, protocol::make_error(req.id, err));
 	}
+}
+
+bool DesktopApp::outside_command(const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (shutting_down_ || !engine_ || !engine_->ready()) {
+		err = {"not_ready", "the engine is not running"};
+		return false;
+	}
+	if (engine_depth_ > 0) {
+		err = {"busy", "an engine command is running"};
+		return false;
+	}
+	protocol::Request req;
+	req.id = 0;
+	req.cmd = cmd;
+	obs_data_addref(params);
+	req.params = params;
+	return engine_command(req, result, err);
+}
+
+bool DesktopApp::engine_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	// Structural scene edits need a writable scene collection file (selection,
+	// visibility and volume keep working; they are just not saved, as before).
+	// Placement edits (Phase 5.3 editor) behave like visibility: applied, saved when possible.
+	const bool structural = EngineController::mutates_collection(req.cmd) && req.cmd != "scene.select" &&
+				req.cmd != "source.setVisible" && req.cmd.rfind("audio.", 0) != 0 && req.cmd.rfind("studio.", 0) != 0 &&
+				!SceneEditor::owns(req.cmd);
+	if (structural && config_ && !config_->collection_writable(err))
+		return false;
+	++engine_depth_;
+	const bool ok = engine_->handle(req, result, err);
+	--engine_depth_;
+	if (ok && config_)
+		config_->after_engine_command(req.cmd);
+	return ok;
 }
 
 void DesktopApp::apply_hotkeys()
@@ -982,6 +1052,10 @@ void DesktopApp::begin_shutdown()
 	shutting_down_ = true;
 	save_window_placement();
 	web_.stop_retries();
+	if (remote_)
+		remote_->stop(); // no new command from outside while closing
+	if (vcam_)
+		vcam_->stop();
 	panels_.begin_shutdown(); // closing a panel window from here on does not dock its panel back
 	shutdown_started_ms_ = GetTickCount64();
 	host_log::info("shutdown: stopping every output and the recording");
@@ -1022,10 +1096,15 @@ void DesktopApp::finish_shutdown()
 	}
 	long leaks = 0;
 	if (engine_) {
+		if (frontend_)
+			frontend_->closing();
+		remote_.reset();
+		vcam_.reset(); // its output must be gone before libobs shuts down
 		scripts_.reset(); // scripts may hold sources: unload them before the content goes
 		engine_->release();
 		leaks = engine_->shutdown_runtime();
 		engine_.reset();
+		frontend_.reset(); // modules may call it until libobs is shut down
 	}
 	panels_.close_all(); // panel windows first: they only display, the engine is already released
 	web_.close();
@@ -1064,6 +1143,14 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		emit("update.state", st);
 		return 0;
 	}
+	case kFrontendMessage:
+		if (frontend_)
+			frontend_->process();
+		return 0;
+	case kRemoteMessage:
+		if (remote_)
+			remote_->process();
+		return 0;
 	case WM_APP + 12:
 		run_file_command();
 		return 0;

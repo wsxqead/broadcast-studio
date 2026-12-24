@@ -5,8 +5,9 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { launch, sleep, purgeKeys } from '../wp1/app.mjs';
 
 const work = process.argv[2].replaceAll('\\', '/');
-const data = `${work}/data`;
-mkdirSync(work, { recursive: true });
+// the settings folder and the script have names outside the ANSI code page (a Korean account name, an emoji)
+const data = `${work}/설정 😀`;
+mkdirSync(`${work}/스크립트`, { recursive: true });
 let pass = 0;
 let fail = 0;
 const check = (name, ok, detail = '') => {
@@ -14,7 +15,7 @@ const check = (name, ok, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
 };
 const out = `${work}/ran.txt`;
-const lua = `${work}/probe.lua`;
+const lua = `${work}/스크립트/시험-😀.lua`;
 writeFileSync(lua, `obs = obslua
 local note = "start"
 local function write(text)
@@ -59,7 +60,7 @@ try {
   const sourceId = (await app.req('source.list', { sceneId: scene })).items[0].sourceId;
   const muted = async () => (await app.req('audio.list')).channels.find((c) => c.id === sourceId)?.muted;
   check('no script is listed at first', (await app.req('script.list')).scripts.length === 0);
-  for (const [name, path] of [['a relative path', 'probe.lua'], ['another extension', out], ['a network path', '//server/share/a.lua'], ['a missing file', `${work}/none.lua`]]) {
+  for (const [name, path] of [['a relative path', '시험-😀.lua'], ['another extension', out], ['a network path', '//server/share/a.lua'], ['a missing file', `${work}/none.lua`]]) {
     const r = await app.raw('script.add', { path });
     check(`refused: ${name}`, !r.ok && /script_path/.test(r.error.message), JSON.stringify(r.error));
   }
@@ -73,6 +74,13 @@ try {
   await app.req('audio.setMuted', { id: sourceId, muted: false });
   await app.req('script.pressButton', { id: added.id, name: 'mute' });
   check('its button changes a source of this program', /muted/.test(ran()) && (await muted()) === true, `${await muted()}`);
+  // Python: only an installation OBS can load is accepted
+  const bad = await app.raw('script.setPython', { path: work });
+  check('a folder that is not Python is refused', !bad.ok && /python_folder/.test(bad.error.message), JSON.stringify(bad.error));
+  if (process.env.BS_PYTHON_NEW) {
+    const newer = await app.raw('script.setPython', { path: process.env.BS_PYTHON_NEW });
+    check('a Python newer than OBS supports is refused', !newer.ok && /python_version/.test(newer.error.message), JSON.stringify(newer.error));
+  }
   const broken = (await app.req('script.add', { path: `${work}/broken.lua` })).scripts[1];
   check('a broken script is reported, not loaded', !broken.loaded && broken.log.length > 0, broken.log.slice(0, 120));
   await app.req('script.remove', { id: broken.id });

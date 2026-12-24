@@ -42,14 +42,38 @@ std::string utf8(const std::filesystem::path &p) // libobs takes UTF-8; path::st
 	return std::string(reinterpret_cast<const char *>(s.data()), s.size());
 }
 
-// A local .lua file named by its full path (no network paths: their content can change under us).
+// A full path on this PC (no network paths: their content can change under us).
+bool local(const std::filesystem::path &p)
+{
+	return p.is_absolute() && p.wstring().rfind(L"\\\\", 0) != 0 && p.wstring().rfind(L"//", 0) != 0 &&
+	       GetDriveTypeW(p.root_path().c_str()) != DRIVE_REMOTE; // a mapped network drive
+}
+
+bool is_python(const std::string &path)
+{
+	return lowered(utf8(std::filesystem::u8path(path).extension())) == ".py";
+}
+
+// A local .lua or .py file.
 bool usable(const std::string &path)
 {
 	const std::filesystem::path p = std::filesystem::u8path(path);
 	std::error_code ec;
-	return p.is_absolute() && p.wstring().rfind(L"\\\\", 0) != 0 && p.wstring().rfind(L"//", 0) != 0 &&
-	       GetDriveTypeW(p.root_path().c_str()) != DRIVE_REMOTE && // a mapped network drive
-	       lowered(utf8(p.extension())) == ".lua" && std::filesystem::is_regular_file(p, ec);
+	const std::string ext = lowered(utf8(p.extension()));
+	return local(p) && (ext == ".lua" || ext == ".py") && std::filesystem::is_regular_file(p, ec);
+}
+
+// The newest "python3NN.dll" minor version of a Python installation folder, or -1 if it is not one.
+int python_minor(const std::filesystem::path &folder)
+{
+	std::error_code ec;
+	if (!local(folder) || !std::filesystem::is_regular_file(folder / L"Lib" / L"os.py", ec))
+		return -1; // Python ends the whole program when started without its library
+	// The version OBS would load (3.12 and older) comes first; a newer one is only reported.
+	for (const int minor : {12, 11, 10, 9, 8, 7, 6, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13})
+		if (std::filesystem::is_regular_file(folder / (L"python3" + std::to_wstring(minor) + L".dll"), ec))
+			return minor;
+	return -1;
 }
 
 using Props = std::unique_ptr<obs_properties_t, decltype(&obs_properties_destroy)>;
@@ -102,7 +126,7 @@ bool ScriptHost::create(const std::string &path, obs_data_t *settings)
 	s->path = path;
 	OBSDataAutoRelease own = obs_data_create_from_json(settings ? obs_data_get_json(settings) : "{}");
 	s->settings = OBSData(own.Get());
-	if (usable(path) && load_library())
+	if (usable(path) && load_library() && (!is_python(path) || load_python()))
 		s->handle = obs_script_create(path.c_str(), s->settings);
 	const bool ok = s->handle && obs_script_loaded(s->handle);
 	host_log::info("scripts: '%s' %s", utf8(std::filesystem::u8path(path).filename()).c_str(), ok ? "loaded" : "not loaded");
@@ -110,9 +134,47 @@ bool ScriptHost::create(const std::string &path, obs_data_t *settings)
 	return ok;
 }
 
+bool ScriptHost::load_python()
+{
+	if (obs_scripting_python_loaded())
+		return true;
+	const int minor = python_.empty() ? -1 : python_minor(std::filesystem::u8path(python_));
+	if (minor < 0 || minor > 12 || !obs_scripting_load_python(python_.c_str()) || !obs_scripting_python_loaded()) {
+		host_log::info("scripts: Python is not available");
+		return false;
+	}
+	python_loaded_ = python_;
+	return true;
+}
+
+bool ScriptHost::set_python(const std::string &folder, protocol::Error &err)
+{
+	if (!folder.empty()) {
+		const int minor = python_minor(std::filesystem::u8path(folder));
+		if (minor < 0) {
+			err = {"invalid_params", "python_folder|"};
+			return false;
+		}
+		if (minor > 12) {
+			err = {"rejected", "python_version|3." + std::to_string(minor)};
+			return false;
+		}
+	}
+	python_ = folder;
+	// Python cannot be unloaded: another folder takes effect at the next start.
+	if (load_library() && !python_.empty())
+		load_python();
+	for (const auto &s : scripts_)
+		if (!s->handle && is_python(s->path) && obs_scripting_python_loaded() && usable(s->path))
+			s->handle = obs_script_create(s->path.c_str(), s->settings);
+	save();
+	return true;
+}
+
 void ScriptHost::start()
 {
 	OBSDataAutoRelease doc = obs_data_create_from_json_file(utf8(file_).c_str());
+	python_ = doc ? obs_data_get_string(doc, "python") : "";
 	OBSDataArrayAutoRelease arr = doc ? obs_data_get_array(doc, "scripts") : nullptr;
 	for (size_t i = 0; arr && i < obs_data_array_count(arr) && scripts_.size() < kMaxScripts; ++i) {
 		OBSDataAutoRelease d = obs_data_array_item(arr, i);
@@ -133,6 +195,7 @@ void ScriptHost::save() const
 		obs_data_array_push_back(arr, d);
 	}
 	obs_data_set_array(doc, "scripts", arr);
+	obs_data_set_string(doc, "python", python_.c_str());
 	if (!obs_data_save_json_safe(doc, utf8(file_).c_str(), "tmp", "bak"))
 		host_log::error("scripts: the script list could not be saved");
 }
@@ -140,7 +203,7 @@ void ScriptHost::save() const
 void ScriptHost::shutdown()
 {
 	if (!scripts_.empty())
-		save();
+		save(); // the list and Python folder of an empty list are already on disk
 	for (const auto &s : scripts_)
 		if (s->handle)
 			obs_script_destroy(s->handle);
@@ -185,6 +248,9 @@ obs_data_t *ScriptHost::list() const
 		obs_data_array_push_back(arr, d);
 	}
 	obs_data_set_array(out, "scripts", arr);
+	obs_data_set_string(out, "python", python_.c_str());
+	obs_data_set_bool(out, "pythonLoaded", loaded_ && obs_scripting_python_loaded());
+	obs_data_set_bool(out, "restartNeeded", !python_loaded_.empty() && python_ != python_loaded_);
 	return out;
 }
 
@@ -193,6 +259,13 @@ bool ScriptHost::handle(const protocol::Request &req, OBSDataAutoRelease &result
 	const std::string &c = req.cmd;
 	obs_data_t *p = req.params;
 	if (c == "script.list") {
+		result = list();
+		return true;
+	}
+	if (c == "script.setPython") {
+		std::string folder;
+		if (!protocol::get_string(p, "path", folder, err, 4096) || !set_python(folder, err))
+			return false;
 		result = list();
 		return true;
 	}
@@ -246,7 +319,7 @@ bool ScriptHost::handle(const protocol::Request &req, OBSDataAutoRelease &result
 			if (now)
 				s->settings = OBSData(now.Get());
 			obs_script_reload(s->handle);
-		} else if (usable(s->path) && load_library()) {
+		} else if (usable(s->path) && load_library() && (!is_python(s->path) || load_python())) {
 			s->handle = obs_script_create(s->path.c_str(), s->settings);
 		}
 		save();

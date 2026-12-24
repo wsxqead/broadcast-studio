@@ -45,6 +45,10 @@ if (Test-Path $clip) { Copy-Item $clip $assets -Force }
 Copy-Item (Join-Path $repo 'tests\harness\assets\browser-qt-test.html') $assets -Force
 
 $tpl = Join-Path $PSScriptRoot 'desktop'
+# Onframe's virtual camera filter (registered by the user, never by staging).
+$vcam = Join-Path $Dest 'runtime\data\onframe-virtualcam'
+New-Item -ItemType Directory -Force $vcam | Out-Null
+Copy-Item (Join-Path $TestRoot '..\build\broadcast-studio\apps\desktop\native\virtualcam\RelWithDebInfo\onframe-virtualcam-module64.dll') $vcam -Force
 Copy-Item (Join-Path $tpl '*.cmd') $Dest -Force
 Copy-Item (Join-Path $tpl 'README.md') $Dest -Force
 New-Item -ItemType Directory -Force (Join-Path $Dest 'tools'), (Join-Path $Dest 'logs'), (Join-Path $Dest 'recordings') | Out-Null
