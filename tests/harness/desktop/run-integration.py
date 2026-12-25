@@ -334,7 +334,10 @@ def analyze_sync(path):
                 flashes.append(t)
             prev = y
     s = run([FFMPEG, "-hide_banner", "-i", path, "-vn", "-af", "silencedetect=noise=-35dB:d=0.05", "-f", "null", "-"], text=True).stderr
-    beeps = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", s)]
+    # A capture that ends in silence gets one more silence_end at end of file: not a beep.
+    # A real beep is followed by silence again.
+    marks = re.findall(r"silence_(start|end): (-?[\d.]+)", s)
+    beeps = [float(v) for i, (k, v) in enumerate(marks) if k == "end" and any(n == "start" for n, _ in marks[i + 1:])]
     deltas = []
     for b in beeps:
         near = min(flashes, key=lambda f: abs(f - b), default=None)

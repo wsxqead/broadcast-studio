@@ -194,7 +194,7 @@ export function BroadcastBar() {
             <Button
               small
               disabled={disabled || (!rec.paused && !rec.canPause)}
-              title={!rec.paused && !rec.canPause ? t('reason.rec_pause_shared') : undefined}
+              title={!rec.paused && !rec.canPause ? t(rec.pauseDivided ? 'reason.rec_pause_divided' : 'reason.rec_pause_shared') : undefined}
               onClick={() => void send(rec.paused ? 'recording.resume' : 'recording.pause')}
               data-testid="rec-pause"
             >

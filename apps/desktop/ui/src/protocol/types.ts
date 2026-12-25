@@ -582,6 +582,7 @@ export interface OutputInfo {
   /** WP2: recording only */
   paused?: boolean;
   canPause?: boolean;
+  pauseDivided?: boolean;
   split?: boolean;
   fileCount?: number;
   /** WP2: replay buffer only */

@@ -842,6 +842,7 @@ obs_data_t *EngineController::output_json(OutputSession &s, bool advance_rate)
 	} else if (d.kind == "record") {
 		obs_data_set_bool(o, "paused", s.paused());
 		obs_data_set_bool(o, "canPause", s.can_pause());
+		obs_data_set_bool(o, "pauseDivided", s.pause_would_stick());
 		obs_data_set_bool(o, "split", d.split);
 		obs_data_set_int(o, "fileCount", static_cast<long long>(s.files().size()));
 		obs_data_set_string(o, "path", d.record_path.c_str());
@@ -2034,7 +2035,7 @@ bool EngineController::handle_recording_control(const protocol::Request &req, OB
 		if (!rec->set_paused(pause)) {
 			// Not running, already in that state, or the encoder is shared with a stream.
 			const bool shared = pause && rec->state() == SessionState::Streaming && !rec->can_pause();
-			err = {"rejected", shared ? "rec_pause_shared|" : "rec_pause_state|"};
+			err = {"rejected", !shared ? "rec_pause_state|" : rec->pause_would_stick() ? "rec_pause_divided|" : "rec_pause_shared|"};
 			return false;
 		}
 		emit_state_changes();

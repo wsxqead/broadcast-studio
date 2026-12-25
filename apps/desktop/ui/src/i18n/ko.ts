@@ -119,6 +119,7 @@ export const ko = {
   'hotkeys.a.replay.start': '리플레이 버퍼 시작',
   'hotkeys.a.replay.stop': '리플레이 버퍼 종료',
   'hotkeys.a.replay.save': '리플레이 저장',
+  'reason.rec_pause_divided': 'FPS를 나눠 녹화하는 이 인코더는 일시정지할 수 없습니다(FPS를 "그대로"로 바꾸면 가능).',
   'reason.rec_pause_shared': '송출 인코더를 함께 쓰는 녹화는 일시정지할 수 없습니다(녹화 설정에서 "녹화 전용 인코더" 선택).',
   'reason.rec_pause_state': '지금은 일시정지하거나 다시 시작할 수 없습니다.',
   'reason.rec_split_off': '녹화 설정에서 파일 분할을 켜야 합니다.',

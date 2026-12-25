@@ -4,6 +4,7 @@
 #include "host_log.hpp"
 
 #include <cstdio>
+#include <cstring>
 
 const char *EncoderManager::video_encoder_id(const std::string &kind)
 {
@@ -46,6 +47,24 @@ EncoderManager::Entry *EncoderManager::find(std::vector<std::unique_ptr<Entry>> 
 	return nullptr;
 }
 
+// NVENC is created as the "non-texture" encoder. The texture one leaves dedicated video memory behind
+// every time it stops (33 MB at 1080p, also in OBS 33.0.3, driver 610.88): each recording, stream start or
+// reconnect. The other costs a copy through system memory (measured: CPU +0.4 %p, RAM +245 MB at 1080p60).
+// With a frame rate divisor the texture one stays: pausing a divided non-texture encoder can miss the exact
+// timestamp libobs waits for to resume, and the video then never comes back.
+static const char *creation_id(const char *id, uint32_t fps_divisor)
+{
+	if (fps_divisor > 1)
+		return id;
+	if (std::strcmp(id, "obs_nvenc_h264_tex") == 0)
+		return "obs_nvenc_h264_soft";
+	if (std::strcmp(id, "obs_nvenc_hevc_tex") == 0)
+		return "obs_nvenc_hevc_soft";
+	if (std::strcmp(id, "obs_nvenc_av1_tex") == 0)
+		return "obs_nvenc_av1_soft";
+	return id;
+}
+
 obs_encoder_t *EncoderManager::create_video(const EncoderProfile &p)
 {
 	OBSDataAutoRelease s = obs_data_create();
@@ -64,7 +83,7 @@ obs_encoder_t *EncoderManager::create_video(const EncoderProfile &p)
 		}
 	}
 	const std::string name = "ms_video_" + std::to_string(++created_);
-	obs_encoder_t *enc = obs_video_encoder_create(video_encoder_id(p.video_kind), name.c_str(), s, nullptr);
+	obs_encoder_t *enc = obs_video_encoder_create(creation_id(video_encoder_id(p.video_kind), p.fps_divisor), name.c_str(), s, nullptr);
 	if (!enc)
 		return nullptr;
 	// The media must be set before scaling / fps divisor (both read it).
@@ -87,7 +106,7 @@ obs_encoder_t *EncoderManager::create_video(const EncoderProfile &p)
 		obs_encoder_release(enc);
 		return nullptr;
 	}
-	host_log::info("encoder created: %s id=%s key=%s scaling=%s", name.c_str(), video_encoder_id(p.video_kind),
+	host_log::info("encoder created: %s id=%s key=%s scaling=%s", name.c_str(), obs_encoder_get_id(enc),
 		       p.video_key().c_str(), obs_encoder_scaling_enabled(enc) ? "on" : "off");
 	return enc;
 }

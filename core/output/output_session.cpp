@@ -632,12 +632,19 @@ bool OutputSession::set_record_path(const std::string &path, const std::string &
 	return true;
 }
 
+bool OutputSession::pause_would_stick() const
+{
+	obs_encoder_t *video = runtime_ ? runtime_->video_encoder.Get() : nullptr;
+	return video && obs_encoder_get_frame_rate_divisor(video) > 1 &&
+	       !(obs_get_encoder_caps(obs_encoder_get_id(video)) & OBS_ENCODER_CAP_PASS_TEXTURE);
+}
+
 bool OutputSession::can_pause() const
 {
 	// A paused output pauses its encoders, so they must not feed a stream now. A stream started during the
 	// pause gets its own (EncoderManager); the replay buffer may share and stands still during the pause.
 	if (destination_.kind != "record" || !runtime_ ||
-	    state_ != SessionState::Streaming)
+	    state_ != SessionState::Streaming || pause_would_stick())
 		return false;
 	const std::set<std::string> allowed = {destination_.id, "REPLAY"};
 	return encoders_.only_used_by(runtime_->video_encoder, allowed) &&
