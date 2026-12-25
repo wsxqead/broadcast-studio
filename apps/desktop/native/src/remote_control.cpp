@@ -167,7 +167,7 @@ std::string timecode(double seconds)
 const char *const kRequests[] = {
 	"GetVersion", "GetSceneList", "GetCurrentProgramScene", "SetCurrentProgramScene", "GetCurrentPreviewScene",
 	"SetCurrentPreviewScene", "GetStudioModeEnabled", "SetStudioModeEnabled", "TriggerStudioModeTransition", "GetSceneItemList",
-	"GetSceneItemId", "GetSceneItemEnabled", "SetSceneItemEnabled", "GetInputList", "GetInputMute", "SetInputMute",
+	"GetSceneItemId", "GetSceneItemEnabled", "SetSceneItemEnabled", "GetSceneItemTransform", "SetSceneItemTransform", "GetInputList", "GetInputMute", "SetInputMute",
 	"ToggleInputMute", "GetInputVolume", "SetInputVolume", "GetStreamStatus", "StartStream", "StopStream", "ToggleStream",
 	"GetRecordStatus", "StartRecord", "StopRecord", "ToggleRecord", "PauseRecord", "ResumeRecord", "ToggleRecordPause",
 	"GetReplayBufferStatus", "StartReplayBuffer", "StopReplayBuffer", "ToggleReplayBuffer", "SaveReplayBuffer",
@@ -1066,6 +1066,51 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 						[item](const OBSDataAutoRelease &it) { return obs_data_get_int(it, "itemId") == item; });
 		if (found == list.end())
 			return fail(600, "no such scene item");
+		if (type == "GetSceneItemTransform" || type == "SetSceneItemTransform") {
+			obs_data_set_int(p, "itemId", item);
+			// obs-websocket's names on the left, the editor's on the right.
+			static constexpr const char *kNumbers[][2] = {{"positionX", "x"},       {"positionY", "y"},
+								      {"scaleX", "scaleX"},     {"scaleY", "scaleY"},
+								      {"rotation", "rot"},      {"boundsWidth", "boundsWidth"},
+								      {"boundsHeight", "boundsHeight"}};
+			static constexpr const char *kCrops[][2] = {
+				{"cropLeft", "left"}, {"cropTop", "top"}, {"cropRight", "right"}, {"cropBottom", "bottom"}};
+			if (type == "GetSceneItemTransform") {
+				OBSDataAutoRelease t;
+				if (!call("source.getTransform", p, t))
+					return false;
+				OBSDataAutoRelease row = obs_data_create();
+				for (const auto &k : kNumbers)
+					obs_data_set_double(row, k[0], obs_data_get_double(t, k[1]));
+				OBSDataAutoRelease crop = obs_data_get_obj(t, "crop");
+				for (const auto &k : kCrops)
+					obs_data_set_int(row, k[0], obs_data_get_int(crop, k[1]));
+				for (const char *k : {"width", "height"})
+					obs_data_set_double(row, k, obs_data_get_double(t, k));
+				for (const char *k : {"sourceWidth", "sourceHeight", "alignment"})
+					obs_data_set_int(row, k, obs_data_get_int(t, k));
+				obs_data_set_obj(out, "sceneItemTransform", row);
+				return true;
+			}
+			OBSDataAutoRelease want = obs_data_get_obj(in, "sceneItemTransform");
+			if (!want)
+				return fail(300, "missing sceneItemTransform");
+			for (const auto &k : kNumbers)
+				if (obs_data_has_user_value(want, k[0]))
+					obs_data_set_double(p, k[1], obs_data_get_double(want, k[0]));
+			if (obs_data_has_user_value(want, "alignment"))
+				obs_data_set_int(p, "alignment", obs_data_get_int(want, "alignment"));
+			OBSDataAutoRelease crop = obs_data_create();
+			bool cropped = false;
+			for (const auto &k : kCrops)
+				if (obs_data_has_user_value(want, k[0])) {
+					obs_data_set_int(crop, k[1], obs_data_get_int(want, k[0]));
+					cropped = true;
+				}
+			if (cropped)
+				obs_data_set_obj(p, "crop", crop);
+			return call("source.setTransform", p, r);
+		}
 		if (type == "GetSceneItemEnabled") {
 			obs_data_set_bool(out, "sceneItemEnabled", obs_data_get_bool(*found, "visible"));
 			return true;

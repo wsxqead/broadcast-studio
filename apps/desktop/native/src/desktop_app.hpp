@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tray.hpp"
 #include "projector.hpp"
 
 // Main window of the desktop app: hosts the UI WebView and the native
@@ -38,6 +39,7 @@ struct AppOptions {
 	std::string recordings_dir;
 	bool browser = true;
 	bool qt_app = false;
+	bool safe_mode = false;     // --safe-mode (or "next start" in the settings): no plugins, scripts or WebSocket
 	bool first_run = false;    // test automation: new-user template (one scene + welcome) even with --settings-dir (Phase 14)
 	bool dev_template = false; // use the Local A/B/C development template without --settings-dir
 	int simulate_webview_failure = 0; // test only (mock of WebView2 start-up failures, docs/32)
@@ -88,6 +90,14 @@ private:
 	void show_preview_menu();
 	OBSDataArray menu_items_;
 	bool menu_open_ = false;
+	// Tray (program settings trayEnabled / trayMinimize / trayStart)
+	void update_tray();
+	void show_main_window(bool show);
+	void tray_menu();
+	void tray_action(const char *action);
+	Tray tray_;
+	bool tray_start_done_ = false;
+	UINT taskbar_created_ = 0;
 	void update_sleep_block(); // WP1: no sleep while streaming/recording
 	bool sleep_blocked_ = false;
 	void tick_shutdown();

@@ -41,6 +41,7 @@ export function TopBar(props: {
   onDocks: () => void;
   onHotkeys: () => void;
   onProjector: () => void;
+  onCustomOutput: () => void;
   onInstances: () => void;
   onScripts: () => void;
   onMissingFiles: () => void;
@@ -49,6 +50,8 @@ export function TopBar(props: {
   onVirtualCamera: () => void;
   onScreenshot: () => void;
   onDiagExport: () => void;
+  onLog: () => void;
+  safeMode?: boolean;
   /** WP2: name of this instance (absent = default). */
   instance?: string;
   onObsImport: () => void;
@@ -73,6 +76,7 @@ export function TopBar(props: {
         v{PRODUCT_VERSION} · {t('app.devBuild')}
         {props.mode === 'dev' ? ' · dev server' : ''}
         {props.instance ? <b data-testid="instance-badge"> · {props.instance}</b> : null}
+        {props.safeMode ? <b data-testid="safe-mode-badge"> · {t('env.safeMode')}</b> : null}
       </span>
       <nav className="topbar__menus">
         <Menu
@@ -84,6 +88,7 @@ export function TopBar(props: {
             { label: t('cfg.open'), onSelect: props.onConfig },
             { label: t('menu.hotkeys'), onSelect: props.onHotkeys },
             { label: t('menu.projector'), onSelect: props.onProjector },
+            { label: t('menu.customOutput'), onSelect: props.onCustomOutput },
             { label: t('menu.instances'), onSelect: props.onInstances },
             { label: t('menu.scripts'), onSelect: props.onScripts },
             { label: t('menu.missing'), onSelect: props.onMissingFiles },
@@ -125,7 +130,7 @@ export function TopBar(props: {
             { label: t('menu.lang.en'), checked: props.lang === 'en', onSelect: () => props.onLang('en') },
           ]}
         />
-        <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.guide'), onSelect: props.onGuide }, { label: t('menu.wizard'), onSelect: props.onWizard }, { label: t('menu.update'), onSelect: props.onUpdate, separator: true }, { label: t('menu.diag'), onSelect: props.onDiagExport }, { label: t('menu.about'), onSelect: props.onAbout }]} />
+        <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.guide'), onSelect: props.onGuide }, { label: t('menu.wizard'), onSelect: props.onWizard }, { label: t('menu.update'), onSelect: props.onUpdate, separator: true }, { label: t('menu.log'), onSelect: props.onLog }, { label: t('menu.diag'), onSelect: props.onDiagExport }, { label: t('menu.about'), onSelect: props.onAbout }]} />
       </nav>
       <span className="topbar__spacer" />
       {props.children}

@@ -23,6 +23,13 @@
     "preview.detach",
     "preview.showMenu",
     "preview.zoom",
+    "diag.readLog",
+    "diag.openLogFolder",
+    "custom.get",
+    "custom.save",
+    "custom.setKey",
+    "custom.start",
+    "custom.stop",
     "diag.ping",
     "settings.get",
     "settings.set",
@@ -370,6 +377,41 @@
       "result": "{t}",
       "notes": "desktop_app.cpp:345"
     },
+    "custom.get": {
+      "params": {},
+      "result": "{settings,formats,hasKey,state,error,address,bytes,seconds}",
+      "notes": "config_service.cpp handle_custom"
+    },
+    "custom.save": {
+      "params": { "settings": "object" },
+      "result": "{settings,formats,hasKey,state,error,address,bytes,seconds}",
+      "notes": "handle_custom; checked by core/output/ffmpeg_custom.cpp"
+    },
+    "custom.setKey": {
+      "params": { "value": "string" },
+      "result": "{settings,formats,hasKey,state,error,address,bytes,seconds}",
+      "notes": "the {key}: Windows credential store only; empty removes it"
+    },
+    "custom.start": {
+      "params": {},
+      "result": "{settings,formats,hasKey,state,error,address,bytes,seconds}",
+      "notes": "handle_custom; never overwrites a file"
+    },
+    "custom.stop": {
+      "params": {},
+      "result": "{settings,formats,hasKey,state,error,address,bytes,seconds}",
+      "notes": "handle_custom"
+    },
+    "diag.readLog": {
+      "params": { "which": "string" },
+      "result": "{text,found}",
+      "notes": "desktop_app.cpp; which current|previous, last 200 KB of this program's own log"
+    },
+    "diag.openLogFolder": {
+      "params": {},
+      "result": "{}",
+      "notes": "desktop_app.cpp; fixed folder"
+    },
     "settings.get": {
       "params": {},
       "result": "{language,theme,recordingFolder,onboarding,guideSeen}",
@@ -383,6 +425,10 @@
         "onboarding": "string?",
         "guideSeen": "bool?",
         "autoRecord": "bool?",
+        "trayEnabled": "bool?",
+        "trayMinimize": "bool?",
+        "trayStart": "bool?",
+        "safeModeNext": "bool?",
         "autoReplay": "bool?",
         "confirmStreamStart": "bool?",
         "confirmStreamStop": "bool?",

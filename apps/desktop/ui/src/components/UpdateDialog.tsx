@@ -155,6 +155,14 @@ export function CrashNoticeDialog({ info, onClose }: { info: CrashInfo; onClose:
             </Button>
           )}
           <Button
+            onClick={() => {
+              void bridge.request('settings.set', { safeModeNext: true }).then(() => bridge.request('diag.ackCrash')).finally(onClose);
+            }}
+            data-testid="crash-safe-mode"
+          >
+            {t('env.safeModeNext')}
+          </Button>
+          <Button
             variant="primary"
             onClick={() => {
               void bridge.request('diag.ackCrash').finally(onClose);

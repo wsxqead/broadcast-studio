@@ -15,6 +15,12 @@ void close_file();
 void info(const char *fmt, ...);
 void error(const char *fmt, ...);
 
+// A value that must never reach the log (a stream key inside an address, a password): every later
+// line, the libraries' own included, has it replaced by ***. Values shorter than 4 are ignored.
+void add_secret(const std::string &value);
+// `text` with those values replaced by ***.
+std::string masked(const std::string &text);
+
 // Text with every http(s) URL cut to scheme://host[:port] (used for libobs/obs-browser lines, O-16).
 std::string origin_only(const char *text);
 

@@ -7,6 +7,7 @@
 // libobs resolves ../../data and ../../core relative to the working
 // directory, so the process switches to the executable's folder first.
 
+#include "ffmpeg_custom.hpp"
 #include "crash_report.hpp"
 #include "credential_store.hpp"
 #include "desktop_app.hpp"
@@ -93,6 +94,8 @@ bool focus_running_instance(const wchar_t *exe, ULONG_PTR key)
 		return false;
 	if (IsIconic(c.found))
 		ShowWindow(c.found, SW_RESTORE);
+	else if (!IsWindowVisible(c.found)) // in the tray
+		ShowWindow(c.found, SW_SHOW);
 	SetForegroundWindow(c.found);
 	return true;
 }
@@ -158,7 +161,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		const bool has_value = i + 1 < args.size();
 		if ((a == L"--ui-dir" || a == L"--assets" || a == L"--data-dir" || a == L"--settings-dir" || a == L"--recordings") && has_value)
 			forward_args.insert(forward_args.end(), {a, args[i + 1]});
-		else if (a == L"--qt" || a == L"--no-browser")
+		else if (a == L"--qt" || a == L"--no-browser" || a == L"--safe-mode")
 			forward_args.push_back(a);
 		else if (a == L"--obs-config-dir" && has_value)
 			forward_args.insert(forward_args.end(), {a, args[i + 1]});
@@ -204,6 +207,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 			opt.browser = false;
 		else if (a == L"--qt")
 			opt.qt_app = true;
+		else if (a == L"--safe-mode")
+			opt.safe_mode = true;
 		else if (a == L"--first-run")
 			opt.first_run = true;
 		else if (a == L"--dev-template")
@@ -322,6 +327,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		failures += item_transform::self_test(); // editor geometry (Phase 5.3)
 		failures += audio_source::self_test();   // advanced audio JSON (Phase 5.4)
 		failures += source_filters::self_test(); // filter allow-list (Phase 5.5)
+		failures += ffmpeg_custom::self_test();
 		failures += hotkeys::self_test();        // shortcut validation (Phase 5.5)
 		failures += instances::self_test();      // instance names (WP2)
 		failures += obs_import::self_test();     // OBS settings conversion (Phase 6.2)

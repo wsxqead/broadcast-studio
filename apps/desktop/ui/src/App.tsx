@@ -7,6 +7,8 @@ import { CHANNEL_DEFAULTS_KEY, parseChannelDefaults } from './app/channelDefault
 import { ChannelAddDialog } from './components/ChannelAddDialog';
 import { DiagExportDialog } from './components/DiagExportDialog';
 import { ScreenshotDialog } from './components/ScreenshotDialog';
+import { CustomOutputDialog } from './components/CustomOutputDialog';
+import { LogDialog } from './components/LogDialog';
 import { ProjectorDialog } from './components/ProjectorDialog';
 import { toggleFilter, toggleSource } from './app/toggles';
 import { FeatureGuide } from './components/FeatureGuide';
@@ -117,7 +119,7 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
   const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
-  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'missing' | 'remote' | 'plugins' | 'vcam' | 'screenshot' | 'projector' | 'diag' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'missing' | 'remote' | 'plugins' | 'vcam' | 'screenshot' | 'projector' | 'custom' | 'log' | 'diag' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
   const [takenAtStart, setTakenAtStart] = useState(0);
   // Phase 14: first-run state (host onboarding), the feature guide and the wizard's channel defaults.
   const [onboarding, setOnboarding] = useState<AppSettings['onboarding']>('');
@@ -691,8 +693,11 @@ export function App() {
               onVirtualCamera={() => setDialog('vcam')}
               onScreenshot={() => setDialog('screenshot')}
               onProjector={() => setDialog('projector')}
+              onCustomOutput={() => setDialog('custom')}
               onDiagExport={() => setDialog('diag')}
               instance={state.info?.instance}
+              safeMode={state.info?.safeMode}
+              onLog={() => setDialog('log')}
               onObsImport={() => setDialog('obsImport')}
               onWizard={() => setDialog('wizard')}
               onGuide={openGuide}
@@ -757,6 +762,8 @@ export function App() {
           {dialog === 'instances' && <InstanceDialog onClose={() => setDialog(null)} />}
           {dialog === 'vcam' && <VirtualCameraDialog onClose={() => setDialog(null)} />}
           {dialog === 'screenshot' && <ScreenshotDialog onClose={() => setDialog(null)} />}
+          {dialog === 'custom' && <CustomOutputDialog onClose={() => setDialog(null)} />}
+          {dialog === 'log' && <LogDialog onClose={() => setDialog(null)} />}
           {dialog === 'projector' && <ProjectorDialog onClose={() => setDialog(null)} />}
           {dialog === 'diag' && <DiagExportDialog onClose={() => setDialog(null)} />}
           {dialog === 'plugins' && <PluginsDialog onClose={() => setDialog(null)} />}

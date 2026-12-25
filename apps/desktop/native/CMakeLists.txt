@@ -96,6 +96,7 @@ add_executable(broadcast-studio-desktop WIN32
   src/obs_import.cpp
   src/preview_host.cpp
   src/projector.cpp
+  src/tray.cpp
   src/protocol.cpp
   src/qt_support.cpp
   src/scene_editor.cpp

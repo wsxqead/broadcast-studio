@@ -20,7 +20,8 @@ const std::vector<std::string> &commands()
 		"output.startAll", "output.stopAll",  "preview.setBounds", "preview.detach", "preview.showMenu", "preview.zoom", "diag.ping",
 		"settings.get",     "settings.set",     "workspace.get",     "workspace.save",  "config.list",
 		"config.create",    "config.update",    "config.rename",     "config.duplicate", "config.delete",
-		"profile.apply",    "secret.set",       "secret.clear",      "config.export",   "config.import",
+		"custom.get", "custom.save", "custom.setKey", "custom.start", "custom.stop",
+		"diag.readLog", "diag.openLogFolder", "profile.apply",    "secret.set",       "secret.clear",      "config.export",   "config.import",
 		// Phase 5.2: scenes and sources
 		"scene.create",     "scene.remove",     "scene.rename",      "scene.duplicate", "scene.move", "scene.createPortrait", "scene.linkPortrait", "scene.editPortrait",
 		"source.types",     "source.listAll",   "source.create",     "source.addExisting", "source.remove",

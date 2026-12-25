@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 
 #include <commdlg.h>
 #include <cstring>
@@ -27,6 +28,8 @@ constexpr UINT kInitEngineMessage = WM_APP + 10;
 constexpr UINT kRemoteMessage = WM_APP + 14; // external control -> UI thread
 constexpr UINT kFrontendMessage = WM_APP + 15;
 constexpr UINT kPreviewMenuMessage = WM_APP + 16;
+constexpr UINT kTrayMessage = WM_APP + 17;
+constexpr size_t kLogTail = 200 * 1024;
 constexpr UINT kUpdateMessage = WM_APP + 13; // UpdateService worker -> UI thread
 constexpr UINT_PTR kTimerTick = 1;   // 100 ms: watchdog, state diff, animation
 constexpr UINT_PTR kTimerLevels = 2; // 50 ms: audio levels
@@ -233,8 +236,15 @@ void DesktopApp::init_engine()
 	frontend.wake = [hwnd = hwnd_] { PostMessageW(hwnd, kFrontendMessage, 0, 0); };
 	frontend.window = hwnd_;
 	frontend_ = std::make_unique<FrontendApi>(std::move(frontend));
+	if (config_ && config_->app_flag("safeModeNext")) {
+		options_.safe_mode = true; // once
+		config_->clear_app_flag("safeModeNext");
+	}
+	if (options_.safe_mode)
+		host_log::info("safe mode: plugins, scripts and the WebSocket server are off for this run");
 	plugins_ = std::make_unique<PluginHost>(settings_root_ / L"plugins.json");
-	engine_->set_module_loader([this] { plugins_->load_all(); });
+	if (!options_.safe_mode)
+		engine_->set_module_loader([this] { plugins_->load_all(); });
 	const bool ok = spec_ok && engine_->start(cfg, content);
 	if (ok)
 		vcam_ = std::make_unique<VirtualCamera>();
@@ -243,14 +253,16 @@ void DesktopApp::init_engine()
 		// Phase 5.3: finished editor edits are saved like command edits; the
 		// editing overlay is drawn in the preview display callback (graphics thread).
 		scripts_ = std::make_unique<ScriptHost>(settings_root_ / L"scripts.json");
-		scripts_->start(); // after the sources exist, so a script finds them
+		if (!options_.safe_mode)
+			scripts_->start(); // after the sources exist, so a script finds them
 		remote_ = std::make_unique<RemoteControl>(
 			settings_root_ / L"websocket.json",
 			[this](const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err) {
 				return outside_command(cmd, params, result, err);
 			},
 			[hwnd = hwnd_] { PostMessageW(hwnd, kRemoteMessage, 0, 0); });
-		remote_->start();
+		if (!options_.safe_mode)
+			remote_->start();
 		frontend_->loaded();
 		engine_->editor().set_changed_callback([this]() {
 			if (config_)
@@ -399,6 +411,7 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		obs_data_set_int(result, "protocol", protocol::kVersion);
 		obs_data_set_string(result, "mode", web_.dev_mode() ? "dev" : "static");
 		obs_data_set_bool(result, "qtApplication", options_.qt_app);
+		obs_data_set_bool(result, "safeMode", options_.safe_mode);
 		obs_data_set_bool(result, "installed", !options_.install_dir.empty());
 		obs_data_set_string(result, "channel", product::kChannel);
 		obs_data_set_string(result, "instance", narrow(options_.instance_name).c_str());
@@ -671,6 +684,34 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		}
 	} else if (!engine_) {
 		err = {"not_ready", "engine is starting"};
+	} else if (options_.safe_mode && (ScriptHost::owns(req.cmd) || PluginHost::owns(req.cmd) || RemoteControl::owns(req.cmd))) {
+		err = {"rejected", "safe_mode|"};
+	} else if (req.cmd == "diag.readLog") {
+		std::string which;
+		if (protocol::get_string(req.params, "which", which, err, 16)) {
+			std::ifstream file(std::filesystem::path(options_.log_path + (which == "previous" ? L".prev" : L"")),
+					   std::ios::binary | std::ios::ate);
+			std::string text;
+			if (file) {
+				const auto size = static_cast<size_t>(file.tellg());
+				const size_t take = (std::min)(size, kLogTail);
+				text.resize(take);
+				file.seekg(static_cast<std::streamoff>(size - take));
+				file.read(text.data(), static_cast<std::streamsize>(take));
+				text.resize(static_cast<size_t>(file.gcount()));
+				if (take < size) // a whole first line (and a whole UTF-8 character)
+					text.erase(0, text.find('\n') + 1);
+			}
+			result = obs_data_create();
+			obs_data_set_string(result, "text", text.c_str());
+			obs_data_set_bool(result, "found", !!file.is_open());
+			ok = true;
+		}
+	} else if (req.cmd == "diag.openLogFolder") {
+		ShellExecuteW(hwnd_, L"open", std::filesystem::path(options_.log_path).parent_path().c_str(), nullptr, nullptr,
+			      SW_SHOWNORMAL);
+		result = obs_data_create();
+		ok = true;
 	} else if (ScriptHost::owns(req.cmd)) {
 		if (!scripts_) {
 			err = {"not_ready", "engine is starting"};
@@ -1184,6 +1225,7 @@ void DesktopApp::request_close(bool forced)
 			}
 			obs_data_set_array(d, "outputs", arr);
 			obs_data_set_bool(d, "recording", rec);
+			show_main_window(true); // the question must be seen (tray)
 			emit("app.closeRequested", d);
 			host_log::info("close requested while %zu output(s) active, recording=%s: asking the user", active.size(),
 				       rec ? "yes" : "no");
@@ -1191,6 +1233,88 @@ void DesktopApp::request_close(bool forced)
 		}
 	}
 	begin_shutdown();
+}
+
+void DesktopApp::update_tray()
+{
+	const bool wanted = config_ && config_->app_flag("trayEnabled") && !shutting_down_;
+	if (wanted == tray_.added()) {
+		// nothing to change
+	} else if (wanted) {
+		if (!taskbar_created_)
+			taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
+		std::wstring tip = product::kNameW;
+		if (!options_.instance_name.empty())
+			tip += L" \u00B7 " + options_.instance_name;
+		if (!tray_.add(hwnd_, kTrayMessage, tip))
+			host_log::error("tray: the icon could not be added");
+		else
+			host_log::info("tray: on");
+	} else {
+		tray_.remove();
+		host_log::info("tray: off");
+		if (!IsWindowVisible(hwnd_))
+			show_main_window(true); // never leave a window nobody can reach
+	}
+	if (!tray_start_done_ && web_ready_ && config_) {
+		tray_start_done_ = true;
+		if (tray_.added() && config_->app_flag("trayStart"))
+			show_main_window(false);
+	}
+}
+
+void DesktopApp::show_main_window(bool show)
+{
+	if (!show) {
+		ShowWindow(hwnd_, SW_MINIMIZE);
+		ShowWindow(hwnd_, SW_HIDE);
+		return;
+	}
+	ShowWindow(hwnd_, IsIconic(hwnd_) ? SW_RESTORE : SW_SHOW);
+	SetForegroundWindow(hwnd_);
+}
+
+// As a keyboard shortcut does it, so confirmations and the UI state stay the same.
+void DesktopApp::tray_action(const char *action)
+{
+	const bool confirm = config_ && ((std::string(action) == "stream.start" && config_->app_flag("confirmStreamStart")) ||
+					 (std::string(action) == "stream.stop" && config_->app_flag("confirmStreamStop")));
+	if (confirm)
+		show_main_window(true);
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_string(d, "action", action);
+	obs_data_set_string(d, "arg", "");
+	obs_data_set_string(d, "source", "tray");
+	host_log::info("tray: %s", action);
+	emit("hotkey.triggered", d);
+}
+
+void DesktopApp::tray_menu()
+{
+	const bool ko = !config_ || config_->app_text("language") != "en";
+	const bool ready = engine_ && engine_->ready();
+	const bool streaming = ready && !engine_->active_outputs().empty();
+	const bool recording = ready && engine_->recording_only();
+	const bool visible = IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
+	enum : UINT { kShow = 1, kStream, kRecord, kQuit };
+	const UINT picked = tray_.menu({
+		{kShow, visible ? (ko ? L"\uCC3D \uC228\uAE30\uAE30" : L"Hide window") : (ko ? L"\uCC3D \uC5F4\uAE30" : L"Show window")},
+		{0, L""},
+		{kStream,
+		 streaming ? (ko ? L"\uC1A1\uCD9C \uC911\uC9C0" : L"Stop streaming") : (ko ? L"\uC1A1\uCD9C \uC2DC\uC791" : L"Start streaming"), ready},
+		{kRecord,
+		 recording ? (ko ? L"\uB179\uD654 \uC911\uC9C0" : L"Stop recording") : (ko ? L"\uB179\uD654 \uC2DC\uC791" : L"Start recording"), ready},
+		{0, L""},
+		{kQuit, ko ? L"\uC885\uB8CC" : L"Quit"},
+	});
+	if (picked == kShow)
+		show_main_window(!visible);
+	else if (picked == kStream)
+		tray_action(streaming ? "stream.stop" : "stream.start");
+	else if (picked == kRecord)
+		tray_action(recording ? "record.stop" : "record.start");
+	else if (picked == kQuit)
+		PostMessageW(hwnd_, WM_CLOSE, 0, 0);
 }
 
 // Puts the window where it was closed last time. A title bar that no monitor shows any more
@@ -1436,6 +1560,7 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		} else if (wparam == kTimerStats) {
 			engine_->tick_1s();
 			update_sleep_block();
+			update_tray();
 			if (config_)
 				config_->tick_1s();
 			if (shutting_down_ && !finished_)
@@ -1444,6 +1569,14 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		return 0;
 	case WM_SIZE:
 		layout();
+		if (wparam == SIZE_MINIMIZED && tray_.added() && config_ && config_->app_flag("trayMinimize"))
+			ShowWindow(hwnd_, SW_HIDE);
+		return 0;
+	case kTrayMessage:
+		if (LOWORD(lparam) == WM_LBUTTONDBLCLK)
+			show_main_window(true);
+		else if (LOWORD(lparam) == WM_RBUTTONUP && !shutting_down_)
+			tray_menu();
 		return 0;
 	case WM_GETMINMAXINFO: {
 		auto *mmi = reinterpret_cast<MINMAXINFO *>(lparam);
@@ -1471,6 +1604,8 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		PostQuitMessage(exit_code_);
 		return 0;
 	default:
+		if (taskbar_created_ && msg == taskbar_created_)
+			tray_.restore();
 		return DefWindowProcW(hwnd_, msg, wparam, lparam);
 	}
 }

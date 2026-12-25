@@ -248,6 +248,9 @@
   z-index: 10;
 }
 .ui-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - var(--space-4) * 2);
   min-width: 380px;
   max-width: 560px;
   background: var(--color-surface);
@@ -261,6 +264,8 @@
   border-bottom: var(--border-width) solid var(--color-border);
 }
 .ui-dialog__body {
+  min-height: 0;
+  overflow: auto; /* a long form scrolls; the title and buttons stay on screen */
   padding: var(--space-4);
   line-height: var(--line-height-base);
 }

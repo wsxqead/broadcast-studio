@@ -2485,6 +2485,7 @@ void EngineController::emit_audio_changed(const std::string &id)
 
 void EngineController::tick_100ms()
 {
+	custom_.tick();
 	if (!ready_)
 		return;
 	++ticks_;
@@ -2683,9 +2684,23 @@ std::vector<std::string> EngineController::active_outputs() const
 	return out;
 }
 
-bool EngineController::recording_active() const
+bool EngineController::recording_only() const
 {
 	return !recording_.settled("REC") || !replay_.settled("REPLAY");
+}
+
+bool EngineController::start_custom(const ffmpeg_custom::Settings &s, const ffmpeg_custom::Resolved &r, std::string &error)
+{
+	if (!ready_) {
+		error = "custom_failed";
+		return false;
+	}
+	return custom_.start(s, r, error);
+}
+
+bool EngineController::recording_active() const
+{
+	return !recording_.settled("REC") || !replay_.settled("REPLAY") || custom_.active();
 }
 
 void EngineController::stop_everything()
@@ -2693,6 +2708,7 @@ void EngineController::stop_everything()
 	streams_.stop_all();
 	recording_.stop_all();
 	replay_.stop_all();
+	custom_.stop();
 	// A delayed stream would otherwise keep the program open for the whole delay.
 	for (const auto &id : streams_.ids())
 		if (streams_.session(id)->destination().delay_sec > 0)
@@ -2703,7 +2719,7 @@ void EngineController::stop_everything()
 bool EngineController::everything_settled() const
 {
 	// A running remux is waited for too, so quitting does not throw away its result.
-	return streams_.all_settled() && recording_.all_settled() && replay_.all_settled(); // MP4 conversion: remuxing()
+	return streams_.all_settled() && recording_.all_settled() && replay_.all_settled() && !custom_.active(); // MP4: remuxing()
 }
 
 obs_data_t *EngineController::shutdown_progress() const
@@ -2744,6 +2760,7 @@ void EngineController::release()
 	streams_.shutdown();   // joins workers (all settled by now)
 	recording_.shutdown();
 	replay_.shutdown();
+	custom_.release();
 	remux_.cancel();
 	encoders_.release_all();
 	canvases_.clear();

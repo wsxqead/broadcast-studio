@@ -4,6 +4,8 @@
 #include "event_queue.hpp"
 #include "serial_worker.hpp"
 
+#include "whip_relay.hpp"
+
 #include <obs.hpp>
 
 #include <chrono>
@@ -76,6 +78,7 @@ using Clock = std::chrono::steady_clock;
 // and the destination's worker; the worker drops the last reference, so a
 // destroy that may block never runs on the main thread.
 struct SessionRuntime {
+	std::unique_ptr<WhipRelay> whip; // first member: destroyed after the output that uses it
 	struct Binding {
 		EventQueue *queue;
 		std::string destination;

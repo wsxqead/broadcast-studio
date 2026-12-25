@@ -1,4 +1,5 @@
 #include "output_session.hpp"
+#include "whip_relay.hpp"
 
 #include <atomic>
 #include <thread>
@@ -257,9 +258,17 @@ bool OutputSession::start()
 		rt->output = output.Get();
 	} else if (destination_.server.rfind("http", 0) == 0 || destination_.server.rfind("HTTP", 0) == 0) {
 		// WHIP: the key is the bearer token. whip_output takes Opus (the profile asks for it).
+		// The plugin would send the token wherever the server redirects, so it only gets a
+		// local relay address; the relay holds the token and keeps it at the typed origin.
+		rt->whip = std::make_unique<WhipRelay>();
+		if (!rt->whip->start(destination_.server, destination_.key)) {
+			encoders_.release(destination_.id);
+			last_error_ = "output/service create failed";
+			set_state(SessionState::Failed, "output create failed");
+			return false;
+		}
 		OBSDataAutoRelease ss = obs_data_create();
-		obs_data_set_string(ss, "server", destination_.server.c_str());
-		obs_data_set_string(ss, "bearer_token", destination_.key.c_str());
+		obs_data_set_string(ss, "server", rt->whip->url().c_str());
 		OBSServiceAutoRelease service = obs_service_create("whip_custom", (base + "_svc").c_str(), ss, nullptr);
 		OBSOutputAutoRelease output = obs_output_create("whip_output", base.c_str(), nullptr, nullptr);
 		rt->service = service.Get();

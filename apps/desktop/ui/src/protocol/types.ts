@@ -139,6 +139,13 @@ export const COMMANDS = [
   'transition.set',
   'hotkey.get',
   'hotkey.set',
+  'custom.get',
+  'custom.save',
+  'custom.setKey',
+  'custom.start',
+  'custom.stop',
+  'diag.readLog',
+  'diag.openLogFolder',
   'platform.list',
   'service.list',
   'virtualcam.get',
@@ -618,6 +625,7 @@ export interface Capabilities {
   /** Why the browser component's own background requests could not be turned off; "" when they are off. */
   browserBlockError?: '' | 'not_loaded' | 'not_found';
   qtApplication: boolean;
+  safeMode?: boolean;
   videoEncoder: string;
   /** Video encoders the runtime registered (Phase 5.4). */
   videoEncoders?: EncoderCapability[];
@@ -653,6 +661,7 @@ export interface AppInfo {
   protocol: number;
   mode: 'dev' | 'static';
   qtApplication: boolean;
+  safeMode?: boolean;
   /** Phase 7: installed copy (has an install manifest) and where the user data lives. */
   installed?: boolean;
   channel?: string;
@@ -919,6 +928,10 @@ export interface AppSettings {
   /** The feature guide was finished or skipped once. */
   guideSeen?: boolean;
   /** Around streaming and recording: start along with the first stream, ask first, stop after N minutes. */
+  trayEnabled?: boolean;
+  trayMinimize?: boolean;
+  trayStart?: boolean;
+  safeModeNext?: boolean;
   autoRecord?: boolean;
   autoReplay?: boolean;
   confirmStreamStart?: boolean;

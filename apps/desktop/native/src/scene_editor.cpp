@@ -966,6 +966,18 @@ bool SceneEditor::parse_transform(obs_data_t *p, obs_sceneitem_t *it, State &s, 
 		return false;
 	if (has)
 		s.pos.y = v;
+	if (!num("boundsWidth", 0, 1e6, v, has))
+		return false;
+	if (has)
+		s.bounds.x = static_cast<float>(v);
+	if (!num("boundsHeight", 0, 1e6, v, has))
+		return false;
+	if (has)
+		s.bounds.y = static_cast<float>(v);
+	if (!num("alignment", 0, 15, v, has))
+		return false;
+	if (has)
+		s.alignment = static_cast<uint32_t>(v);
 	return true;
 }
 

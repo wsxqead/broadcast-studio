@@ -42,6 +42,10 @@ public:
 	void attach(EngineController *engine); // also hands over the recording folder setting
 
 	static bool is_config_command(const std::string &cmd);
+	// Program settings the window itself needs.
+	bool app_flag(const char *key) const;
+	std::string app_text(const char *key) const;
+	void clear_app_flag(const char *key);
 	bool handle(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	// After scene.select / source.setVisible / audio.* succeeded: remember to
 	// save that state into the active scene collection (on the next tick).
@@ -56,6 +60,7 @@ public:
 	bool export_profile(const std::string &profile_id, const std::filesystem::path &file, std::string &error);
 	bool import_file(const std::filesystem::path &file, std::string &new_profile_id, std::string &error);
 	std::string profile_name(const std::string &id) const;
+	bool handle_custom(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err); // REC-11
 	// Phase 6.2: OBS settings import (obs.scan / obs.preview / obs.import). Read-only on the OBS side, new items only on ours.
 	bool handle_obs(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	bool preflight(OBSDataAutoRelease &result, protocol::Error &err); // Phase 13

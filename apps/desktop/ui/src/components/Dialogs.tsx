@@ -1,3 +1,4 @@
+import { EnvironmentFields } from './RecordingSettings';
 import { useState } from 'react';
 import { useApp } from '../app/context';
 import { PRODUCT_VERSION } from '../app/product';
@@ -74,6 +75,7 @@ export function SettingsDialog({
               )}
             </Field>
             <Checkbox checked={previewEnabled} onChange={(e) => setPreviewEnabled(e.target.checked)} label={t('menu.preview')} />
+            <EnvironmentFields />
           </>
         )}
         {tab === 'video' && (

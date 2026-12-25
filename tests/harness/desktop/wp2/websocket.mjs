@@ -121,6 +121,9 @@ try {
   await c.req('SetSceneItemEnabled', { sceneName: 'beta', sceneItemId: item, sceneItemEnabled: false });
   await sleep(800);
   const visible = (await app.req('source.list', { sceneId: await sceneId('beta') })).items[0].visible;
+  await c.req('SetSceneItemTransform', { sceneName: 'beta', sceneItemId: item, sceneItemTransform: { positionX: 40, positionY: 30, scaleX: 0.5, scaleY: 0.5, cropLeft: 4 } });
+  const moved = (await c.req('GetSceneItemTransform', { sceneName: 'beta', sceneItemId: item })).responseData.sceneItemTransform;
+  check('moves, scales and crops a scene item', moved.positionX === 40 && moved.positionY === 30 && moved.scaleX === 0.5 && moved.cropLeft === 4, JSON.stringify(moved));
   check('hides a source and reports it', visible === false && c.events.some((e) => e.eventType === 'SceneItemEnableStateChanged' && !e.eventData.sceneItemEnabled), `${visible}`);
 
   const input = (await c.req('GetInputList')).responseData.inputs.find((i) => i.inputName === 'clip');

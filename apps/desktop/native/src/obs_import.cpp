@@ -616,41 +616,93 @@ private:
 		}
 	}
 
-	void convert_transition(obs_data_t *doc)
+	// The program's id of an OBS transition named `name` ("" = a type this program does not have).
+	std::string transition_id(const std::string &name, OBSDataAutoRelease *settings = nullptr)
 	{
-		const std::string cur = str(obs_, "current_transition");
+		static const std::set<std::string> ok = {"cut_transition",   "fade_transition",  "fade_to_color_transition",
+							 "swipe_transition", "slide_transition", "wipe_transition",
+							 "obs_stinger_transition"};
 		std::string id;
 		OBSDataArrayAutoRelease arr = obs_data_get_array(obs_, "transitions");
 		for (size_t i = 0; arr && i < obs_data_array_count(arr); ++i) {
 			OBSDataAutoRelease t = obs_data_array_item(arr, i);
-			if (str(t, "name") == cur)
+			if (str(t, "name") == name) {
 				id = str(t, "id");
+				if (settings)
+					*settings = obs_data_get_obj(t, "settings");
+			}
 		}
-		if (id.empty()) {
-			const std::string c = lower(cur);
+		if (id.empty()) { // OBS does not list its built-in Cut and Fade
+			const std::string c = lower(name);
 			id = c == "cut" ? "cut_transition"
 			     : c == "fade" ? "fade_transition"
 			     : c == "fade to color" ? "fade_to_color_transition"
 			     : c == "swipe" ? "swipe_transition"
 			     : c == "slide" ? "slide_transition" : "";
 		}
-		static const std::set<std::string> ok = {"cut_transition", "fade_transition", "fade_to_color_transition", "swipe_transition",
-							 "slide_transition"};
-		if (cur.empty())
-			return;
+		return ok.count(id) ? id : std::string();
+	}
+
+	void convert_transition(obs_data_t *doc)
+	{
+		const std::string cur = str(obs_, "current_transition");
+		OBSDataAutoRelease tr = obs_data_create();
+		// Settings of every listed transition this program has, so a scene's own one looks the same.
+		OBSDataAutoRelease all = obs_data_create();
+		OBSDataArrayAutoRelease arr = obs_data_get_array(obs_, "transitions");
+		for (size_t i = 0; arr && i < obs_data_array_count(arr); ++i) {
+			OBSDataAutoRelease t = obs_data_array_item(arr, i);
+			OBSDataAutoRelease given;
+			const std::string id = transition_id(str(t, "name"), &given);
+			if (id.empty() || !given)
+				continue;
+			OBSData copy = copy_of(given);
+			scrub_secrets(copy);
+			if (const std::string path = str(copy, "path"); path.find("://") != std::string::npos)
+				obs_data_erase(copy, "path");
+			else if (!path.empty() && caps_.file_exists && !caps_.file_exists(path))
+				report_.add("transition", "partial", str(t, "name"), "file_missing|" + path);
+			if (obs_data_has_user_value(all, id.c_str())) {
+				report_.add("transition", "partial", str(t, "name"), "transition_fallback");
+				if (str(t, "name") != cur)
+					continue;
+			}
+			obs_data_set_obj(all, id.c_str(), copy);
+		}
+		obs_data_set_obj(tr, "settings", all);
 		std::string type = "fade_transition";
-		if (ok.count(id)) {
-			type = id;
-			report_.add("transition", "ok", cur);
-		} else {
-			report_.add("transition", "partial", cur, "transition_fallback");
+		if (!cur.empty()) {
+			const std::string id = transition_id(cur);
+			if (!id.empty()) {
+				type = id;
+				report_.add("transition", "ok", cur);
+			} else {
+				report_.add("transition", "partial", cur, "transition_fallback");
+			}
 		}
 		long long ms = static_cast<long long>(num(obs_, "transition_duration", 300));
 		ms = std::clamp<long long>(ms, 50, 20000);
-		OBSDataAutoRelease tr = obs_data_create();
 		obs_data_set_string(tr, "type", type.c_str());
 		obs_data_set_int(tr, "durationMs", ms);
 		obs_data_set_obj(doc, "transition", tr);
+	}
+
+	// A scene's own transition (OBS: the scene source's private settings).
+	void convert_scene_transition(Node &n, obs_data_t *scene)
+	{
+		OBSDataAutoRelease p = obs_data_get_obj(n.obj, "private_settings");
+		const std::string name = p ? str(p, "transition") : std::string();
+		if (name.empty())
+			return;
+		const std::string id = transition_id(name);
+		if (id.empty()) {
+			report_.add("transition", "unsupported", n.name + " / " + name, "transition_fallback");
+			return;
+		}
+		OBSDataAutoRelease own = obs_data_create();
+		obs_data_set_string(own, "type", id.c_str());
+		obs_data_set_int(own, "durationMs", std::clamp<long long>(static_cast<long long>(num(p, "transition_duration", 300)), 50, 20000));
+		obs_data_set_obj(scene, "transition", own);
 	}
 
 	std::string next_id(const char *prefix)
@@ -717,6 +769,10 @@ private:
 				}
 			obs_data_set_array(adv, "tracks", tracks);
 			obs_data_set_obj(d, "audio", adv);
+		}
+		if (const long long mode = obs_data_get_int(n.obj, "deinterlace_mode"); mode > 0 && mode <= 7) {
+			obs_data_set_int(d, "deinterlaceMode", mode);
+			obs_data_set_int(d, "deinterlaceFieldOrder", obs_data_get_int(n.obj, "deinterlace_field_order") == 1 ? 1 : 0);
 		}
 		OBSDataArrayAutoRelease filters = convert_filters(n);
 		if (filters && obs_data_array_count(filters) > 0)
@@ -886,6 +942,8 @@ private:
 			++kept;
 		});
 		obs_data_set_array(d, "items", items);
+		if (!group)
+			convert_scene_transition(n, d);
 		n.busy = false;
 		n.out_id = id;
 		if (group) {
@@ -922,6 +980,16 @@ private:
 		obs_data_set_obj(d, "crop", crop);
 		obs_data_set_bool(d, "visible", !has(it, "visible") || obs_data_get_bool(it, "visible"));
 		obs_data_set_bool(d, "locked", obs_data_get_bool(it, "locked"));
+		for (const auto &[from, to] : {std::pair{"show_transition", "showTransition"}, std::pair{"hide_transition", "hideTransition"}}) {
+			OBSDataAutoRelease t = obs_data_get_obj(it, from);
+			const std::string id = t ? str(t, "id") : std::string();
+			if (id.empty())
+				continue;
+			OBSDataAutoRelease o = obs_data_create();
+			obs_data_set_string(o, "type", id.c_str()); // a type the program does not offer is ignored on load
+			obs_data_set_int(o, "durationMs", std::clamp<long long>(obs_data_get_int(t, "duration"), 50, 5000));
+			obs_data_set_obj(d, to, o);
+		}
 		// The same names OBS writes; unknown ones are ignored when the collection is loaded.
 		for (const auto &[from, to] : {std::pair{"blend_type", "blendMode"}, std::pair{"blend_method", "blendMethod"},
 					       std::pair{"scale_filter", "scaleFilter"}})
@@ -1371,20 +1439,20 @@ int self_test()
 	// Synthetic collection: nested scene, a group, a shared source, secrets, URLs, filters, unsupported plugin source.
 	const char *json = R"({
 	  "name":"Show","current_scene":"Main","scene_order":[{"name":"Main"},{"name":"Other"}],
-	  "current_transition":"Fade","transition_duration":500,"transitions":[],
+	  "current_transition":"Fade","transition_duration":500,"transitions":[{"name":"Wipe","id":"wipe_transition","settings":{"luma_image":"linear-h.png"}}],
 	  "modules":{"scripts-tool":[{"path":"C:/evil.py"}]},
 	  "sources":[
 	   {"id":"scene","name":"Main","uuid":"u-main","settings":{"items":[
-	      {"name":"Color","source_uuid":"u-color","pos":{"x":10,"y":20},"scale":{"x":2,"y":2},"rot":45,"align":5,"bounds_type":0,"bounds":{"x":0,"y":0},"crop_left":5,"crop_top":6,"crop_right":7,"crop_bottom":8,"visible":true,"locked":true},
+	      {"name":"Color","source_uuid":"u-color","pos":{"x":10,"y":20},"scale":{"x":2,"y":2},"rot":45,"align":5,"bounds_type":0,"bounds":{"x":0,"y":0},"crop_left":5,"crop_top":6,"crop_right":7,"crop_bottom":8,"visible":true,"locked":true,"show_transition":{"id":"fade_transition","duration":400}},
 	      {"name":"Web","source_uuid":"u-web","pos":{"x":0,"y":0},"scale":{"x":1,"y":1},"visible":false},
 	      {"name":"Grp","source_uuid":"u-grp","pos":{"x":100,"y":100},"scale":{"x":1,"y":1}},
 	      {"name":"Other","source_uuid":"u-other","pos":{"x":0,"y":0},"scale":{"x":0.5,"y":0.5}},
 	      {"name":"Plug","source_uuid":"u-plug","pos":{"x":0,"y":0},"scale":{"x":1,"y":1}}]}},
-	   {"id":"scene","name":"Other","uuid":"u-other","settings":{"items":[
+	   {"id":"scene","name":"Other","uuid":"u-other","private_settings":{"transition":"Wipe","transition_duration":700},"settings":{"items":[
 	      {"name":"Color","source_uuid":"u-color","pos":{"x":1,"y":2},"scale":{"x":1,"y":1}},
 	      {"name":"Main","source_uuid":"u-main","pos":{"x":0,"y":0},"scale":{"x":1,"y":1}}]}},
 	   {"id":"group","name":"Grp","uuid":"u-grp","settings":{"items":[{"name":"Img","source_uuid":"u-img","pos":{"x":5,"y":5},"scale":{"x":1,"y":1},"blend_type":"additive"}]}},
-	   {"id":"color_source_v3","name":"Color","uuid":"u-color","settings":{"color":4278190335,"width":1920,"height":1080,"token":"SECRET"},
+	   {"id":"color_source_v3","name":"Color","uuid":"u-color","deinterlace_mode":3,"deinterlace_field_order":1,"settings":{"color":4278190335,"width":1920,"height":1080,"token":"SECRET"},
 	      "filters":[{"id":"crop_filter","name":"Crop","enabled":true,"settings":{"left":10}},{"id":"vst_filter","name":"VST","enabled":true,"settings":{"plugin_path":"C:/elsewhere/unknown.dll"}}]},
 	   {"id":"browser_source","name":"Web","uuid":"u-web","settings":{"url":"https://user:pw@overlay.example/widget?theme=dark&token=abc&lang=ko","width":800,"height":600}},
 	   {"id":"image_source","name":"Img","uuid":"u-img","settings":{"file":"C:/missing/logo.png"}},
@@ -1396,6 +1464,16 @@ int self_test()
 	Result r;
 	GlobalAudio g;
 	const bool conv = convert_collection(doc, caps, r, g);
+	{
+		const std::string out_json = r.collection ? obs_data_get_json(r.collection) : "";
+		check(out_json.find("\"wipe_transition\"") != std::string::npos && out_json.find("linear-h.png") != std::string::npos &&
+			      out_json.find("\"durationMs\":700") != std::string::npos,
+		      "a scene's own transition and its settings");
+		check(out_json.find("\"showTransition\"") != std::string::npos && out_json.find("\"durationMs\":400") != std::string::npos,
+		      "an item's show transition");
+		check(out_json.find("\"deinterlaceMode\":3") != std::string::npos && out_json.find("\"deinterlaceFieldOrder\":1") != std::string::npos,
+		      "deinterlacing");
+	}
 	check(conv && r.collection, "collection converts");
 	check(r.scenes == 2 && r.sources == 3, "scenes (Main, Other) and sources (color, web, image; the plugin source is left out)");
 	{

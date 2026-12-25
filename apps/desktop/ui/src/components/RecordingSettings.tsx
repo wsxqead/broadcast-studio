@@ -427,3 +427,28 @@ export function RecordingFields({
     </fieldset>
   );
 }
+
+/** Tray and safe mode (program settings). */
+export function EnvironmentFields() {
+  const { bridge } = useApp();
+  const t = useT();
+  const [s, setS] = useState<AppSettings | null>(null);
+  useEffect(() => {
+    void bridge.request<AppSettings>('settings.get').then(setS);
+  }, [bridge]);
+  if (!s) return null;
+  const save = (patch: Partial<AppSettings>) => {
+    setS({ ...s, ...patch });
+    void bridge.request('settings.set', patch).catch(() => undefined);
+  };
+  return (
+    <fieldset className="cfg" data-testid="environment">
+      <legend>{t('env.title')}</legend>
+      {(['trayEnabled', 'trayMinimize', 'trayStart', 'safeModeNext'] as const).map((key) => (
+        <label className="small" key={key}>
+          <input type="checkbox" data-testid={`env-${key}`} checked={!!s[key]} disabled={(key === 'trayMinimize' || key === 'trayStart') && !s.trayEnabled} onChange={(e) => save({ [key]: e.target.checked })} /> {t(`env.${key}`)}
+        </label>
+      ))}
+    </fieldset>
+  );
+}

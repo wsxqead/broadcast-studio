@@ -382,7 +382,8 @@ export function DockTest({ mode, onHotkeys }: { mode: number; onHotkeys: (b: Hot
         await refused('video filter on an audio-only source refused', 'filter.add', { sourceId: mic.sourceId, type: 'crop_filter', name: 'c' }, 'not_applicable|');
         await req('source.remove', { sceneId, itemId: (await state()).sources!.items.find((i) => i.sourceId === mic.sourceId)!.itemId });
       }
-      await refused('filters on a scene refused', 'filter.list', { sourceId: sceneId }, 'not_applicable|');
+      const onScene = await req<FilterList>('filter.list', { sourceId: sceneId });
+      add('a scene offers video filters only', (onScene.types ?? []).length > 0 && (onScene.types ?? []).every((t) => t.kind !== 'audio'), (onScene.types ?? []).map((t) => t.id).join(' '));
 
       for (const [type, name] of [
         ['crop_filter', 'Crop'],

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffmpeg_custom.hpp"
 #include "projector.hpp"
 
 // Application-level engine controller (main thread only).
@@ -126,6 +127,11 @@ public:
 	};
 	void set_automation(const Automation &a) { automation_ = a; }
 
+	// Custom FFmpeg output (REC-11): one at a time, beside the stream and the recording.
+	bool start_custom(const ffmpeg_custom::Settings &s, const ffmpeg_custom::Resolved &r, std::string &error);
+	void stop_custom() { custom_.stop(); }
+	ffmpeg_custom::Status custom_status() const { return custom_.status(); }
+
 private:
 	Automation automation_;
 	bool streams_were_active_ = false;
@@ -177,7 +183,8 @@ public:
 
 	// Shutdown support
 	std::vector<std::string> active_outputs() const;
-	bool recording_active() const; // recording or replay buffer
+	bool recording_active() const;
+	bool recording_only() const; // without the custom output // recording or replay buffer
 	void stop_everything();
 	bool everything_settled() const;
 	bool remuxing() { return remux_.busy(); }
@@ -243,6 +250,7 @@ private:
 	EncoderManager encoders_;
 	MultistreamController streams_{queue_, encoders_};
 	MultistreamController recording_{queue_, encoders_}; // one session "REC", kept out of start_all/stop_all
+	ffmpeg_custom::Runner custom_;
 	MultistreamController replay_{queue_, encoders_};    // one session "REPLAY" (same encoders as the recording)
 	Remuxer remux_{queue_};
 	bool rec_was_active_ = false;

@@ -2,12 +2,14 @@
 
 #include <util/base.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <share.h>
 #include <windows.h>
@@ -17,12 +19,24 @@ namespace {
 std::mutex g_mutex;
 FILE *g_file = nullptr;
 
-void write_line(const char *prefix, const char *text)
+std::vector<std::string> g_secrets; // under g_mutex
+
+std::string mask(std::string text) // g_mutex held
+{
+	for (const auto &secret : g_secrets)
+		for (size_t at = 0; (at = text.find(secret, at)) != std::string::npos; at += 3)
+			text.replace(at, secret.size(), "***");
+	return text;
+}
+
+void write_line(const char *prefix, const char *raw)
 {
 	using namespace std::chrono;
 	const auto now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 
 	std::lock_guard lock(g_mutex);
+	const std::string clean = mask(raw);
+	const char *text = clean.c_str();
 	std::fprintf(stdout, "%lld %s%s\n", static_cast<long long>(now), prefix, text);
 	std::fflush(stdout);
 	if (g_file) {
@@ -124,6 +138,21 @@ void error(const char *fmt, ...)
 }
 
 std::string origin_only(const char *text) { return origin_only_impl(text); }
+
+std::string masked(const std::string &text)
+{
+	std::lock_guard lock(g_mutex);
+	return mask(text);
+}
+
+void add_secret(const std::string &value)
+{
+	if (value.size() < 4)
+		return;
+	std::lock_guard lock(g_mutex);
+	if (std::find(g_secrets.begin(), g_secrets.end(), value) == g_secrets.end())
+		g_secrets.push_back(value);
+}
 
 void libobs_handler(int level, const char *fmt, va_list args, void *)
 {

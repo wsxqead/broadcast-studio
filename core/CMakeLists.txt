@@ -23,6 +23,8 @@ add_library(bs_core STATIC
   encoder/encoder_options.cpp
   output/serial_worker.cpp
   output/output_session.cpp
+  output/ffmpeg_custom.cpp
+  output/whip_relay.cpp
   multistream/multistream_controller.cpp
   scene/scene_catalog.cpp
   scene/source_properties.cpp

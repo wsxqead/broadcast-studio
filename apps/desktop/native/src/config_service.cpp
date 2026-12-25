@@ -882,6 +882,7 @@ Destination ConfigService::stream_destination(obs_data_t *preset, bool enabled, 
 	d.auth_user = str(ss, "username");
 	d.auth_password.clear();
 	credential_store::get(d.id + kPasswordSuffix, d.auth_password); // none is fine
+	host_log::add_secret(d.auth_password);
 	blocked.clear();
 	if (!credential_store::get(d.id, d.key)) // in memory only, for the output settings
 		blocked = "no_key|" + d.name;
@@ -891,6 +892,7 @@ Destination ConfigService::stream_destination(obs_data_t *preset, bool enabled, 
 		blocked = "protocol|" + d.name;
 	else if (!platform_adapters::codec_allowed(preset, d.profile.video_kind))
 		blocked = "codec|" + d.name;
+	host_log::add_secret(d.key);
 	return d;
 }
 
@@ -1570,8 +1572,29 @@ void ConfigService::changed()
 
 // ---------------------------------------------------------------- commands
 
+bool ConfigService::app_flag(const char *key) const
+{
+	return obs_data_get_bool(store_.app(), key);
+}
+
+std::string ConfigService::app_text(const char *key) const
+{
+	return obs_data_get_string(store_.app(), key);
+}
+
+void ConfigService::clear_app_flag(const char *key)
+{
+	OBSDataAutoRelease app = deep_copy(store_.app());
+	obs_data_set_bool(app, key, false);
+	std::string error;
+	if (!store_.save_app(app, error))
+		host_log::error("settings: %s could not be cleared (%s)", key, error.c_str());
+}
+
 bool ConfigService::is_config_command(const std::string &c)
 {
+	if (c.rfind("custom.", 0) == 0)
+		return true;
 	return c.rfind("config.", 0) == 0 || c == "platform.list" || c == "service.list" || c == "preset.check" || c == "video.check" || c == "preflight.run" || c.rfind("settings.", 0) == 0 || c.rfind("workspace.", 0) == 0 ||
 	       c.rfind("secret.", 0) == 0 || c == "profile.apply" || c.rfind("obs.", 0) == 0;
 }
@@ -1750,6 +1773,99 @@ bool ConfigService::preflight(OBSDataAutoRelease &result, protocol::Error &)
 	return true;
 }
 
+namespace {
+constexpr char kCustomSecret[] = "custom.ffmpeg"; // credential id of the custom output's {key}
+}
+
+// Custom FFmpeg output (REC-11): the settings live in app.json, the {key} only in the credential store.
+bool ConfigService::handle_custom(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	const std::string &c = req.cmd;
+	const auto stored = [&] {
+		ffmpeg_custom::Settings s;
+		OBSDataAutoRelease saved = obs_data_get_obj(store_.app(), "customOutput");
+		std::string ignored;
+		ffmpeg_custom::Settings parsed;
+		if (saved && ffmpeg_custom::from_json(saved, parsed, ignored))
+			s = parsed; // a damaged entry reads as the defaults
+		return s;
+	};
+	const auto refuse = [&](const std::string &e) {
+		const size_t bar = e.find('|');
+		fail(err, "rejected", e.substr(0, bar), bar == std::string::npos ? "" : e.substr(bar + 1));
+		return false;
+	};
+	const bool running = engine_ && std::string(engine_->custom_status().state) != "idle" &&
+			     std::string(engine_->custom_status().state) != "failed";
+
+	if (c == "custom.save") {
+		OBSDataAutoRelease in = obs_data_get_obj(req.params, "settings");
+		ffmpeg_custom::Settings s;
+		std::string e;
+		if (!in || !ffmpeg_custom::from_json(in, s, e))
+			return refuse(in ? e : "invalid|settings");
+		OBSDataAutoRelease app = deep_copy(store_.app());
+		OBSDataAutoRelease out = ffmpeg_custom::to_json(s);
+		obs_data_set_obj(app, "customOutput", out);
+		if (!store_.save_app(app, e)) {
+			fail(err, "internal", "save_failed", e);
+			return false;
+		}
+	} else if (c == "custom.setKey") {
+		if (running)
+			return refuse("custom_busy");
+		const std::string value = str(req.params, "value");
+		std::string e;
+		if (value.empty()) {
+			credential_store::remove(kCustomSecret);
+		} else {
+			if (value.size() > 512 || std::any_of(value.begin(), value.end(), [](unsigned char ch) {
+				    return ch <= 0x20 || ch == 0x7F || ch == '&' || ch == '#';
+			    }))
+				return refuse("invalid|key");
+			if (!credential_store::set(kCustomSecret, value, e, "custom FFmpeg output"))
+				return refuse("save_failed|" + e);
+			host_log::add_secret(value);
+		}
+	} else if (c == "custom.start") {
+		if (!engine_ || !engine_->ready())
+			return refuse("custom_failed");
+		const ffmpeg_custom::Settings s = stored();
+		std::string secret, e;
+		credential_store::get(kCustomSecret, secret);
+		host_log::add_secret(secret);
+		ffmpeg_custom::Resolved r;
+		if (!ffmpeg_custom::resolve(s, secret, engine_->recording_folder(), r, e) ||
+		    !engine_->start_custom(s, r, e))
+			return refuse(e);
+	} else if (c == "custom.stop") {
+		if (engine_)
+			engine_->stop_custom();
+	} else if (c != "custom.get") {
+		fail(err, "unknown_command", "unknown_command", c);
+		return false;
+	}
+
+	result = obs_data_create();
+	OBSDataAutoRelease settings = ffmpeg_custom::to_json(stored());
+	obs_data_set_obj(result, "settings", settings);
+	OBSDataArrayAutoRelease formats = obs_data_array_create();
+	for (const auto &name : ffmpeg_custom::formats()) {
+		OBSDataAutoRelease row = obs_data_create();
+		obs_data_set_string(row, "name", name.c_str());
+		obs_data_array_push_back(formats, row);
+	}
+	obs_data_set_array(result, "formats", formats);
+	obs_data_set_bool(result, "hasKey", credential_store::exists(kCustomSecret));
+	const ffmpeg_custom::Status st = engine_ ? engine_->custom_status() : ffmpeg_custom::Status{};
+	obs_data_set_string(result, "state", st.state);
+	obs_data_set_string(result, "error", st.error.c_str());
+	obs_data_set_string(result, "address", st.address.c_str());
+	obs_data_set_double(result, "bytes", static_cast<double>(st.bytes));
+	obs_data_set_double(result, "seconds", st.seconds);
+	return true;
+}
+
 bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
 {
 	if (req.cmd.rfind("obs.", 0) == 0)
@@ -1763,6 +1879,8 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 	if (audio_dirty_ && c != "config.list")
 		save_audio_state();
 
+	if (c.rfind("custom.", 0) == 0)
+		return handle_custom(req, result, err);
 	if (c == "config.list") {
 		result = snapshot();
 		return true;
@@ -1865,7 +1983,7 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 		// Phase 14: "" = existing user (nothing to show), pending | later | done = first-run welcome state.
 		obs_data_set_string(result, "onboarding", str(store_.app(), "onboarding").c_str());
 		obs_data_set_bool(result, "guideSeen", obs_data_get_bool(store_.app(), "guideSeen"));
-		for (const char *key : {"autoRecord", "autoReplay", "confirmStreamStart", "confirmStreamStop"})
+		for (const char *key : {"autoRecord", "autoReplay", "confirmStreamStart", "confirmStreamStop", "trayEnabled", "trayMinimize", "trayStart", "safeModeNext"})
 			obs_data_set_bool(result, key, obs_data_get_bool(store_.app(), key));
 		for (const char *key : {"streamTimerMinutes", "recordTimerMinutes"})
 			obs_data_set_int(result, key, obs_data_get_int(store_.app(), key));
@@ -1916,7 +2034,7 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 			}
 			obs_data_set_array(app, "mixerChannels", clean);
 		}
-		for (const char *key : {"autoRecord", "autoReplay", "confirmStreamStart", "confirmStreamStop"})
+		for (const char *key : {"autoRecord", "autoReplay", "confirmStreamStart", "confirmStreamStop", "trayEnabled", "trayMinimize", "trayStart", "safeModeNext"})
 			bool_field(p, app, key);
 		for (const char *key : {"streamTimerMinutes", "recordTimerMinutes"}) {
 			if (!has(p, key))

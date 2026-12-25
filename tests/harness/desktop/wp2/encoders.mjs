@@ -50,7 +50,7 @@ try {
     const path = r.result.path;
     return { path, ...probe(path), size: statSync(path).size };
   };
-  const codec = { nvenc: 'h264', hevc: 'hevc', x264: 'h264', av1: 'av1' };
+  const codec = { nvenc: 'h264', hevc: 'hevc', x264: 'h264', av1: 'av1', svt_av1: 'av1', aom_av1: 'av1' };
 
   for (const kind of kinds) {
     const set = await update({ encoder: kind, rateControl: 'cbr', bitrateKbps: 4000, settings: {} });

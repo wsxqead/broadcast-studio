@@ -2,6 +2,7 @@
 // Usage: node stream-protocols.mjs <new workdir>  Env: BS_PREVIEW, BS_MEDIAMTX_EXE, BS_FFMPEG_BIN
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { launch, sleep, purgeKeys } from '../wp1/app.mjs';
 
 const work = process.argv[2].replaceAll('\\', '/');
@@ -75,6 +76,29 @@ try {
   await app.req('output.stop', { id: enc });
   await until(async () => (await out(enc)).state === 'Idle', 20000);
   await sleep(1000);
+  // WHIP redirects: the token stays with the typed origin.
+  const seen = { first: [], other: [] };
+  const other = createServer((q, r) => { seen.other.push(q.headers.authorization ?? ''); r.writeHead(500).end(); });
+  const first = createServer((q, r) => {
+    seen.first.push([q.url, q.headers.authorization === 'Bearer bs-redirect-secretkey']);
+    if (q.url === '/away') r.writeHead(307, { Location: 'http://127.0.0.1:18011/steal' }).end();
+    else if (q.url === '/near') r.writeHead(307, { Location: '/near2' }).end();
+    else r.writeHead(500).end();
+  });
+  await new Promise((ok) => other.listen(18011, '127.0.0.1', ok));
+  await new Promise((ok) => first.listen(18010, '127.0.0.1', ok));
+  for (const path of ['away', 'near']) {
+    const id = await create(path, `http://127.0.0.1:18010/${path}`, 'bs-redirect-secretkey');
+    await sleep(1500);
+    await app.req('output.start', { id });
+    await until(async () => ['Failed', 'Idle'].includes((await out(id)).state), 20000);
+    await app.raw('output.stop', { id });
+    await sleep(1500);
+  }
+  check('a redirect to another origin is not followed', seen.first.some(([u]) => u === '/away') && seen.other.length === 0, JSON.stringify(seen.other.length));
+  check('the same origin keeps the token', seen.first.some(([u, ok]) => u === '/near2' && ok), JSON.stringify(seen.first.map(([u, ok]) => `${u}:${ok}`)));
+  first.close();
+  other.close();
   const remote = await app.raw('config.create', { kind: 'streamPreset', addToProfileId: profile.id, data: { name: 'plain', service: { adapter: 'custom-rtmp', settings: { server: 'http://example.invalid/whip' } } } });
   check('WHIP without TLS is refused except to this computer', !remote.ok, JSON.stringify(remote.error));
   await app.quit();
