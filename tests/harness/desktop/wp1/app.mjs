@@ -22,13 +22,25 @@ export function win(pid, ...args) {
   return JSON.parse(r.stdout || 'null');
 }
 
+const CDP_TIMEOUT_MS = 60000; // longer than the page's own 30 s command timeout
+
 async function connect(target) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   let cid = 0;
   const waiting = new Map();
   ws.onmessage = (e) => { const m = JSON.parse(e.data); waiting.get(m.id)?.(m); waiting.delete(m.id); };
-  const cdp = (method, params) => new Promise((r) => { const id = ++cid; waiting.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+  // A dead or hung app must fail the call instead of leaving the test waiting for ever.
+  const gone = (why) => { for (const done of waiting.values()) done({ error: { message: why } }); waiting.clear(); };
+  ws.onclose = () => gone('the app closed the connection');
+  ws.onerror = () => gone('connection error');
+  const cdp = (method, params) => new Promise((r) => {
+    if (ws.readyState !== WebSocket.OPEN) { r({ error: { message: 'the app closed the connection' } }); return; }
+    const id = ++cid;
+    const timer = setTimeout(() => { waiting.delete(id); r({ error: { message: `${method}: no answer in ${CDP_TIMEOUT_MS / 1000} s` } }); }, CDP_TIMEOUT_MS);
+    waiting.set(id, (m) => { clearTimeout(timer); r(m); });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
   const evaluate = async (expression) => {
     const m = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (!m.result) throw new Error(`CDP ${m.error?.message ?? 'no result'}`); // e.g. the page was replaced
@@ -46,10 +58,10 @@ export async function launch(dataDir, { args = ['--dev-template'], port = 9223 }
     env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
   });
   const app = { proc, pid: proc.pid, exit: null };
-  proc.on('exit', (c) => { app.exit = c; });
+  proc.on('exit', (c, signal) => { app.exit = c ?? signal ?? 'gone'; });
   // With --dev-url the page comes from that dev server instead of the packaged UI.
   const home = args.includes('--dev-url') ? args[args.indexOf('--dev-url') + 1] : 'https://app.';
-  const targets = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === 'page' && t.url.startsWith(home));
+  const targets = async () => (await (await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(5000) })).json()).filter((t) => t.type === 'page' && t.url.startsWith(home));
   let main;
   for (let i = 0; i < 80 && !main; i++) {
     await sleep(500);

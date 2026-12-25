@@ -179,6 +179,7 @@ def main():
             extra = {"BS_PREVIEW": os.environ["BS_INSTALLED"]}
         run(f"wp2-{name}", ["node", f"{H}\\wp2\\{name}.mjs", f"{run_dir}/wp2-{name}"], extra)
     run("wp3-pause-divided", ["node", f"{H}\\wp3\\pause-divided.mjs", f"{run_dir}/wp3-pause-divided"])
+    run("wp3-noise", ["node", f"{H}\\wp3\\noise.mjs", f"{run_dir}/wp3-noise", "--runs", "2"])
     run("wp3-netfault", ["node", f"{H}\\wp3\\netfault.mjs", f"{run_dir}/wp3-netfault"])
     if os.environ.get("BS_OBS_BUILD"):
         run("wp1-multi", ["node", f"{H}\\wp1\\multi.mjs", f"{run_dir}/wp1-multi",

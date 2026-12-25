@@ -4,9 +4,13 @@
 //   hold:  records and streams to N local targets for the whole time and samples every 30 s
 //   idle:  nothing running, samples every 30 s (baseline)
 // --vertical adds one 720x1280 channel to the first local server (hold mode).
+// --complex adds more sources and filters. --dock opens a browser dock on a page served from this script.
+// --separate-rec gives the recording its own encoder; --distinct gives every local target its own bitrate.
+// GPU load is per engine (3D, video encode, copy, CUDA) for the app tree and, as group "gpu-all", the whole GPU.
 // Stops at --minutes or --cycles, when a file named STOP appears in the workdir, or when a resource limit is hit.
 // Env: BS_PREVIEW, BS_MEDIAMTX_EXE, BS_FFMPEG_BIN
 import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { launch, startServer, sleep, purgeKeys } from '../wp1/app.mjs';
 import { sample } from './sample.mjs';
@@ -36,14 +40,15 @@ ff('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30', '-f', 'lavfi', '-i', 'sine=f
 ff('-f', 'lavfi', '-i', 'color=red:s=640x360', '-frames:v', '1', `${work}/media/still.png`);
 writeFileSync(`${work}/media/page.html`, '<body style="margin:0;background:#000"><canvas id=c width=640 height=360></canvas><script>const x=c.getContext("2d");let n=0;(function f(){x.fillStyle=`hsl(${n++%360},80%,50%)`;x.fillRect(n%600,100,40,160);requestAnimationFrame(f)})()</script>');
 
-const KEYS = ['procs', 'privateMb', 'handles', 'threads', 'gpuMb', 'gpuUtil'];
+const KEYS = ['procs', 'privateMb', 'handles', 'threads', 'gpuMb', 'gpuUtil', 'gpu3d', 'gpuEnc', 'gpuCopy', 'gpuCuda', 'gpuDedMb'];
 const rows = [];
 let start = 0;
 let last = null;
 const record = (pid, cycle, extra = {}) => {
   const groups = sample(pid);
   const at = (Date.now() - start) / 1000;
-  for (const [group, g] of Object.entries(groups)) {
+  const whole = { 'gpu-all': { ...Object.fromEntries(KEYS.map((k) => [k, 0])), cpu: 0, ...groups.allGpu } };
+  for (const [group, g] of [...Object.entries(groups), ...Object.entries(whole)]) {
     const prev = last?.groups[group];
     const cpuPct = prev ? Math.max(0, (100 * (g.cpu - prev.cpu)) / Math.max(1, at - last.at) / Number(process.env.NUMBER_OF_PROCESSORS)) : 0;
     rows.push({ cycle, at, group, ...g, cpuPct, ...extra });
@@ -55,6 +60,7 @@ const record = (pid, cycle, extra = {}) => {
 };
 
 const servers = [];
+let dockServer;
 let app;
 let failures = 0;
 let reason = 'time';
@@ -79,6 +85,22 @@ try {
     return m ? (m.data ?? m.params ?? m.payload ?? m) : {};
   };
   const base = (await app.req('scene.list')).scenes[0].id;
+  if (rest.includes('--distinct')) {
+    for (const [i, o] of outputs.entries()) {
+      if (/soak-tall/.test(o.name ?? '')) continue;
+      const doc = (await app.req('config.list')).items.streamPreset.find((d) => d.id === o.id);
+      if (doc) await app.req('config.update', { kind: 'streamPreset', id: o.id, data: { video: { bitrateKbps: 6000 - 500 * i } } });
+    }
+  }
+  if (rest.includes('--separate-rec')) {
+    const id = (await app.req('config.list')).items.recordingPreset[0].id;
+    await app.req('config.update', { kind: 'recordingPreset', id, data: { separateEncoder: true } });
+  }
+  if (rest.includes('--dock')) {
+    dockServer = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(readFileSync(`${work}/media/page.html`)));
+    await new Promise((r) => dockServer.listen(0, '127.0.0.1', r));
+    await app.req('dock.create', { name: 'soak', url: `http://127.0.0.1:${dockServer.address().port}/` });
+  }
   // --video '{"encoder":"x264"}' gives the recording its own encoder with these settings.
   if (rest.includes('--video')) {
     const id = (await app.req('config.list')).items.recordingPreset[0].id;
@@ -102,6 +124,14 @@ try {
       ['image', { file: `${work}/media/still.png` }],
       ['browser', { is_local_file: true, local_file: `${work}/media/page.html`, width: 640, height: 360 }],
     ];
+    if (rest.includes('--complex')) {
+      specs.push(
+        ['media', { local_file: `${work}/media/clip.mp4`, looping: true }],
+        ['image', { file: `${work}/media/still.png` }],
+        ['color', { width: 800, height: 200, color: 0x80ff8800 }],
+        ['text', { text: 'WP3 부하 시험 0123456789' }],
+      );
+    }
     for (const [category, settings] of specs) {
       const type = typeOf(category);
       if (!type || !parts.has(category)) continue;
@@ -210,6 +240,7 @@ try {
     if (code !== 0) failures++;
   }
   for (const s of servers) s.kill();
+  dockServer?.close();
   purgeKeys(data);
 }
 

@@ -1,7 +1,10 @@
 // WP3 comparison with OBS 33.0.3 under the same settings: 1920x1080 60 fps, NVENC H.264 CBR 6000 (p5, hq, qres,
 // 2 B-frames), AAC 160, one local RTMP stream plus MKV recording of the same encoder, a looping 720p clip and an
 // image with a colour filter. Runs one program at a time, alternating, and samples each process tree.
-// Usage: node compare.mjs <new workdir> <obs rundir> [--minutes N] [--rounds N]
+// Usage: node compare.mjs <new workdir> <obs rundir> [--minutes N] [--rounds N] [--complex] [--programs a,b,c]
+//   programs: onframe, obs, onframe-tex (sets BS_EXPERIMENT_TEX; only a measuring build reads it)
+//   --complex adds a second clip and image (with filter), a colour source and a text source to both programs.
+// GPU engines are recorded one by one (3D, video encode, copy, CUDA), for the program and for the whole GPU.
 // The OBS run directory must have no config folder; the one made here is removed afterwards.
 // Env: BS_PREVIEW, BS_MEDIAMTX_EXE, BS_FFMPEG_BIN
 import { spawn, spawnSync } from 'node:child_process';
@@ -13,6 +16,10 @@ const [workArg, obsArg, ...rest] = process.argv.slice(2);
 const opt = (name, fallback) => (rest.includes(`--${name}`) ? Number(rest[rest.indexOf(`--${name}`) + 1]) : fallback);
 const minutes = opt('minutes', 5);
 const rounds = opt('rounds', 2);
+const complex = rest.includes('--complex');
+const programs = (rest.includes('--programs') ? rest[rest.indexOf('--programs') + 1] : 'onframe,obs').split(',');
+const KEYS = ['privateMb', 'handles', 'threads', 'gpuMb', 'gpuUtil', 'gpu3d', 'gpuEnc', 'gpuCopy', 'gpuCuda'];
+const text = 'WP3 부하 시험 0123456789';
 const work = workArg.replaceAll('\\', '/');
 const obsDir = obsArg.replaceAll('\\', '/');
 if (existsSync(`${obsDir}/config`)) throw new Error(`${obsDir}/config already exists: not touching it`);
@@ -27,7 +34,7 @@ const still = `${work}/media/still.png`;
 ff('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '10', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', clip);
 ff('-f', 'lavfi', '-i', 'color=red:s=640x360', '-frames:v', '1', still);
 const csv = `${work}/samples.csv`;
-writeFileSync(csv, 'program,round,seconds,group,privateMb,handles,threads,gpuMb,gpuUtil,cpuPct\n');
+writeFileSync(csv, `program,round,seconds,group,${KEYS.join(',')},cpuPct\n`);
 const log = (t) => {
   console.log(t);
   appendFileSync(`${work}/compare.log`, `${new Date().toISOString()} ${t}\n`);
@@ -42,27 +49,35 @@ const measure = async (program, round, pid, alive) => {
   while (Date.now() - t0 < minutes * 60000 && alive()) {
     const groups = sample(pid);
     const at = (Date.now() - t0) / 1000;
-    const total = { privateMb: 0, handles: 0, threads: 0, gpuMb: 0, gpuUtil: 0, cpu: 0 };
+    const total = Object.fromEntries([...KEYS, 'cpu'].map((k) => [k, 0]));
+    const write = (group, g, cpu = '') => appendFileSync(csv, `${program},${round},${at.toFixed(0)},${group},${KEYS.map((k) => (g[k] ?? 0).toFixed(k.startsWith('gpu') ? 1 : 0)).join(',')},${cpu}\n`);
     for (const [group, g] of Object.entries(groups)) {
       for (const k of Object.keys(total)) total[k] += g[k];
-      appendFileSync(csv, `${program},${round},${at.toFixed(0)},${group},${g.privateMb.toFixed(0)},${g.handles},${g.threads},${g.gpuMb.toFixed(0)},${g.gpuUtil.toFixed(1)},\n`);
+      write(group, g);
     }
+    write('gpu-all', groups.allGpu);
     if (prev) {
       const cpuPct = (100 * (total.cpu - prev.cpu)) / (at - prev.at) / Number(process.env.NUMBER_OF_PROCESSORS);
-      rows.push({ ...total, cpuPct });
-      appendFileSync(csv, `${program},${round},${at.toFixed(0)},total,${total.privateMb.toFixed(0)},${total.handles},${total.threads},${total.gpuMb.toFixed(0)},${total.gpuUtil.toFixed(1)},${cpuPct.toFixed(2)}\n`);
+      rows.push({ ...total, cpuPct, groups, all: groups.allGpu });
+      write('total', total, cpuPct.toFixed(2));
     }
     prev = { at, cpu: total.cpu };
     await sleep(8000);
   }
-  const mean = (k) => Number((rows.reduce((s, r) => s + r[k], 0) / rows.length).toFixed(1));
-  return { samples: rows.length, cpuPct: mean('cpuPct'), privateMb: mean('privateMb'), gpuMb: mean('gpuMb'), gpuUtil: mean('gpuUtil'), handles: mean('handles'), threads: mean('threads') };
+  const mean = (pick) => Number((rows.reduce((s, r) => s + (pick(r) ?? 0), 0) / rows.length).toFixed(1));
+  const out = { samples: rows.length, cpuPct: mean((r) => r.cpuPct) };
+  for (const k of KEYS) out[k] = mean((r) => r[k]);
+  out.wholeGpu = Object.fromEntries(['gpu3d', 'gpuEnc', 'gpuCopy', 'gpuCuda', 'gpuMb'].map((k) => [k, mean((r) => r.all[k])]));
+  out.byGroup = Object.fromEntries(['host', 'webview', 'browser', 'other'].map((g) => [g, Object.fromEntries(['privateMb', 'gpuMb', 'gpuUtil'].map((k) => [k, mean((r) => r.groups[g]?.[k])]))]));
+  return out;
 };
 /** libobs prints these counts when an output stops. */
 const frameLines = (text) => text.split(/\r?\n/).filter((l) => /lagged frames|skipped frames|dropped frames|Total frames output|frames dropped/i.test(l)).map((l) => l.replace(/^.*?(?=Output|Video|video|Number|number)/, '').trim()).slice(-8);
 
-const onframe = async (round) => {
-  const data = `${work}/onframe-${round}`;
+const onframe = async (round, program) => {
+  const data = `${work}/${program}-${round}`;
+  if (program === 'onframe-tex') process.env.BS_EXPERIMENT_TEX = '1';
+  else delete process.env.BS_EXPERIMENT_TEX;
   const app = await launch(data);
   let out;
   try {
@@ -72,18 +87,26 @@ const onframe = async (round) => {
     await app.req('scene.select', { sceneId });
     for (const id of base) await app.req('scene.remove', { sceneId: id });
     const types = (await app.req('source.types')).types;
+    let names = 0;
     const add = async (category, settings) => {
-      const r = await app.req('source.create', { sceneId, type: types.find((t) => t.category === category).id, name: category, settings });
+      const r = await app.req('source.create', { sceneId, type: types.find((t) => t.category === category).id, name: `${category}-${names++}`, settings });
       return r.sourceId ?? (await app.req('source.list', { sceneId })).items.find((i) => i.itemId === r.itemId).sourceId;
     };
     await add('media', { local_file: clip, looping: true });
     const image = await add('image', { file: still });
     await app.req('filter.add', { sourceId: image, type: 'color_filter_v2', name: 'c' });
+    if (complex) {
+      await add('media', { local_file: clip, looping: true });
+      const second = await add('image', { file: still });
+      await app.req('filter.add', { sourceId: second, type: 'color_filter_v2', name: 'c' });
+      await add('color', { width: 800, height: 200, color: 0x80ff8800 });
+      await add('text', { text });
+    }
     for (const c of (await app.req('audio.list')).channels.filter((x) => x.id.startsWith('global:'))) await app.req('audio.setMuted', { id: c.id, muted: true });
     out = (await app.req('output.list')).outputs.find((o) => o.name.startsWith('Local A'));
     const rec = await app.req('recording.start');
     await app.req('output.start', { id: out.id });
-    const result = await measure('onframe', round, app.pid, () => app.exit === null);
+    const result = await measure(program, round, app.pid, () => app.exit === null);
     const state = (await app.req('output.list')).outputs.find((o) => o.id === out.id);
     result.state = state.state;
     await app.req('output.stop', { id: out.id });
@@ -95,7 +118,7 @@ const onframe = async (round) => {
     await app.quit();
     purgeKeys(data);
     const file = `${data}/logs/desktop.log`;
-    if (existsSync(file)) log(`onframe round ${round} frames: ${JSON.stringify(frameLines(readFileSync(file, 'utf8')))}`);
+    if (existsSync(file)) log(`${program} round ${round} frames: ${JSON.stringify(frameLines(readFileSync(file, 'utf8')))}`);
   }
 };
 
@@ -112,13 +135,19 @@ const obsRun = async (round) => {
   writeFileSync(`${profile}/service.json`, JSON.stringify({ type: 'rtmp_custom', settings: { server: 'rtmp://127.0.0.1:1935/live', key: 'bs-obs-fake', use_auth: false } }));
   const src = (name, id, settings, filters = []) => ({ name, id, versioned_id: id, settings, filters, enabled: true, mixers: id === 'ffmpeg_source' ? 255 : 0, volume: 1.0 });
   const item = (name, id) => ({ name, id, visible: true, pos: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, align: 5 });
+  const filter = { name: 'c', id: 'color_filter', versioned_id: 'color_filter_v2', settings: {}, enabled: true };
+  const sources = [src('media', 'ffmpeg_source', { local_file: clip, looping: true, is_local_file: true }), src('image', 'image_source', { file: still }, [filter])];
+  if (complex) {
+    sources.push(
+      src('media2', 'ffmpeg_source', { local_file: clip, looping: true, is_local_file: true }),
+      src('image2', 'image_source', { file: still }, [filter]),
+      { ...src('color', 'color_source', { width: 800, height: 200, color: 0x80ff8800 }), versioned_id: 'color_source_v3' },
+      { ...src('text', 'text_gdiplus', { text }), versioned_id: 'text_gdiplus_v3' },
+    );
+  }
   writeFileSync(`${cfg}/basic/scenes/bs-wp3.json`, JSON.stringify({
     name: 'bs-wp3', current_scene: 's', current_program_scene: 's', scene_order: [{ name: 's' }],
-    sources: [
-      src('media', 'ffmpeg_source', { local_file: clip, looping: true, is_local_file: true }),
-      src('image', 'image_source', { file: still }, [{ name: 'c', id: 'color_filter', versioned_id: 'color_filter_v2', settings: {}, enabled: true }]),
-      { name: 's', id: 'scene', versioned_id: 'scene', settings: { id_counter: 2, items: [item('media', 1), item('image', 2)] } },
-    ],
+    sources: [...sources, { name: 's', id: 'scene', versioned_id: 'scene', settings: { id_counter: sources.length, items: sources.map((x, i) => item(x.name, i + 1)) } }],
   }));
   const proc = spawn(`${obsDir}/bin/64bit/obs64.exe`, ['--portable', '--multi', '--disable-updater', '--disable-shutdown-check', '--profile', 'bs-wp3', '--collection', 'bs-wp3', '--startstreaming', '--startrecording'], { cwd: `${obsDir}/bin/64bit`, stdio: 'ignore' });
   try {
@@ -151,8 +180,8 @@ const results = [];
 try {
   await sleep(1500);
   for (let round = 1; round <= rounds; round++) {
-    for (const [name, run] of [['onframe', onframe], ['obs', obsRun]]) {
-      const r = { program: name, round, ...(await run(round)) };
+    for (const name of programs) {
+      const r = { program: name, round, ...(await (name === 'obs' ? obsRun(round) : onframe(round, name))) };
       results.push(r);
       log(JSON.stringify(r));
       await sleep(15000);
@@ -160,5 +189,5 @@ try {
   }
 } finally {
   server.kill();
-  writeFileSync(`${work}/summary.json`, JSON.stringify({ minutes, rounds, results }, null, 1));
+  writeFileSync(`${work}/summary.json`, JSON.stringify({ minutes, rounds, complex, programs, results }, null, 1));
 }

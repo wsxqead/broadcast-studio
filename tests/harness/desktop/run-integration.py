@@ -343,7 +343,9 @@ def analyze_sync(path):
         near = min(flashes, key=lambda f: abs(f - b), default=None)
         if near is not None and abs(near - b) < 1.0:
             deltas.append(1000 * (b - near))
-    ok = len(deltas) >= 2 and abs(statistics.mean(deltas)) <= 150
+    # Every beep must be in time (a mean lets errors in both directions cancel out), and at most one flash may
+    # be without its beep (the capture can end inside the last one).
+    ok = len(deltas) >= max(2, len(flashes) - 1) and max(map(abs, deltas)) <= 150
     rec(ok, "sync clip: flash -> beep difference in the stream (<= 150 ms)", f"{len(flashes)} flashes {len(beeps)} beeps; delta ms {[round(d) for d in deltas]}")
 
 
@@ -526,6 +528,8 @@ def analysis():
                 analyze_sync(path)
             else:
                 analyze_capture(lab, L, path)
+    if any(c[0] == "sync" for c in captures) and "sync" not in labels:
+        rec(False, "sync: capture present")
     if not files and os.path.exists(LOG):
         for m in re.finditer(r"UI: INTEG FILE (\S+) (.+)$", open(LOG, encoding="utf-8", errors="replace").read(), re.M):
             files[m.group(1)] = m.group(2).strip()
