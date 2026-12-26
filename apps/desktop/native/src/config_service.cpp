@@ -206,6 +206,13 @@ bool valid_name(const std::string &n)
 	return true;
 }
 
+// Whole frames per second of a profile's video block (29.97 -> 30), for the rules that count in those.
+int rounded_fps(obs_data_t *video)
+{
+	const long long n = num(video, "fps", 60), d = std::max<long long>(1, num(video, "fpsDen", 1));
+	return static_cast<int>((n + d / 2) / d);
+}
+
 // Video/audio encoding fields of a stream preset (recording = false) or a
 // recording preset (Phase 5.4: more encoders, rate control, audio tracks).
 bool media_fields(obs_data_t *in, obs_data_t *out, protocol::Error &e, bool recording = false)
@@ -223,6 +230,8 @@ bool media_fields(obs_data_t *in, obs_data_t *out, protocol::Error &e, bool reco
 		    !int_field(vin, v, "keyintSec", 1, 10, false, e))
 			return false;
 		if (!str_one_of(vin, v, "scaleFilter", {"bicubic", "bilinear", "lanczos", "area"}, e))
+			return false;
+		if (!recording && !int_field(vin, v, "simulcastLayers", 1, 4, false, e)) // WHIP only
 			return false;
 		if (!str_one_of(vin, v, "rateControl", {"cbr", "vbr", "cqp", "cqvbr", "lossless", "abr"}, e) ||
 		    !int_field(vin, v, "cqLevel", 1, 51, false, e))
@@ -272,9 +281,9 @@ bool media_fields(obs_data_t *in, obs_data_t *out, protocol::Error &e, bool reco
 		OBSDataAutoRelease a = child(out, "audio");
 		if (!one_of(ain, a, "bitrateKbps", {64, 96, 128, 160, 192, 256, 320}, e))
 			return false;
-		if (recording && !str_one_of(ain, a, "codec", {"aac", "opus", "flac", "pcm"}, e))
+		if (recording && !str_one_of(ain, a, "codec", {"aac", "opus", "flac", "alac", "pcm", "pcm24", "pcm32f"}, e))
 			return false;
-		if (!recording && !int_field(ain, a, "track", 1, 6, false, e))
+		if (!recording && (!int_field(ain, a, "track", 1, 6, false, e) || !int_field(ain, a, "vodTrack", 0, 6, false, e)))
 			return false;
 		if (recording && has(ain, "tracks")) {
 			// [1..6], at least one, no repeats (sorted).
@@ -879,6 +888,17 @@ Destination ConfigService::stream_destination(obs_data_t *preset, bool enabled, 
 		d.delay_sec = 0, d.dynamic_bitrate = false;
 	OBSDataAutoRelease to = obs_data_get_obj(preset, "service");
 	const std::string adapter = str(to, "adapter");
+	// Twitch keeps a second audio track for the recording of the broadcast (VOD); direct input may too.
+	if (protocol == "rtmp" && (adapter.empty() || adapter == "custom-rtmp" || adapter == "twitch")) {
+		OBSDataAutoRelease a = obs_data_get_obj(preset, "audio");
+		const long long vod = num(a, "vodTrack", 0);
+		if (vod >= 1 && vod <= 6 && static_cast<size_t>(vod - 1) != d.profile.audio_track)
+			d.extra_audio_tracks = {static_cast<size_t>(vod - 1)};
+	}
+	if (protocol == "whip") {
+		OBSDataAutoRelease v = obs_data_get_obj(preset, "video");
+		d.simulcast_layers = static_cast<int>(std::clamp<long long>(num(v, "simulcastLayers", 1), 1, 4));
+	}
 	d.auth_user = str(ss, "username");
 	d.auth_password.clear();
 	credential_store::get(d.id + kPasswordSuffix, d.auth_password); // none is fine
@@ -888,7 +908,7 @@ Destination ConfigService::stream_destination(obs_data_t *preset, bool enabled, 
 		blocked = "no_key|" + d.name;
 	else if (!platform_adapters::server_problem(d.server).empty()) // empty / malformed address (Phase 6)
 		blocked = "no_server|" + d.name;
-	else if (protocol != "rtmp" && !adapter.empty() && adapter != "custom-rtmp")
+	else if (!platform_adapters::protocol_allowed(protocol, adapter))
 		blocked = "protocol|" + d.name;
 	else if (!platform_adapters::codec_allowed(preset, d.profile.video_kind))
 		blocked = "codec|" + d.name;
@@ -980,6 +1000,23 @@ bool ConfigService::build_spec(obs_data_t *profile, ContentSpec &out, std::strin
 		out.video.output_height = static_cast<uint32_t>(num(v, "outputHeight", out.video.base_height));
 	}
 	out.video.fps = static_cast<uint32_t>(num(v, "fps", 60));
+	out.video.fps_den = static_cast<uint32_t>(num(v, "fpsDen", 1));
+	if (!video_rules::fps_valid(out.video.fps, out.video.fps_den))
+		out.video.fps = 60, out.video.fps_den = 1; // a hand-edited file: never stop the engine over it
+	const auto text = [&](const char *key, std::string &into, bool (*known)(const std::string &)) {
+		if (const std::string s = str(v, key); !s.empty() && known(s))
+			into = s;
+	};
+	text("colorFormat", out.video.color_format, video_rules::color_format_known);
+	text("colorSpace", out.video.color_space, video_rules::color_space_known);
+	if (video_rules::color_conflict(out.video.color_format, out.video.color_space))
+		out.video.color_space = "709";
+	if (str(v, "colorRange") == "full")
+		out.video.color_range = "full";
+	if (const std::string s = str(v, "scaleFilter"); s == "bilinear" || s == "lanczos" || s == "area")
+		out.video.scale_filter = s;
+	out.video.sdr_white = static_cast<uint32_t>(std::clamp<long long>(num(v, "sdrWhite", 300), 80, 480));
+	out.video.hdr_peak = static_cast<uint32_t>(std::clamp<long long>(num(v, "hdrPeak", 1000), 100, 10000));
 	obs_data_t *sc = store_.get("sceneCollection", str(profile, "sceneCollectionId"));
 	obs_data_t *rec = store_.get("recordingPreset", str(profile, "recordingPresetId"));
 	if (!sc || !rec) {
@@ -1222,16 +1259,34 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 				obs_data_erase(v, "outputWidth");
 				obs_data_erase(v, "outputHeight");
 			}
-			if (!int_field(vin, v, "baseWidth", video_rules::kCanvasMinDim, video_rules::kMaxDim, true, e) ||
-			    !int_field(vin, v, "baseHeight", video_rules::kCanvasMinDim, video_rules::kMaxDim, true, e) ||
-			    !(out_same || (int_field(vin, v, "outputWidth", video_rules::kOutputMinDim, video_rules::kMaxDim, true, e) &&
-					   int_field(vin, v, "outputHeight", video_rules::kOutputMinDim, video_rules::kMaxDim, true, e))) ||
-			    !one_of(vin, v, "fps", {24, 25, 30, 50, 60}, e))
+			// A new rate without a denominator is a whole number again.
+			if (has(vin, "fps") && !has(vin, "fpsDen"))
+				obs_data_erase(v, "fpsDen");
+			if (!int_field(vin, v, "baseWidth", video_rules::kCanvasMinDim, video_rules::kProfileMaxDim, true, e) ||
+			    !int_field(vin, v, "baseHeight", video_rules::kCanvasMinDim, video_rules::kProfileMaxDim, true, e) ||
+			    !(out_same || (int_field(vin, v, "outputWidth", video_rules::kOutputMinDim, video_rules::kProfileMaxDim, true, e) &&
+					   int_field(vin, v, "outputHeight", video_rules::kOutputMinDim, video_rules::kProfileMaxDim, true, e))) ||
+			    !int_field(vin, v, "fps", 1, 240000, false, e) || !int_field(vin, v, "fpsDen", 1, 1001, false, e) ||
+			    !str_one_of(vin, v, "colorFormat", {"NV12", "I420", "I444", "P010", "I010", "P216", "P416", "BGRA"}, e) ||
+			    !str_one_of(vin, v, "colorSpace", {"sRGB", "709", "601", "2100PQ", "2100HLG"}, e) ||
+			    !str_one_of(vin, v, "colorRange", {"partial", "full"}, e) ||
+			    !str_one_of(vin, v, "scaleFilter", {"bicubic", "bilinear", "lanczos", "area"}, e) ||
+			    !int_field(vin, v, "sdrWhite", 80, 480, false, e) || !int_field(vin, v, "hdrPeak", 100, 10000, false, e))
 				return false;
 			bool_field(vin, v, "aspectLock");
-			if (!video_rules::size_problem(num(v, "baseWidth", 1920), num(v, "baseHeight", 1080), true).empty() ||
+			if (!video_rules::fps_valid(num(v, "fps", 60), num(v, "fpsDen", 1))) {
+				fail(e, "invalid_params", "invalid", "fps");
+				return false;
+			}
+			const std::string format = str(v, "colorFormat").empty() ? "NV12" : str(v, "colorFormat");
+			if (video_rules::color_conflict(format, str(v, "colorSpace"))) {
+				fail(e, "invalid_params", "invalid", "color"); // HDR needs a 10-bit format
+				return false;
+			}
+			if (!video_rules::size_problem(num(v, "baseWidth", 1920), num(v, "baseHeight", 1080), true, true).empty() ||
 			    has(v, "outputWidth") != has(v, "outputHeight") ||
-			    (has(v, "outputWidth") && !video_rules::size_problem(num(v, "outputWidth", 0), num(v, "outputHeight", 0), false).empty())) {
+			    (has(v, "outputWidth") &&
+			     !video_rules::size_problem(num(v, "outputWidth", 0), num(v, "outputHeight", 0), false, true).empty())) {
 				fail(e, "invalid_params", "invalid", "size"); // pixel cap, or only one output side given
 				return false;
 			}
@@ -1658,7 +1713,9 @@ bool ConfigService::preflight(OBSDataAutoRelease &result, protocol::Error &)
 {
 	obs_data_t *prof = store_.get("profile", active_profile_id());
 	OBSDataAutoRelease pv = obs_data_get_obj(prof, "video");
-	const int canvas_fps = static_cast<int>(num(pv, "fps", 60));
+	const int canvas_fps = rounded_fps(pv);
+	const std::string color_format = str(pv, "colorFormat").empty() ? "NV12" : str(pv, "colorFormat");
+	const bool deep = video_rules::needs_high_depth_encoder(color_format, str(pv, "colorSpace"));
 	std::map<std::string, bool> en;
 	const auto ids = output_ids(prof, &en);
 
@@ -1710,6 +1767,12 @@ bool ConfigService::preflight(OBSDataAutoRelease &result, protocol::Error &)
 			obs_data_set_string(fi, "level", "error");
 			obs_data_set_string(fi, "code", "encoder_unavailable");
 			obs_data_set_string(fi, "a", ep.video_kind.c_str());
+			obs_data_array_push_back(f, fi);
+		}
+		if (on && deep && encoder_options::is_h264(ep.video_kind)) {
+			OBSDataAutoRelease fi = obs_data_create();
+			obs_data_set_string(fi, "level", "error");
+			obs_data_set_string(fi, "code", "hdr_codec");
 			obs_data_array_push_back(f, fi);
 		}
 		obs_data_set_array(t, "findings", f);
@@ -1954,7 +2017,7 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 		}
 		OBSDataAutoRelease pv = obs_data_get_obj(prof, "video");
 		OBSDataArrayAutoRelease f = platform_adapters::check(doc, has_secret_.count(pid) > 0, same,
-								     static_cast<int>(num(pv, "fps", 60)));
+								     rounded_fps(pv));
 		result = obs_data_create();
 		obs_data_set_array(result, "findings", f);
 		return true;

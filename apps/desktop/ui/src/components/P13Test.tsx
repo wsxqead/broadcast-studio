@@ -125,10 +125,10 @@ export function P13Test({ mode }: { mode: number }) {
       add('video.check 16:9 -> 16:9 downscale: no mismatch, extra_scale info', !codes(r.findings).includes('aspect_mismatch') && codes(r.findings).includes('extra_scale'));
       r = await vcheck({ baseWidth: 1921, baseHeight: 1080, fps: 30 });
       add('video.check odd pixel -> size_odd error', r.findings.some((f) => f.code === 'size_odd' && f.level === 'error'));
-      r = await vcheck({ baseWidth: 8192, baseHeight: 4320, fps: 30 });
+      r = await vcheck({ baseWidth: 16384, baseHeight: 8640, fps: 30 });
       add('video.check 8K -> size_range error', codes(r.findings).includes('size_range'));
-      r = await vcheck({ baseWidth: 4096, baseHeight: 4096, fps: 30 });
-      add('video.check 4096x4096 -> size_pixels error', codes(r.findings).includes('size_pixels'));
+      r = await vcheck({ baseWidth: 8192, baseHeight: 8192, fps: 30 });
+      add('video.check 8192x8192 -> size_pixels error', codes(r.findings).includes('size_pixels'));
       r = await vcheck({ baseWidth: 3840, baseHeight: 2160, fps: 60, encoder: 'x264', outputWidth: 3840, outputHeight: 2160 });
       add('video.check 4K60 x264 -> x264_heavy + load_high estimate warnings', codes(r.findings).includes('x264_heavy') && codes(r.findings).includes('load_high'));
 
@@ -139,10 +139,10 @@ export function P13Test({ mode }: { mode: number }) {
       const baseSecrets = c.secrets.length;
       const upd = (video: Record<string, unknown>) => req('config.update', { kind: 'profile', id: active, data: { video } });
       await refused('profile 1081 wide refused', 'config.update', { kind: 'profile', id: active, data: { video: { baseWidth: 1081 } } }, 'invalid');
-      await refused('profile 8192 wide refused', 'config.update', { kind: 'profile', id: active, data: { video: { baseWidth: 8192 } } }, 'invalid');
-      await refused('profile 4096x4096 (pixel cap) refused', 'config.update', { kind: 'profile', id: active, data: { video: { baseWidth: 4096, baseHeight: 4096 } } }, 'invalid');
+      await refused('profile 16384 wide refused', 'config.update', { kind: 'profile', id: active, data: { video: { baseWidth: 16384 } } }, 'invalid');
+      await refused('profile 8192x8192 (pixel cap) refused', 'config.update', { kind: 'profile', id: active, data: { video: { baseWidth: 8192, baseHeight: 8192 } } }, 'invalid');
       await refused('output width without height refused', 'config.update', { kind: 'profile', id: active, data: { video: { outputWidth: 1280 } } }, 'invalid');
-      await refused('fps 45 refused', 'config.update', { kind: 'profile', id: active, data: { video: { fps: 45 } } }, 'invalid');
+      await refused('fps 241 refused', 'config.update', { kind: 'profile', id: active, data: { video: { fps: 241 } } }, 'invalid');
       const probe = await create(active, 'P13 probe', 'custom-rtmp', 'rtmp://127.0.0.1:1936/live');
       await refused('destination 1081 wide refused', 'config.update', { kind: 'streamPreset', id: probe, data: { video: { width: 1081 } } }, 'invalid');
       await refused('destination encoderMode bogus refused', 'config.update', { kind: 'streamPreset', id: probe, data: { video: { encoderMode: 'bogus' } } }, 'invalid');

@@ -9,6 +9,7 @@
 #include "protocol.hpp"
 #include "trusted_keys.hpp"
 
+#include <sstream>
 #include <obs.h>
 
 #include <algorithm>
@@ -921,28 +922,48 @@ void DesktopApp::run_file_command()
 			continue;
 		}
 		if (pf.cmd == "recording.remuxPick") {
-			std::wstring picked = options_.dialog_file;
-			if (picked.empty()) {
-				wchar_t buf[MAX_PATH] = L"";
+			// One file or many (REC-10); test automation joins them with '|', which no file name has.
+			std::vector<std::wstring> picked;
+			if (!options_.dialog_file.empty()) {
+				std::wstringstream list(options_.dialog_file);
+				for (std::wstring one; std::getline(list, one, L'|');)
+					picked.push_back(one);
+			} else {
+				std::vector<wchar_t> buf(64 * 1024, L'\0');
 				OPENFILENAMEW ofn = {sizeof(ofn)};
 				ofn.hwndOwner = hwnd_;
 				ofn.lpstrFilter = L"Video (*.mkv;*.flv;*.ts;*.mov)\0*.mkv;*.flv;*.ts;*.mov\0";
-				ofn.lpstrFile = buf;
-				ofn.nMaxFile = MAX_PATH;
-				ofn.Flags = OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST;
+				ofn.lpstrFile = buf.data();
+				ofn.nMaxFile = static_cast<DWORD>(buf.size());
+				ofn.Flags = OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
 				if (!GetOpenFileNameW(&ofn)) {
 					send_to(pf.panel, protocol::make_error(pf.id, {"rejected", "cancelled|"}));
 					continue;
 				}
-				picked = buf;
+				// One choice: the full path. Several: the folder, then each name, each ending in NUL.
+				const std::wstring first = buf.data();
+				for (const wchar_t *n = buf.data() + first.size() + 1; *n; n += wcslen(n) + 1)
+					picked.push_back(first + L"\\" + n);
+				if (picked.empty())
+					picked.push_back(first);
 			}
 			protocol::Error err;
-			if (engine_ && engine_->remux_file(picked, err)) {
-				OBSDataAutoRelease r = obs_data_create();
-				send_to(pf.panel, protocol::make_response(pf.id, r.Get()));
-			} else {
-				send_to(pf.panel, protocol::make_error(pf.id, err));
+			long long queued = 0;
+			for (const auto &file : picked) {
+				protocol::Error one;
+				if (engine_ && engine_->remux_file(file, one))
+					++queued;
+				else
+					err = one;
 			}
+			if (queued == 0) {
+				send_to(pf.panel, protocol::make_error(pf.id, err));
+				continue;
+			}
+			OBSDataAutoRelease r = obs_data_create();
+			obs_data_set_int(r, "queued", queued);
+			obs_data_set_int(r, "refused", static_cast<long long>(picked.size()) - queued);
+			send_to(pf.panel, protocol::make_response(pf.id, r.Get()));
 			continue;
 		}
 		const bool is_report = pf.cmd == "diag.export";

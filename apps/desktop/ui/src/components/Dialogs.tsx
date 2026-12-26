@@ -1,3 +1,4 @@
+import { formatFps } from '../app/videoFormat';
 import { EnvironmentFields } from './RecordingSettings';
 import { useState } from 'react';
 import { useApp } from '../app/context';
@@ -80,7 +81,7 @@ export function SettingsDialog({
         )}
         {tab === 'video' && (
           <>
-            <p className="mono small">{v ? `${v.baseWidth}×${v.baseHeight} @ ${v.fps} fps · ${state.capabilities?.videoEncoder ?? ''}` : '-'}</p>
+            <p className="mono small">{v ? `${v.baseWidth}×${v.baseHeight} @ ${formatFps(v.fps)} fps · ${state.capabilities?.videoEncoder ?? ''}` : '-'}</p>
             <p className="small muted">{t('settings.videoHint')}</p>
             {link(t('settings.openProfile'), () => openConfig('profile', state.config?.activeProfileId))}
           </>

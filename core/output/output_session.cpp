@@ -81,10 +81,20 @@ bool record_format_takes_audio(const std::string &format, const std::string &aud
 		return format == "mkv" || format == "mp4" || format == "fragmented_mp4";
 	if (audio_codec == "flac")
 		return format == "mkv" || format == "mp4";
-	return audio_codec == "pcm" && (format == "mkv" || format == "mov");
+	if (audio_codec == "alac")
+		return format == "mkv" || format == "mp4" || format == "mov";
+	return (audio_codec == "pcm" || audio_codec == "pcm24" || audio_codec == "pcm32f") && (format == "mkv" || format == "mov");
 }
 
 namespace {
+
+// The same rule as platform_adapters::protocol_of (core does not see the app).
+bool is_hls(std::string server)
+{
+	for (char &c : server)
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	return server.find(".m3u8") != std::string::npos;
+}
 
 // libobs stop code -> coarse class (obs-defs.h, 33.0.3). Only what the code itself says.
 std::string error_kind_of(int code)
@@ -210,13 +220,33 @@ bool OutputSession::start()
 		set_state(SessionState::Failed, "unsupported recording format");
 		return false;
 	}
-	auto acquired = encoders_.acquire(destination_.profile, destination_.id,
-					  record || replay ? destination_.extra_audio_tracks : std::vector<size_t>{});
+	auto acquired = encoders_.acquire(destination_.profile, destination_.id, destination_.extra_audio_tracks);
 	if (!acquired) {
 		last_error_ = "encoder create failed";
 		error_kind_ = "encoder";
 		set_state(SessionState::Failed, "encoder create failed");
 		return false;
+	}
+
+	// WHIP simulcast, as OBS builds it: layer i of n has i/n of the size and of the bitrate.
+	std::vector<obs_encoder_t *> layers;
+	const int total = record || replay ? 1 : destination_.simulcast_layers;
+	for (int i = total - 1; i > 0; --i) {
+		EncoderProfile p = destination_.profile;
+		p.width = destination_.profile.width / total * i;
+		p.height = destination_.profile.height / total * i;
+		p.width -= p.width % 2;
+		p.height -= p.height % 2;
+		p.video_bitrate_kbps -= destination_.profile.video_bitrate_kbps / total * (total - i);
+		auto layer = encoders_.acquire(p, layer_user(i), {});
+		if (!layer) {
+			release_encoders();
+			last_error_ = "encoder create failed";
+			error_kind_ = "encoder";
+			set_state(SessionState::Failed, "encoder create failed");
+			return false;
+		}
+		layers.push_back(layer->video);
 	}
 
 	++generation_;
@@ -259,13 +289,13 @@ bool OutputSession::start()
 		OBSOutputAutoRelease output =
 			obs_output_create(replay ? "replay_buffer" : format.output_id, base.c_str(), os, nullptr);
 		rt->output = output.Get();
-	} else if (destination_.server.rfind("http", 0) == 0 || destination_.server.rfind("HTTP", 0) == 0) {
+	} else if (destination_.server.rfind("http", 0) == 0 && !is_hls(destination_.server)) {
 		// WHIP: the key is the bearer token. whip_output takes Opus (the profile asks for it).
 		// The plugin would send the token wherever the server redirects, so it only gets a
 		// local relay address; the relay holds the token and keeps it at the typed origin.
 		rt->whip = std::make_unique<WhipRelay>();
 		if (!rt->whip->start(destination_.server, destination_.key)) {
-			encoders_.release(destination_.id);
+			release_encoders();
 			last_error_ = "output/service create failed";
 			set_state(SessionState::Failed, "output create failed");
 			return false;
@@ -295,14 +325,17 @@ bool OutputSession::start()
 		if (!destination_.bind_ip.empty())
 			obs_data_set_string(network, "bind_ip", destination_.bind_ip.c_str());
 		// SRT: MPEG-TS through ffmpeg; the key is the stream id.
-		const bool srt = destination_.server.rfind("srt://", 0) == 0 || destination_.server.rfind("SRT://", 0) == 0;
-		OBSOutputAutoRelease output =
-			obs_output_create(srt ? "ffmpeg_mpegts_muxer" : "rtmp_output", base.c_str(), network, nullptr);
+		// RIST likewise; an http address here is an HLS upload (WHIP was taken above).
+		const std::string &to = destination_.server;
+		const char *id = to.rfind("srt://", 0) == 0 || to.rfind("rist://", 0) == 0 ? "ffmpeg_mpegts_muxer"
+				 : to.rfind("http", 0) == 0                              ? "ffmpeg_hls_muxer"
+											 : "rtmp_output";
+		OBSOutputAutoRelease output = obs_output_create(id, base.c_str(), network, nullptr);
 		rt->service = service.Get(); // OBSService copy adds a reference; the AutoRelease drops the creation one
 		rt->output = output.Get();
 	}
 	if ((!record && !replay && !rt->service) || !rt->output) {
-		encoders_.release(destination_.id);
+		release_encoders();
 		last_error_ = "output/service create failed";
 		set_state(SessionState::Failed, "output create failed");
 		return false;
@@ -322,6 +355,8 @@ bool OutputSession::start()
 		for (const char *name : kReplaySignals)
 			connect(name);
 	obs_output_set_video_encoder(rt->output, rt->video_encoder);
+	for (size_t i = 0; i < layers.size(); ++i)
+		obs_output_set_video_encoder2(rt->output, layers[i], i + 1);
 	obs_output_set_audio_encoder(rt->output, rt->audio_encoder, 0);
 	for (size_t i = 0; i < rt->extra_audio.size(); ++i)
 		obs_output_set_audio_encoder(rt->output, rt->extra_audio[i], i + 1);
@@ -537,7 +572,7 @@ void OutputSession::try_finalize()
 	// output/service/encoders are released off the main thread.
 	auto rt = std::move(runtime_);
 	releasing_ = true;
-	encoders_.release(destination_.id);
+	release_encoders();
 	streaming_since_ = {};
 	EventQueue *q = &queue_;
 	const std::string dest = destination_.id;
@@ -692,6 +727,18 @@ bool OutputSession::split_now()
 }
 
 // Chapter markers exist in the hybrid MP4/MOV writers only.
+std::string OutputSession::layer_user(int layer) const
+{
+	return destination_.id + "#" + std::to_string(layer);
+}
+
+void OutputSession::release_encoders()
+{
+	encoders_.release(destination_.id);
+	for (int i = 1; i < destination_.simulcast_layers; ++i)
+		encoders_.release(layer_user(i));
+}
+
 bool OutputSession::add_chapter(const std::string &name)
 {
 	if (!runtime_ || destination_.kind != "record" || state_ != SessionState::Streaming ||

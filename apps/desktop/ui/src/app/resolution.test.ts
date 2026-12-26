@@ -4,7 +4,7 @@ import { PRESETS, describeSize, fitInside, keepAspect, orientation, presetsFor, 
 describe('resolution helpers', () => {
   it('every preset is valid for a canvas and keeps its ratio', () => {
     for (const p of PRESETS) {
-      expect(sizeProblem(p.width, p.height, true), p.id).toBeNull();
+      expect(sizeProblem(p.width, p.height, true), p.id).toBeNull(); // canvas limits (8K)
       expect(ratioOf(p.width, p.height), p.id).toBe(p.ratio);
     }
   });
@@ -25,7 +25,10 @@ describe('resolution helpers', () => {
   });
   it('flags invalid sizes like the host does', () => {
     expect(sizeProblem(1081, 1920, true)).toBe('odd');
-    expect(sizeProblem(8192, 4320, true)).toBe('range');
+    expect(sizeProblem(8192, 4320, true)).toBeNull();
+    expect(sizeProblem(16384, 8640, true)).toBe('range');
+    expect(sizeProblem(7680, 4320, false)).toBe('range');
+    expect(sizeProblem(7680, 4320, false, true)).toBeNull();
     expect(sizeProblem(4096, 4096, false)).toBe('pixels');
     expect(sizeProblem(100, 100, false)).toBe('range');
     expect(sizeProblem(1080, 1920, true)).toBeNull();

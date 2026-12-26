@@ -150,28 +150,55 @@ long ObsRuntime::shutdown()
 	return remaining;
 }
 
+namespace {
+
+video_format video_format_of(const std::string &name)
+{
+	return name == "I420"   ? VIDEO_FORMAT_I420
+	       : name == "I444" ? VIDEO_FORMAT_I444
+	       : name == "P010" ? VIDEO_FORMAT_P010
+	       : name == "I010" ? VIDEO_FORMAT_I010
+	       : name == "P216" ? VIDEO_FORMAT_P216
+	       : name == "P416" ? VIDEO_FORMAT_P416
+	       : name == "BGRA" ? VIDEO_FORMAT_BGRA
+				: VIDEO_FORMAT_NV12;
+}
+
+} // namespace
+
 bool ObsRuntime::reset_video(const VideoSettings &video)
 {
 	obs_video_info ovi = {};
 	ovi.graphics_module = graphics_module_.c_str();
 	ovi.fps_num = video.fps;
-	ovi.fps_den = 1;
+	ovi.fps_den = video.fps_den ? video.fps_den : 1;
 	ovi.base_width = video.base_width;
 	ovi.base_height = video.base_height;
 	ovi.output_width = video.output_width;
 	ovi.output_height = video.output_height;
-	ovi.output_format = VIDEO_FORMAT_NV12;
+	ovi.output_format = video_format_of(video.color_format);
 	ovi.adapter = 0;
 	ovi.gpu_conversion = true;
-	ovi.colorspace = VIDEO_CS_709;
-	ovi.range = VIDEO_RANGE_PARTIAL;
-	ovi.scale_type = OBS_SCALE_BICUBIC;
+	ovi.colorspace = video.color_space == "sRGB"     ? VIDEO_CS_SRGB
+			 : video.color_space == "601"    ? VIDEO_CS_601
+			 : video.color_space == "2100PQ" ? VIDEO_CS_2100_PQ
+			 : video.color_space == "2100HLG" ? VIDEO_CS_2100_HLG
+							  : VIDEO_CS_709;
+	// RGB output has no limited range.
+	ovi.range = video.color_range == "full" || video.color_format == "BGRA" ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL;
+	ovi.scale_type = video.scale_filter == "bilinear"  ? OBS_SCALE_BILINEAR
+			 : video.scale_filter == "lanczos" ? OBS_SCALE_LANCZOS
+			 : video.scale_filter == "area"    ? OBS_SCALE_AREA
+							   : OBS_SCALE_BICUBIC;
 	const int video_result = obs_reset_video(&ovi);
 	if (video_result != OBS_VIDEO_SUCCESS) {
 		host_log::error("obs_reset_video failed: %d", video_result);
 		return false;
 	}
-	host_log::info("obs_reset_video ok: base %ux%u output %ux%u fps %u", video.base_width, video.base_height,
-		       video.output_width, video.output_height, video.fps);
+	obs_set_video_levels(static_cast<float>(video.sdr_white), static_cast<float>(video.hdr_peak));
+	host_log::info("obs_reset_video ok: base %ux%u output %ux%u fps %u/%u color %s %s %s scale %s", video.base_width,
+		       video.base_height, video.output_width, video.output_height, video.fps, ovi.fps_den,
+		       video.color_format.c_str(), video.color_space.c_str(), video.color_range.c_str(),
+		       video.scale_filter.c_str());
 	return true;
 }

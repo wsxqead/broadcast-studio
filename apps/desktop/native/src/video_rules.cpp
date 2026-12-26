@@ -26,16 +26,52 @@ std::string dims(long long w, long long h)
 
 } // namespace
 
-std::string size_problem(long long w, long long h, bool canvas)
+std::string size_problem(long long w, long long h, bool canvas, bool profile)
 {
 	const long long lo = canvas ? kCanvasMinDim : kOutputMinDim;
-	if (w < lo || h < lo || w > kMaxDim || h > kMaxDim)
+	const long long hi = profile ? kProfileMaxDim : kMaxDim;
+	if (w < lo || h < lo || w > hi || h > hi)
 		return "size_range";
 	if (w % 2 || h % 2)
 		return "size_odd";
-	if (w * h > kMaxPixels)
+	if (w * h > (profile ? kProfileMaxPixels : kMaxPixels))
 		return "size_pixels";
 	return "";
+}
+
+bool color_format_known(const std::string &v)
+{
+	return v == "NV12" || v == "I420" || v == "I444" || v == "P010" || v == "I010" || v == "P216" || v == "P416" || v == "BGRA";
+}
+
+bool color_space_known(const std::string &v)
+{
+	return v == "sRGB" || v == "709" || v == "601" || v == "2100PQ" || v == "2100HLG";
+}
+
+bool high_depth(const std::string &format)
+{
+	return format == "P010" || format == "I010" || format == "P216" || format == "P416";
+}
+
+bool hdr(const std::string &space)
+{
+	return space == "2100PQ" || space == "2100HLG";
+}
+
+bool color_conflict(const std::string &format, const std::string &space)
+{
+	return hdr(space) && !high_depth(format);
+}
+
+bool needs_high_depth_encoder(const std::string &format, const std::string &space)
+{
+	return high_depth(format) || hdr(space);
+}
+
+bool fps_valid(long long num, long long den)
+{
+	return den >= 1 && den <= 1001 && num >= den && num <= 240 * den;
 }
 
 const char *orientation(long long w, long long h)
@@ -69,9 +105,9 @@ obs_data_array_t *check(long long bw, long long bh, long long ow, long long oh, 
 		ow = bw;
 		oh = bh;
 	}
-	if (const std::string p = size_problem(bw, bh, true); !p.empty())
+	if (const std::string p = size_problem(bw, bh, true, true); !p.empty())
 		add(out, "error", p.c_str(), "canvas", dims(bw, bh));
-	if (const std::string p = size_problem(ow, oh, false); !p.empty())
+	if (const std::string p = size_problem(ow, oh, false, true); !p.empty())
 		add(out, "error", p.c_str(), "output", dims(ow, oh));
 	if (std::string(orientation(bw, bh)) != "landscape")
 		add(out, "info", orientation(bw, bh), ratio_text(bw, bh));
@@ -107,7 +143,15 @@ int self_test()
 	check_that(size_problem(2160, 3840, false).empty(), "2160x3840 output ok");
 	check_that(size_problem(3440, 1440, true).empty(), "3440x1440 ultrawide ok");
 	check_that(size_problem(1081, 1920, true) == "size_odd", "odd rejected");
-	check_that(size_problem(8192, 4320, true) == "size_range", "too big rejected");
+	check_that(size_problem(8192, 4320, true) == "size_range", "too big for an encoder rejected");
+	check_that(size_problem(7680, 4320, true, true).empty(), "8K canvas ok");
+	check_that(size_problem(16384, 8640, true, true) == "size_range", "beyond 8K rejected");
+	check_that(size_problem(8192, 8192, false, true) == "size_pixels", "profile pixel cap");
+	check_that(fps_valid(30000, 1001) && fps_valid(60000, 1001) && fps_valid(144, 1) && fps_valid(240, 1), "fps ok");
+	check_that(!fps_valid(241, 1) && !fps_valid(0, 1) && !fps_valid(30, 0) && !fps_valid(30, 1002), "fps rejected");
+	check_that(color_conflict("NV12", "2100PQ") && !color_conflict("P010", "2100HLG") && !color_conflict("NV12", "601"),
+		   "hdr needs a 10-bit format");
+	check_that(needs_high_depth_encoder("P010", "709") && !needs_high_depth_encoder("I444", "709"), "encoder depth");
 	check_that(size_problem(4096, 4096, false) == "size_pixels", "pixel cap rejected");
 	check_that(size_problem(100, 100, false) == "size_range", "too small rejected");
 	check_that(std::string(orientation(1080, 1920)) == "portrait", "portrait");

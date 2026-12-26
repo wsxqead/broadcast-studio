@@ -40,14 +40,14 @@
 | OUT-06 | 대상별 개별 시작·정지·장애 격리 | 개선 | 30§9.2 개별 정지·재연결(집 PC 기록) | OBS 내부 제약 D-32~34(정지 최대 약 30초 등) |
 | OUT-07 | 자동 재연결 (설정: 재시도 간격·최대 횟수) | 동등 | 40§9 p13Test=3, 30§9.2(집 PC 기록) | 간격 1~30초, 최대 100회(OBS보다 범위 좁음). 로컬 서버 중지로만 확인 |
 | OUT-08 | 방송 지연 Stream Delay (libobs obs-output-delay.c, Advanced 설정) | 동등 | **회사 PC 2026-12-22 WP2** recording.mjs 17/17: 지연 8초 송출이 약 10.5초 뒤 서버 도달, 두 번째 정지로 즉시 중단, 지연 중 종료 2초 | 0~1800초. 재연결 시 지연 보존 옵션의 동작은 미확인 |
-| OUT-09 | 네트워크 옵션: IP 바인드, IP 버전, 새 소켓 루프, 저지연 모드, TCP pacing (Advanced > Network) | 부분 지원 | **회사 PC 2026-12-24** features.mjs: 채널별 저지연 모드를 켠 로컬 송출 | 새 소켓 루프·저지연 모드·IP 버전·송출에 쓸 내 IP. TCP pacing 없음. IPv6 경로는 미확인 |
+| OUT-09 | 네트워크 옵션: IP 바인드, IP 버전, 새 소켓 루프, 저지연 모드, TCP pacing (Advanced > Network) | 동등 | **회사 PC 2026-12-27** stream-more.mjs: `[::1]` RTMP 서버 수신 | 새 소켓 루프·저지연 모드(OBS 화면의 TCP pacing)·IP 버전·송출에 쓸 내 IP |
 | OUT-10 | 혼잡 시 동적 비트레이트 (rtmp_output `dyn_bitrate`) | 미검증 | **회사 PC 2026-12-24** features.mjs: 옵션을 켠 송출만 확인 | 별도 인코더 채널에서만 켤 수 있음. 혼잡 상황의 비트레이트 감소는 재현하지 않음 |
 | OUT-11 | 스트림 인증(사용자명·암호) (`rtmp_custom` use_auth) | 부분 지원 | - | 직접 입력 채널의 계정 이름·비밀번호(자격 증명 저장소). RTMP 계정 인증 서버로는 미확인, SRT 암호는 확인 |
-| OUT-12 | SRT·RIST·HLS·MPEG-TS 송출 (obs-ffmpeg `ffmpeg_mpegts_muxer`, `ffmpeg_hls_muxer`) | 부분 지원 | - | SRT(MPEG-TS, H.264·HEVC, 암호)를 직접 입력 채널에서 지원. 로컬 서버로 확인. RIST·HLS 송출 없음 |
-| OUT-13 | WHIP(WebRTC) 송출·시뮬캐스트 (obs-webrtc) | 부분 지원 | - | WHIP(H.264·Opus, Bearer 토큰)을 직접 입력 채널에서 지원. 로컬 서버로 확인. 시뮬캐스트 없음 |
+| OUT-12 | SRT·RIST·HLS·MPEG-TS 송출 (obs-ffmpeg `ffmpeg_mpegts_muxer`, `ffmpeg_hls_muxer`) | 미검증 | **회사 PC 2026-12-27** stream-more.mjs: HLS PUT 업로드·구간 파일 확인, RIST는 UDP 송출만 | SRT·HLS·RIST를 직접 입력 채널에서 지원. **RIST 수신 서버와 실제 HLS 서비스(YouTube)는 미확인** |
+| OUT-13 | WHIP(WebRTC) 송출·시뮬캐스트 (obs-webrtc) | 미검증 | **회사 PC 2026-12-27** stream-more.mjs: WHIP offer의 simulcast 3층 | WHIP(H.264·Opus, Bearer 토큰)과 simulcast 1~4층. **층을 받아들이는 서버와의 송출은 미확인** |
 | OUT-14 | Enhanced RTMP(HEVC·AV1 송출) | 부분 지원 | - | HEVC 송출은 로컬 서버로 확인. AV1·YouTube 실제 송출은 미확인. 직접 입력 서버·YouTube만 허용 |
 | OUT-15 | Multitrack Video(Twitch 향상 방송)·추가 캔버스 (utility/MultitrackVideoOutput) | 부분 지원 | **회사 PC 2026-12-25** vertical.mjs·portrait-scene.mjs | 세로 전용 장면(9:16, 가로 장면과 짝, 편집 중에도 Program 불변)과 채우기·맞추기. 세로 장면 사이 전환은 컷. Twitch Multitrack 없음 |
-| OUT-16 | Twitch VOD 별도 오디오 트랙 | 미지원 | - | 대상별 트랙 1개 선택만 |
+| OUT-16 | Twitch VOD 별도 오디오 트랙 | 미검증 | **회사 PC 2026-12-27** stream-more.mjs: 로컬 RTMP 서버가 오디오 2트랙 수신 | Twitch·직접 입력 채널의 VOD 트랙. **실제 Twitch VOD는 미확인**(외부 송출 승인 필요) |
 | OUT-17 | 대역폭 테스트 모드 | 미지원 | - | 없음 |
 | OUT-18 | 방송 전 설정 검사(사전 점검) | 개선 | 40§9 p13Test 59/59(집 PC 기록) | 설정 기반 **추정**이며 서버 접속·속도 측정 없음 |
 | OUT-19 | 송출 시작·정지 전 확인, 송출 시 자동 녹화/리플레이 (General 설정) | 동등 | - | 송출 시작·정지 전 확인, 송출과 함께 녹화·리플레이 시작(자동 시작한 녹화는 송출 종료 때 정지) |
@@ -66,8 +66,8 @@
 | REC-06 | 녹화·송출 인코더 공유 / 녹화 전용 인코더 | 동등 | 29§7, 30§9.2(집 PC 기록); 43§5 | 공유 녹화를 송출 중 시작하면 다음 키프레임부터 기록 |
 | REC-07 | 자동 파일 분할·수동 분할 (`ffmpeg_muxer`/mp4 `split_file`) | 동등 | **회사 PC 2026-12-22 WP2** recording.mjs 17/17: 수동 분할 2파일, 크기 3 MB 자동 분할 | 시간 기준 분할은 실행 미확인 |
 | REC-08 | 녹화 일시정지·재개 (obs_output_pause) | 동등 | **회사 PC 2026-12-22 WP2** recording.mjs 17/17: 일시정지 구간이 파일에서 빠짐, 송출은 계속; ui.mjs 버튼 확인 | 송출 중 일시정지는 "녹화에 인코더를 따로 사용"을 켜야 함(기본은 설정이 같으면 공유). 프레임 속도를 나눈 x264·AV1 소프트웨어 등 텍스처를 받지 않는 인코더는 일시정지를 막음(45§1.18) |
-| REC-09 | 녹화 챕터 마커 (하이브리드 MP4 add_chapter) | 부분 지원 | **회사 PC 2026-12-24** record-formats.mjs: MP4 챕터 확인 | 버튼·WebSocket·프런트엔드 API. 단축키 없음, 하이브리드 MP4/MOV만 |
-| REC-10 | Remux(MKV→MP4) 및 자동 Remux (dialogs/OBSRemux) | 부분 지원 | **회사 PC 2026-12-22 WP2** recording.mjs 17/17: 자동·수동 MP4 변환, 원본 보존, 이름 충돌 새 이름 | 녹화 폴더 목록의 파일과 대화상자로 고른 임의 파일. 일괄 변환 없음 |
+| REC-09 | 녹화 챕터 마커 (하이브리드 MP4 add_chapter) | 동등 | **회사 PC 2026-12-27** record-formats.mjs: MP4 챕터(기존 시험) | 버튼·단축키·WebSocket·프런트엔드 API, 하이브리드 MP4/MOV(OBS와 동일). 실제 키 입력은 미확인 |
+| REC-10 | Remux(MKV→MP4) 및 자동 Remux (dialogs/OBSRemux) | 동등 | **회사 PC 2026-12-27** remux-batch.mjs 5/5: 여러 파일 선택 변환 | 녹화 폴더 목록의 파일, 대화상자에서 여러 파일 선택, 자동 변환 |
 | REC-11 | Custom FFmpeg 출력(녹화·URL) (`ffmpeg_output`) | 부분 지원 | **회사 PC 2026-12-25** custom-output.mjs 22/22: 파일(MKV·HLS·WebM)·SRT(로컬), 거부·덮어쓰기 방지·비밀 마스킹 | 셸 명령 없음. 정해진 컨테이너·주소 방식만, 파일·프로그램을 가리키는 옵션 거부, 비밀은 `{key}`로만 |
 | REC-12 | 녹화 폴더·파일 이름 형식·덮어쓰기 방지·디스크 검사 | 부분 지원 | 29§7 폴더 검사·이름 충돌 ` (2)`(집 PC 기록) | 서식 `%Y%m%d%H%M%S`만, 공백 없는 이름 옵션·하위 폴더 없음 |
 | REC-13 | 녹화 파일 목록·열기 (File > Show Recordings) | 부분 지원 | 30§11 p16Test 17/17(집 PC 기록) | 열기·탐색기 표시 성공 경로는 사람 확인 필요. 최근 30개 |
@@ -83,9 +83,9 @@
 | ENC-05 | NVENC AV1 | 미검증 | 29§8, 43§5: RTX 3050 미지원(등록 안 됨) / **회사 PC 2026-12-22**: RTX 3050은 AV1 인코딩 미지원(하드웨어 한계), 선택 시 거부 확인 | **하드웨어 제약**(제품 결함 아님). 녹화 목록·거부 처리만 구현, 지원 GPU 필요 |
 | ENC-06 | Intel QSV H.264/HEVC/AV1 (obs-qsv11) | 미검증 | **회사 PC WP2 후속**: 등록된 인코더만 선택지에 표시하는 구조 구현 | **하드웨어 제약**: 이 PC에 Intel GPU 없음. 실제 인코딩 미확인 |
 | ENC-07 | AMD AMF H.264/HEVC/AV1 (obs-ffmpeg) | 미검증 | **회사 PC WP2 후속**: 등록된 인코더만 선택지에 표시하는 구조 구현 | **하드웨어 제약**: 이 PC에 AMD GPU 없음. 실제 인코딩 미확인 |
-| ENC-08 | 소프트웨어 AV1(SVT-AV1·AOM), OpenH264 (`ffmpeg_svt_av1`, `ffmpeg_aom_av1`) | 부분 지원 | 12(Phase 1 로그) 등록 확인(집 PC 기록) | 녹화·Enhanced RTMP에서 SVT-AV1·AOM AV1 선택. OpenH264 없음. SVT-AV1 녹화만 확인 |
+| ENC-08 | 소프트웨어 AV1(SVT-AV1·AOM), OpenH264 (`ffmpeg_svt_av1`, `ffmpeg_aom_av1`) | 부분 지원 | **회사 PC 2026-12-27** record-codecs.mjs: SVT-AV1·AOM 녹화 | SVT-AV1·AOM AV1. **OpenH264 없음**(라이브러리 내려받기 승인 필요) |
 | ENC-09 | AAC (`ffmpeg_aac`) 및 비트레이트 | 동등 | 29§7, 43§5 | 설정은 비트레이트만 |
-| ENC-10 | 그 외 오디오 코덱(Opus·FLAC·ALAC·PCM) 및 CoreAudio AAC·libfdk | 부분 지원 | - | 녹화의 Opus·FLAC·PCM(16비트). ALAC·CoreAudio·libfdk 없음. 송출은 AAC |
+| ENC-10 | 그 외 오디오 코덱(Opus·FLAC·ALAC·PCM) 및 CoreAudio AAC·libfdk | 부분 지원 | **회사 PC 2026-12-27** record-codecs.mjs 14/14 | 녹화의 Opus·FLAC·ALAC·PCM 16/24/32float. **CoreAudio·libfdk 없음**(설치·라이선스 승인 필요). 송출은 AAC |
 | ENC-11 | 출력별 해상도 재조정(Rescale)·FPS 분주·GPU 스케일 | 동등 | 20§3, 19§4, 40§9 720×1280 서버 수신(집 PC 기록) | 출력 해상도·FPS 분주·GPU 축소 필터(bicubic·bilinear·lanczos·area) |
 | ENC-12 | 대상 간 인코더 공유/독립 | 개선 | 20§3, 29§7(집 PC 기록) | NVENC 동시 세션 한도는 GPU마다 다름(이 PC 미측정) |
 
@@ -232,9 +232,9 @@
 | HK-01 | 프로그램 내·전역 단축키: 송출·녹화·장면·음소거·미리보기·스튜디오 (17동작) | 부분 지원 | 30§8 등록·해제, 30§9.4 충돌(집 PC 기록); 실제 전역 키 입력 미검증 | 최대 64개, Ctrl/Alt 또는 F키 필요, 방향키 등 지정 불가 |
 | HK-02 | 그 밖의 OBS 단축키(소스 표시·필터·미디어·장면별·리플레이·일시정지·전환 등) | 부분 지원 | **회사 PC 2026-12-22 WP2** recording.mjs 17/17: 일시정지·재개·분할·리플레이 3종 동작 등록; sources.mjs 미디어 단축키 등록 | 소스 표시·필터·챕터·스크린샷·PTT까지 추가. 장면 안 항목별·플러그인 단축키는 없음 |
 | HK-03 | 포커스에 따른 단축키 동작 설정 | 미지원 | - | 고정 정책 |
-| ADV-01 | 캔버스·출력 해상도 설정 (Video) | 부분 지원 | 40§9 p13Test(집 PC 기록) | 각 변 4096·총 화소 4096×2160 이하, 출력 축소 필터 bicubic 고정 |
-| ADV-02 | FPS: 공통·정수·분수 값 | 부분 지원 | 40§7(집 PC 기록) | 24/25/30/50/60만. 29.97·59.94·120·144 없음 |
-| ADV-03 | 색 형식·색 공간·범위·HDR (P010, 2100 PQ/HLG, 흰색 레벨) | 미지원 | obs_runtime.cpp NV12·709 고정 | 설정 없음 |
+| ADV-01 | 캔버스·출력 해상도 설정 (Video) | 동등 | **회사 PC 2026-12-27** video-settings.mjs: 8K 캔버스·축소 필터 | 캔버스·출력 8192×4320까지, 축소 필터 4종. 채널 인코딩 크기는 4096×2160 이하 |
+| ADV-02 | FPS: 공통·정수·분수 값 | 동등 | **회사 PC 2026-12-27** video-settings.mjs: 29.97·59.94·144 녹화 확인 | 공통 값·정수·분수, 1~240 fps |
+| ADV-03 | 색 형식·색 공간·범위·HDR (P010, 2100 PQ/HLG, 흰색 레벨) | 미검증 | **회사 PC 2026-12-27** video-settings.mjs: 601·sRGB·full·I444·RGB, P010 PQ/HLG 10비트 태그 | 색 형식 8종·색 공간 5종·범위·HDR 레벨. **HDR 화면 표시(미리보기·프로젝터)와 P216·P416·I010은 미확인** |
 | ADV-04 | 렌더러·GPU 어댑터 선택 | 미지원 | - | D3D11·기본 어댑터 |
 | ADV-05 | 프로세스 우선순위 | 미지원 | - | 없음 |
 | ADV-06 | 창 캡처에서 OBS 창 숨기기 | 미지원 | - | 없음 |

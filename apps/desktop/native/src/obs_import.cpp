@@ -1,4 +1,5 @@
 #include "obs_import.hpp"
+#include "video_rules.hpp"
 #include "source_filters.hpp"
 
 #include "host_log.hpp"
@@ -1098,34 +1099,31 @@ std::string convert_pattern(const std::string &obs_pattern, bool &changed)
 	return out;
 }
 
-int map_fps(const Ini &ini, bool &partial)
+// OBS keeps the rate as a common name, a whole number or a fraction; the profile keeps it exactly.
+std::pair<long long, long long> map_fps(const Ini &ini, bool &partial)
 {
 	const std::string type = ini_get(ini, "Video", "FPSType", "0");
-	double fps = 30;
+	long long n = 30, d = 1;
 	if (type == "1") {
-		fps = static_cast<double>(to_int(ini_get(ini, "Video", "FPSInt", "30"), 30));
+		n = to_int(ini_get(ini, "Video", "FPSInt", "30"), 30);
 	} else if (type == "2") {
-		const double n = static_cast<double>(to_int(ini_get(ini, "Video", "FPSNum", "30"), 30));
-		const double d = static_cast<double>(std::max<long long>(1, to_int(ini_get(ini, "Video", "FPSDen", "1"), 1)));
-		fps = n / d;
+		n = to_int(ini_get(ini, "Video", "FPSNum", "30"), 30);
+		d = to_int(ini_get(ini, "Video", "FPSDen", "1"), 1);
 	} else {
 		const std::string c = ini_get(ini, "Video", "FPSCommon", "30");
-		try {
-			fps = std::stod(c);
-		} catch (...) {
-			fps = 30;
-		}
+		if (c == "29.97")
+			n = 30000, d = 1001;
+		else if (c == "59.94")
+			n = 60000, d = 1001;
+		else if (c == "24 NTSC")
+			n = 24000, d = 1001;
+		else
+			n = to_int(c.substr(0, c.find(' ')), 30); // "25 PAL" -> 25
 	}
-	static const int allowed[] = {24, 25, 30, 50, 60};
-	int best = 30;
-	double diff = 1e9;
-	for (int a : allowed)
-		if (std::fabs(a - fps) < diff) {
-			diff = std::fabs(a - fps);
-			best = a;
-		}
-	partial = diff > 1e-6; // 29.97 -> 30, 59.94 -> 60, 48 -> 50 ...
-	return best;
+	partial = !video_rules::fps_valid(n, d);
+	if (partial)
+		n = 30, d = 1;
+	return {n, d};
 }
 
 } // namespace
@@ -1144,14 +1142,31 @@ bool convert_profile(const Ini &ini, const std::string &fallback_name, obs_data_
 	const int bw = even(to_int(ini_get(ini, "Video", "BaseCX", "1920"), 1920), 320, 3840);
 	const int bh = even(to_int(ini_get(ini, "Video", "BaseCY", "1080"), 1080), 240, 2160);
 	bool fps_partial = false;
-	const int fps = map_fps(ini, fps_partial);
+	const auto [fps, fps_den] = map_fps(ini, fps_partial);
 	OBSDataAutoRelease video = obs_data_create();
 	obs_data_set_int(video, "baseWidth", bw);
 	obs_data_set_int(video, "baseHeight", bh);
 	obs_data_set_int(video, "fps", fps);
+	if (fps_den != 1)
+		obs_data_set_int(video, "fpsDen", fps_den);
+	{
+		const std::string format = ini_get(ini, "Video", "ColorFormat", "NV12");
+		const std::string space = ini_get(ini, "Video", "ColorSpace", "709");
+		if (video_rules::color_format_known(format) && video_rules::color_space_known(space) &&
+		    !video_rules::color_conflict(format, space)) {
+			obs_data_set_string(video, "colorFormat", format.c_str());
+			obs_data_set_string(video, "colorSpace", space.c_str());
+		}
+		if (ini_get(ini, "Video", "ColorRange", "Partial") == "Full")
+			obs_data_set_string(video, "colorRange", "full");
+		const std::string scale = ini_get(ini, "Video", "ScaleType", "bicubic");
+		if (scale == "bilinear" || scale == "lanczos" || scale == "area")
+			obs_data_set_string(video, "scaleFilter", scale.c_str());
+	}
 	out.video = video.Get();
 	obs_data_addref(video);
-	rep.add("video", fps_partial ? "partial" : "ok", std::to_string(bw) + "x" + std::to_string(bh) + " @" + std::to_string(fps),
+	rep.add("video", fps_partial ? "partial" : "ok", std::to_string(bw) + "x" + std::to_string(bh) + " @" + std::to_string(fps) +
+			(fps_den != 1 ? "/" + std::to_string(fps_den) : ""),
 		fps_partial ? "fps_rounded" : "");
 	const int ow = even(to_int(ini_get(ini, "Video", "OutputCX", std::to_string(bw)), bw), 256, 3840);
 	const int oh = even(to_int(ini_get(ini, "Video", "OutputCY", std::to_string(bh)), bh), 144, 2160);
@@ -1539,7 +1554,9 @@ int self_test()
 	Result pr;
 	convert_profile(ini, "fallback", se, nullptr, sv, caps, g, true, pr);
 	OBSDataAutoRelease v = obs_data_get_obj(pr.video, "x");
-	check(obs_data_get_int(pr.video, "fps") == 60 && obs_data_get_int(pr.video, "baseWidth") == 1920, "video 59.94 -> 60 (partial)");
+	check(obs_data_get_int(pr.video, "fps") == 60000 && obs_data_get_int(pr.video, "fpsDen") == 1001 &&
+		      obs_data_get_int(pr.video, "baseWidth") == 1920,
+	      "video 59.94 kept as 60000/1001");
 	OBSDataAutoRelease sver = obs_data_get_obj(pr.stream, "video");
 	check(str(sver, "encoder") == "x264" && obs_data_get_int(sver, "bitrateKbps") == 6000 && obs_data_get_int(sver, "width") == 1280,
 	      "HEVC stream encoder falls back to x264 (reported), bitrate and output size taken");

@@ -32,6 +32,14 @@ try {
     ['mp4', 'nvenc', 'flac', 'flac,h264'],
     ['mov', 'nvenc', 'pcm', 'h264,pcm_s16le'],
     ['mkv', 'svt_av1', 'aac', 'aac,av1'],
+    ['mkv', 'aom_av1', 'aac', 'aac,av1'],
+    ['mkv', 'nvenc', 'alac', 'alac,h264'],
+    ['mp4', 'nvenc', 'alac', 'alac,h264'],
+    ['mov', 'nvenc', 'alac', 'alac,h264'],
+    ['mkv', 'nvenc', 'pcm24', 'h264,pcm_s24le'],
+    ['mov', 'nvenc', 'pcm24', 'h264,pcm_s24le'],
+    ['mkv', 'nvenc', 'pcm32f', 'h264,pcm_f32le'],
+    ['mov', 'nvenc', 'pcm32f', 'h264,pcm_f32le'],
   ]) {
     await app.req('config.update', { kind: 'recordingPreset', id, data: { encoderMode: 'own', container, video: { encoder, width: 640, height: 360, rateControl: 'cbr', settings: {} }, audio: { codec: audio } } });
     await sleep(1000);

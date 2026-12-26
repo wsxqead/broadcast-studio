@@ -800,12 +800,29 @@ export interface VideoEncoding {
   scaleFilter?: 'bicubic' | 'bilinear' | 'lanczos' | 'area';
   bitrateKbps: number;
   keyintSec: number;
+  /** WHIP simulcast: 1 (off) to 4 pictures. */
+  simulcastLayers?: number;
   /** Phase 13: 'own' = this destination keeps its own encoder instead of sharing. */
   encoderMode?: 'shared' | 'own';
 }
 export interface ProfileDoc extends ConfigDoc {
   /** outputWidth/outputHeight absent = same as the canvas (Phase 13). */
-  video: { baseWidth: number; baseHeight: number; outputWidth?: number; outputHeight?: number; fps: number; aspectLock?: boolean };
+  video: {
+    baseWidth: number;
+    baseHeight: number;
+    outputWidth?: number;
+    outputHeight?: number;
+    /** Numerator; the rate is fps / fpsDen. */
+    fps: number;
+    fpsDen?: number;
+    scaleFilter?: 'bicubic' | 'bilinear' | 'lanczos' | 'area';
+    colorFormat?: string;
+    colorSpace?: string;
+    colorRange?: 'partial' | 'full';
+    sdrWhite?: number;
+    hdrPeak?: number;
+    aspectLock?: boolean;
+  };
   sceneCollectionId: string;
   outputs: { streamPresetId: string; enabled: boolean }[];
   recordingPresetId: string;
@@ -838,7 +855,7 @@ export interface StreamPresetDoc extends ConfigDoc {
   service: { adapter: string; settings: { server: string; username?: string } };
   video: VideoEncoding;
   /** track: mixer track sent to this destination (1-6, Phase 5.4; missing = 1). */
-  audio: { bitrateKbps: number; track?: number };
+  audio: { bitrateKbps: number; track?: number; vodTrack?: number };
   reconnect: { enabled: boolean; retryDelaySec: number; maxRetries: number };
   /** WP2: stream delay; sec 0 = off */
   delay?: { sec: number; preserve: boolean };
@@ -870,7 +887,7 @@ export interface RecordingPresetDoc extends ConfigDoc {
   separateEncoder?: boolean;
   streamPresetId?: string;
   video: RecordingVideo;
-  audio: { bitrateKbps: number; codec?: 'aac' | 'opus' | 'flac' | 'pcm'; tracks?: { track: number }[] };
+  audio: { bitrateKbps: number; codec?: 'aac' | 'opus' | 'flac' | 'alac' | 'pcm' | 'pcm24' | 'pcm32f'; tracks?: { track: number }[] };
 }
 export interface AudioPresetDoc extends ConfigDoc {
   sampleRate: number;

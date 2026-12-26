@@ -120,7 +120,10 @@ obs_encoder_t *EncoderManager::create_audio(const EncoderProfile &p)
 	const std::string name = "ms_audio_" + std::to_string(++created_);
 	const char *id = p.audio_codec == "opus"   ? "ffmpeg_opus"
 			 : p.audio_codec == "flac" ? "ffmpeg_flac"
-			 : p.audio_codec == "pcm"  ? "ffmpeg_pcm_s16le"
+			 : p.audio_codec == "alac"   ? "ffmpeg_alac"
+			 : p.audio_codec == "pcm"    ? "ffmpeg_pcm_s16le"
+			 : p.audio_codec == "pcm24"  ? "ffmpeg_pcm_s24le"
+			 : p.audio_codec == "pcm32f" ? "ffmpeg_pcm_f32le"
 						   : "ffmpeg_aac";
 	obs_encoder_t *enc = obs_audio_encoder_create(id, name.c_str(), s, p.audio_track, nullptr);
 	if (!enc)

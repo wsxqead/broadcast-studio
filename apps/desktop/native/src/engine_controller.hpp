@@ -260,6 +260,7 @@ private:
 	AudioMixer mixer_;
 	SceneEditor editor_{scenes_, [this](const char *event, obs_data_t *data) { emit_(event, data); }};
 	VideoSettings video_;
+	bool color_blocked(const Destination &d) const;
 	std::string collection_id_;
 	std::map<std::string, std::string> output_blocked_;
 	std::string recording_pattern_ = "rec-%Y%m%d-%H%M%S";

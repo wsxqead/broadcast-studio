@@ -36,7 +36,8 @@ struct Destination {
 	// Phase 5.4 recording options. Format: mkv | mp4 (hybrid, mp4_output) |
 	// mov (hybrid, mov_output) | fragmented_mp4 | fragmented_mov (ffmpeg muxer).
 	std::string record_format = "mp4";
-	std::vector<size_t> extra_audio_tracks; // mixer indices besides profile.audio_track (recording only)
+	std::vector<size_t> extra_audio_tracks; // mixer indices besides profile.audio_track (recording, VOD track)
+	int simulcast_layers = 1;               // WHIP: pictures of the same scene, each smaller
 	// WP2: automatic file splitting (0 = that limit is off) and remux to MP4 afterwards.
 	bool split = false;
 	int split_minutes = 0;
@@ -112,6 +113,8 @@ public:
 	bool paused() const;
 	bool can_pause() const; // running, and no encoder shared with another output
 	bool split_now();       // closes the current file and continues in a new one
+	std::string layer_user(int layer) const;
+	void release_encoders();
 	bool add_chapter(const std::string &name); // hybrid MP4/MOV; "" = numbered by libobs
 	bool save_replay();
 	bool encoder_paused() const; // shared with a paused recording: nothing is encoded

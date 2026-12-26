@@ -28,7 +28,7 @@ struct EncoderProfile {
 	std::string options_key;
 	int audio_bitrate_kbps = 160;
 	size_t audio_track = 0; // libobs mixer index
-	std::string audio_codec = "aac"; // recordings also take opus | flac | pcm
+	std::string audio_codec = "aac"; // recordings also take opus | flac | alac | pcm | pcm24 | pcm32f
 	// Scale on the GPU (obs_encoder_set_gpu_scale_type) instead of libobs' CPU
 	// scaler. Only used for NVENC/HEVC and only when width/height differ from
 	// the canvas output. Phase 3 measurement (OBS 33.0.3): NVENC with CPU

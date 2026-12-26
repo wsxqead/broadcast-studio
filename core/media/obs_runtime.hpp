@@ -10,7 +10,17 @@ struct VideoSettings {
 	uint32_t base_height = 1080;
 	uint32_t output_width = 1920;
 	uint32_t output_height = 1080;
-	uint32_t fps = 30;
+	uint32_t fps = 30; // numerator; the rate is fps / fps_den (29.97 = 30000 / 1001)
+	uint32_t fps_den = 1;
+	// Names as the profile stores them (video_rules.hpp lists them); defaults are OBS's.
+	std::string color_format = "NV12";
+	std::string color_space = "709";
+	std::string color_range = "partial";
+	std::string scale_filter = "bicubic"; // canvas -> output
+	uint32_t sdr_white = 300;             // nits
+	uint32_t hdr_peak = 1000;             // nits, HLG / PQ nominal peak
+	uint32_t rounded_fps() const { return fps_den ? (fps + fps_den / 2) / fps_den : fps; }
+	bool operator==(const VideoSettings &) const = default;
 };
 
 // Owns the libobs process-wide lifetime: obs_startup() ... obs_shutdown().

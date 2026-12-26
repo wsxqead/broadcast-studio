@@ -1,6 +1,7 @@
 #include "cef_switches.hpp"
 #include "encoder_options.hpp"
 #include "engine_controller.hpp"
+#include "video_rules.hpp"
 
 #include "host_log.hpp"
 #include "source_filters.hpp"
@@ -396,9 +397,7 @@ bool EngineController::apply(const ContentSpec &content, std::string &error)
 	encoders_.release_all(); // encoders belong to the old video pipeline
 	canvases_.clear();
 	clear_content();
-	const bool video_changed = content.video.base_width != video_.base_width ||
-				   content.video.base_height != video_.base_height || content.video.fps != video_.fps ||
-				   content.video.output_width != video_.output_width || content.video.output_height != video_.output_height;
+	const bool video_changed = !(content.video == video_);
 	if (video_changed) {
 		if (runtime_.reset_video(content.video)) {
 			video_ = content.video;
@@ -422,11 +421,18 @@ bool EngineController::apply(const ContentSpec &content, std::string &error)
 	seen_["REC"] = {};
 	if (!built && error.empty())
 		error = "the scene collection could not be loaded";
-	host_log::info("engine: profile applied (%zu output(s), video %ux%u@%u)%s", content.outputs.size(),
-		       video_.base_width, video_.base_height, video_.fps, error.empty() ? "" : " with errors");
+	host_log::info("engine: profile applied (%zu output(s), video %ux%u@%u/%u)%s", content.outputs.size(),
+		       video_.base_width, video_.base_height, video_.fps, video_.fps_den, error.empty() ? "" : " with errors");
 	OBSDataAutoRelease d = obs_data_create();
 	emit_("engine.ready", d); // the UI reloads the whole engine state
 	return error.empty();
+}
+
+// A 10-bit or HDR picture cannot go into an H.264 encoder (ADV-03): say so before anything starts.
+bool EngineController::color_blocked(const Destination &d) const
+{
+	return video_rules::needs_high_depth_encoder(video_.color_format, video_.color_space) &&
+	       encoder_options::is_h264(d.profile.video_kind);
 }
 
 bool EngineController::set_output(const Destination &d, const std::string &blocked_reason, std::string &error)
@@ -525,6 +531,9 @@ obs_data_t *EngineController::video_info() const
 		obs_data_set_int(v, "outputWidth", ovi.output_width);
 		obs_data_set_int(v, "outputHeight", ovi.output_height);
 		obs_data_set_double(v, "fps", ovi.fps_den ? static_cast<double>(ovi.fps_num) / ovi.fps_den : 0.0);
+		obs_data_set_string(v, "colorFormat", video_.color_format.c_str());
+		obs_data_set_string(v, "colorSpace", video_.color_space.c_str());
+		obs_data_set_string(v, "colorRange", video_.color_range.c_str());
 	}
 	return v;
 }
@@ -850,7 +859,7 @@ obs_data_t *EngineController::output_json(OutputSession &s, bool advance_rate)
 		obs_data_set_int(o, "audioTracks", static_cast<long long>(1 + d.extra_audio_tracks.size()));
 		const auto &p = d.profile;
 		std::ostringstream desc;
-		desc << p.width << "x" << p.height << " " << (video_.fps / std::max(1u, p.fps_divisor)) << "fps ";
+		desc << p.width << "x" << p.height << " " << (video_.rounded_fps() / std::max(1u, p.fps_divisor)) << "fps ";
 		if (p.rate_control == "cqp")
 			desc << "CQ " << p.cq_level;
 		else
@@ -863,7 +872,7 @@ obs_data_t *EngineController::output_json(OutputSession &s, bool advance_rate)
 		obs_data_set_int(o, "delaySec", d.delay_sec);
 		const auto &p = d.profile;
 		std::ostringstream desc;
-		desc << p.width << "x" << p.height << " " << (video_.fps / std::max(1u, p.fps_divisor)) << "fps ";
+		desc << p.width << "x" << p.height << " " << (video_.rounded_fps() / std::max(1u, p.fps_divisor)) << "fps ";
 		if (p.rate_control == "cqp" || p.rate_control == "cqvbr")
 			desc << "CQ " << p.cq_level;
 		else
@@ -1173,6 +1182,10 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 			err = {"rejected", output_blocked_[id]};
 			return false;
 		}
+		if (c == "output.start" && color_blocked(s->destination())) {
+			err = {"rejected", "hdr_codec|" + s->destination().name};
+			return false;
+		}
 		const bool ok = c == "output.start" ? streams_.start(id) : streams_.stop(id);
 		if (!ok) {
 			// Idle/Failed with the worker still releasing the last session: say so.
@@ -1191,7 +1204,7 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		OBSDataAutoRelease per = obs_data_create();
 		for (const auto &id : streams_.ids()) {
 			OutputSession *s = streams_.session(id);
-			const bool eligible = s && s->destination().enabled && !output_blocked_.count(id);
+			const bool eligible = s && s->destination().enabled && !output_blocked_.count(id) && !color_blocked(s->destination());
 			obs_data_set_bool(per, id.c_str(), eligible && streams_.start(id));
 		}
 		obs_data_set_obj(result, "requested", per);
@@ -2067,6 +2080,10 @@ bool EngineController::handle_recording_control(const protocol::Request &req, OB
 			return false;
 		}
 		const Destination &d = replay->destination();
+		if (color_blocked(d)) {
+			err = {"rejected", "hdr_codec|" + d.name};
+			return false;
+		}
 		RecordFormat fmt{};
 		if (!record_format_info(d.record_format, fmt) || !record_format_supports(d.record_format, d.profile.video_kind)) {
 			err = {"rejected", "rec_format|" + d.record_format};
@@ -2213,6 +2230,10 @@ bool EngineController::start_recording(OBSDataAutoRelease &result, protocol::Err
 		return false;
 	}
 	rec->set_record_path(ustr(dir / upath(file)), instance_pattern());
+	if (color_blocked(rec->destination())) {
+		err = {"rejected", "hdr_codec|" + rec->destination().name};
+		return false;
+	}
 	if (!recording_.start("REC")) {
 		const std::string last = rec->stats().last_error;
 		err = {"rejected", "rec_start_failed|" + last};

@@ -16,7 +16,7 @@ export interface ResolutionPreset {
 }
 
 /** Same limits as video_rules.hpp. */
-export const LIMITS = { canvasMin: 240, outputMin: 144, max: 4096, maxPixels: 4096 * 2160 } as const;
+export const LIMITS = { canvasMin: 240, outputMin: 144, max: 4096, maxPixels: 4096 * 2160, profileMax: 8192, profileMaxPixels: 8192 * 4320 } as const;
 
 const L = (label: string, width: number, height: number): ResolutionPreset => ({ id: `${width}x${height}`, ratio: '16:9', label, width, height });
 const P = (label: string, width: number, height: number): ResolutionPreset => ({ id: `${width}x${height}`, ratio: '9:16', label, width, height });
@@ -32,6 +32,8 @@ export const PRESETS: ResolutionPreset[] = [
   { ...P('FHD', 1080, 1920) },
   { ...P('QHD', 1440, 2560) },
   { ...P('4K', 2160, 3840) },
+  { ...L('8K 4320p', 7680, 4320) },
+  { ...P('8K', 4320, 7680) },
   { id: '480x480', ratio: '1:1', label: 'SD', width: 480, height: 480 },
   { id: '720x720', ratio: '1:1', label: 'HD', width: 720, height: 720 },
   { id: '1080x1080', ratio: '1:1', label: 'FHD', width: 1080, height: 1080 },
@@ -84,11 +86,13 @@ export function keepAspect(changed: 'width' | 'height', value: number, w: number
 
 export type SizeProblem = null | 'range' | 'odd' | 'pixels';
 
-export function sizeProblem(w: number, h: number, canvas: boolean): SizeProblem {
+/** `profile`: the canvas or the profile output (up to 8K); otherwise a channel's encoded size (up to 4K). */
+export function sizeProblem(w: number, h: number, canvas: boolean, profile: boolean = canvas): SizeProblem {
   const lo = canvas ? LIMITS.canvasMin : LIMITS.outputMin;
-  if (!Number.isFinite(w) || !Number.isFinite(h) || w < lo || h < lo || w > LIMITS.max || h > LIMITS.max) return 'range';
+  const hi = profile ? LIMITS.profileMax : LIMITS.max;
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < lo || h < lo || w > hi || h > hi) return 'range';
   if (w % 2 || h % 2) return 'odd';
-  if (w * h > LIMITS.maxPixels) return 'pixels';
+  if (w * h > (profile ? LIMITS.profileMaxPixels : LIMITS.maxPixels)) return 'pixels';
   return null;
 }
 

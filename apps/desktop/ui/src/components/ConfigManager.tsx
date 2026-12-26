@@ -1,3 +1,4 @@
+import { protocolOf } from '../app/videoFormat';
 import { EncoderAdvanced, RateControlSelect, useEncoderProperties } from './EncoderOptions';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useApp } from '../app/context';
@@ -376,6 +377,31 @@ export function ConfigManager({
               onChange={(e) => set({ ...doc, network: { ...s.network, dynamicBitrate: e.target.checked } })}
             />
           </Field>
+          {protocolOf(s.service.settings.server) === 'rtmp' && ['custom-rtmp', 'twitch', ''].includes(s.service.adapter ?? '') && (
+            <Field label={t('cfg.vodTrack')} hint={t('cfg.vodTrackHint')}>
+              <select data-testid="cfg-vod-track" value={s.audio.vodTrack ?? 0} onChange={(e) => set({ ...doc, audio: { ...s.audio, vodTrack: Number(e.target.value) } })}>
+                <option value={0}>{t('cfg.vodOff')}</option>
+                {[1, 2, 3, 4, 5, 6]
+                  .filter((n) => n !== (s.audio.track ?? 1))
+                  .map((n) => (
+                    <option key={n} value={n}>
+                      {t('audio.adv.track', { n })}
+                    </option>
+                  ))}
+              </select>
+            </Field>
+          )}
+          {protocolOf(s.service.settings.server) === 'whip' && (
+            <Field label={t('cfg.simulcast')} hint={t('cfg.simulcastHint')}>
+              <select data-testid="cfg-simulcast" value={s.video.simulcastLayers ?? 1} onChange={(e) => set({ ...doc, video: { ...s.video, simulcastLayers: Number(e.target.value) } })}>
+                {[1, 2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 1 ? t('cfg.vodOff') : n}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field label={t('cfg.ipFamily')}>
             <select data-testid="cfg-ip-family" value={s.network?.ipFamily ?? ''} onChange={(e) => set({ ...doc, network: { ...s.network, ipFamily: e.target.value as '' | 'IPv4' | 'IPv6' } })}>
               <option value="">{t('cfg.ipAny')}</option>

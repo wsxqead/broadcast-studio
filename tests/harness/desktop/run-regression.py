@@ -170,7 +170,7 @@ def main():
     run("integration-1", ["py", "-I", f"{H}\\run-integration.py", "--mode", "1", "--work", work], work=(work, "*.log"))
     for name in ("effects", "encoders", "instances", "sources", "recording", "ui", "verify", "verify-update",
                  "stinger-cases", "stinger", "network", "transition-swap", "vst", "services", "scripts", "devices",
-                 "websocket", "frontend", "plugins", "vcam", "features", "vertical", "portrait-scene", "scene-filters", "item-extras", "edit-undo", "output-automation", "stream-codecs", "record-codecs", "stream-protocols", "custom-output", "environment", "audio-settings", "projectors", "record-formats"):
+                 "websocket", "frontend", "plugins", "vcam", "features", "vertical", "portrait-scene", "scene-filters", "item-extras", "edit-undo", "output-automation", "stream-codecs", "record-codecs", "stream-protocols", "custom-output", "environment", "audio-settings", "projectors", "record-formats", "video-settings", "remux-batch", "stream-more"):
         extra = {}
         if name == "verify-update":
             if not os.environ.get("BS_INSTALLED"):

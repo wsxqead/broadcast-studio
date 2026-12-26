@@ -133,7 +133,7 @@ std::string server_problem(const std::string &server)
 		return "server_missing";
 	const std::string s = lower(server.substr(0, 8));
 	size_t start = 0;
-	for (const char *scheme : {"rtmp://", "rtmps://", "srt://", "https://", "http://"})
+	for (const char *scheme : {"rtmp://", "rtmps://", "srt://", "rist://", "https://", "http://"})
 		if (s.rfind(scheme, 0) == 0)
 			start = std::strlen(scheme);
 	if (!start)
@@ -147,9 +147,13 @@ std::string server_problem(const std::string &server)
 	const std::string authority = server.substr(start, slash == std::string::npos ? std::string::npos : slash - start);
 	if (authority.empty() || authority.find('@') != std::string::npos)
 		return authority.empty() ? "server_invalid" : "server_userinfo";
-	if (server.find('?', start) != std::string::npos || server.find('#', start) != std::string::npos)
+	// An HLS upload address may carry a query (YouTube's does), but then the key has to be named by
+	// {stream_key}: the key belongs in the credential store, not in the stored address.
+	if (server.find('#', start) != std::string::npos ||
+	    (server.find('?', start) != std::string::npos &&
+	     (protocol_of(server) != "hls" || server.find("{stream_key}") == std::string::npos)))
 		return "server_query";
-	// WHIP sends its token in a header: without TLS only to this computer.
+	// WHIP and HLS send the key over HTTP: without TLS only to this computer.
 	if (s.rfind("http://", 0) == 0) {
 		const std::string host = lower(authority.substr(0, authority.rfind(':')));
 		if (host != "127.0.0.1" && host != "localhost" && host != "[::1]")
@@ -161,7 +165,19 @@ std::string server_problem(const std::string &server)
 std::string protocol_of(const std::string &server)
 {
 	const std::string s = lower(server.substr(0, 8));
-	return s.rfind("srt://", 0) == 0 ? "srt" : s.rfind("http", 0) == 0 ? "whip" : "rtmp";
+	if (s.rfind("srt://", 0) == 0)
+		return "srt";
+	if (s.rfind("rist://", 0) == 0)
+		return "rist";
+	if (s.rfind("http", 0) != 0)
+		return "rtmp";
+	return lower(server).find(".m3u8") != std::string::npos ? "hls" : "whip"; // a playlist name = HLS upload
+}
+
+// Direct input takes every protocol; YouTube also takes its HLS upload. Other platforms are RTMP.
+bool protocol_allowed(const std::string &protocol, const std::string &adapter)
+{
+	return protocol == "rtmp" || adapter.empty() || adapter == "custom-rtmp" || (protocol == "hls" && adapter == "youtube");
 }
 
 bool codec_allowed(obs_data_t *preset, const std::string &video_kind)
@@ -171,7 +187,8 @@ bool codec_allowed(obs_data_t *preset, const std::string &video_kind)
 		return true;
 	OBSDataAutoRelease to = obs_data_get_obj(preset, "service");
 	OBSDataAutoRelease set = to ? obs_data_get_obj(to, "settings") : nullptr;
-	if (av1 && set && protocol_of(obs_data_get_string(set, "server")) == "srt")
+	const std::string protocol = set ? protocol_of(obs_data_get_string(set, "server")) : "";
+	if (av1 && (protocol == "srt" || protocol == "rist" || protocol == "hls"))
 		return false; // MPEG-TS has no agreed way to carry AV1
 	OBSDataAutoRelease svc = obs_data_get_obj(preset, "service");
 	const std::string adapter = svc ? obs_data_get_string(svc, "adapter") : "";
@@ -195,11 +212,13 @@ obs_data_array_t *check(obs_data_t *preset, bool has_key, int others_same, int c
 	const std::string protocol = protocol_of(server);
 	if (!problem.empty())
 		add(out, "error", problem.c_str());
-	else if (protocol != "rtmp" && adapter != "custom-rtmp")
+	else if (!protocol_allowed(protocol, adapter))
 		add(out, "error", "protocol_platform");
 	else if (protocol == "srt")
 		add(out, "warn", "plain_srt");
-	else if (lower(server).rfind("rtmps://", 0) == 0)
+	else if (protocol == "rist")
+		add(out, "warn", "plain_rist");
+	else if (lower(server).rfind("rtmps://", 0) == 0 || lower(server).rfind("https://", 0) == 0)
 		add(out, "info", "tls"); // certificates are always verified; there is no way to switch that off
 	else
 		add(out, "warn", "plain_rtmp", adapter == "youtube" ? "rec" : "");

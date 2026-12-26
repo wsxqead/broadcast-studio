@@ -364,11 +364,14 @@ export function RecordingFields({
           </div>
           <EncoderAdvanced desc={encoderDesc} settings={v.settings} onChange={(settings) => video({ settings })} />
           <Field label={t('cfg.audioBitrate')}>
-            <select value={doc.audio.codec ?? 'aac'} data-testid="rec-audio-codec" aria-label={t('rec.audioCodec')} onChange={(e) => set({ ...doc, audio: { ...doc.audio, codec: e.target.value as 'aac' | 'opus' | 'flac' | 'pcm' } })}>
+            <select value={doc.audio.codec ?? 'aac'} data-testid="rec-audio-codec" aria-label={t('rec.audioCodec')} onChange={(e) => set({ ...doc, audio: { ...doc.audio, codec: e.target.value as NonNullable<RecordingPresetDoc['audio']['codec']> } })}>
               <option value="aac">AAC</option>
               <option value="opus">Opus (MKV·MP4)</option>
               <option value="flac">FLAC (MKV·MP4)</option>
-              <option value="pcm">PCM (MKV·MOV)</option>
+              <option value="alac">ALAC (MKV·MP4·MOV)</option>
+              <option value="pcm">PCM 16-bit (MKV·MOV)</option>
+              <option value="pcm24">PCM 24-bit (MKV·MOV)</option>
+              <option value="pcm32f">PCM 32-bit float (MKV·MOV)</option>
             </select>
             <select value={doc.audio.bitrateKbps} onChange={(e) => set({ ...doc, audio: { ...doc.audio, bitrateKbps: Number(e.target.value) } })}>
               {[96, 128, 160, 192, 256, 320].map((b) => (

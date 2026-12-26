@@ -20,6 +20,7 @@ obs_data_array_t *catalog(); // caller releases
 // H.264 goes everywhere; HEVC and AV1 only to a custom server or YouTube (Enhanced RTMP).
 bool codec_allowed(obs_data_t *preset, const std::string &video_kind);
 // "rtmp" (also RTMPS), "srt" or "whip", by the address.
+bool protocol_allowed(const std::string &protocol, const std::string &adapter);
 std::string protocol_of(const std::string &server);
 std::string server_problem(const std::string &server);
 

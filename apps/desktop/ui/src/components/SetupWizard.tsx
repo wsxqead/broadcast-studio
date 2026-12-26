@@ -22,7 +22,8 @@ import { broadcastSummary } from '../state/store';
 import { PlatformMark } from './PlatformMark';
 import { usePlatforms } from './PlatformFields';
 import { deviceOptions } from './AudioDeviceSettings';
-import { ResolutionFields } from './VideoSettings';
+import { effectiveFps, formatFps } from '../app/videoFormat';
+import { FpsField, ResolutionFields } from './VideoSettings';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 
@@ -70,6 +71,8 @@ export function SetupWizard({
   const [size, setSize] = useState<[number, number]>(() => defaultSize('landscape', hw.hardware));
   const [lock, setLock] = useState(true);
   const [fps, setFps] = useState(() => defaultFps('game', hw.hardware));
+  const [fpsDen, setFpsDen] = useState(1);
+  const rate = effectiveFps(fps, fpsDen);
   const [bitrate, setBitrate] = useState<number | null>(null); // null = follow the recommendation
   const [desktopOn, setDesktopOn] = useState(false);
   const [micOn, setMicOn] = useState(false);
@@ -93,10 +96,10 @@ export function SetupWizard({
 
   const platform = platforms.find((p) => p.id === platformId);
   const [w, h] = size;
-  const recommended = recommendBitrate(w, h, fps);
+  const recommended = recommendBitrate(w, h, rate);
   const kbps = bitrate ?? recommended;
   // short side = the "p" class (1080p is 1080x1920 as well)
-  const warnings = platformWarnings(platform, Math.min(w, h), fps);
+  const warnings = platformWarnings(platform, Math.min(w, h), rate);
   const channelsNow = profile?.outputs.length ?? 0;
   const estimate = uploadEstimateKbps(kbps, 1);
   const estimateNow = uploadEstimateKbps(kbps, Math.max(1, channelsNow + 1));
@@ -117,7 +120,7 @@ export function SetupWizard({
         await bridge.request('config.update', {
           kind: 'profile',
           id: profile.id,
-          data: { video: { ...profile.video, baseWidth: w, baseHeight: h, outputWidth: 0, outputHeight: 0, fps, aspectLock: lock } },
+          data: { video: { ...profile.video, baseWidth: w, baseHeight: h, outputWidth: 0, outputHeight: 0, fps, fpsDen, aspectLock: lock } },
         });
       }
       if (apply.audio) {
@@ -239,16 +242,7 @@ export function SetupWizard({
         return (
           <>
             <div className="cfg-row">
-              <label className="cfg-field">
-                <span className="cfg-field__label small muted">{t('cfg.fps')}</span>
-                <select value={fps} data-testid="wiz-fps" onChange={(e) => (setFps(Number(e.target.value)), setBitrate(null))}>
-                  {[24, 30, 50, 60].map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <FpsField fps={fps} den={fpsDen} testId="wiz-fps" onChange={(n, d) => (setFps(n), setFpsDen(d), setBitrate(null))} />
               <label className="cfg-field">
                 <span className="cfg-field__label small muted">{t('p14.q.bitrate')}</span>
                 <input type="number" min={500} max={50000} step={500} value={kbps} data-testid="wiz-bitrate" onChange={(e) => setBitrate(Math.max(500, Math.min(50000, Number(e.target.value) || recommended)))} />
@@ -260,7 +254,7 @@ export function SetupWizard({
             <dl className="wiz__facts">
               <dt>{t('p14.q.resolution')}</dt>
               <dd className="mono">
-                {w}×{h} @ {fps}
+                {w}×{h} @ {formatFps(rate)}
               </dd>
               <dt>{t('p14.q.recommended')}</dt>
               <dd className="mono" data-testid="wiz-bitrate-rec">
@@ -330,7 +324,7 @@ export function SetupWizard({
               <li>
                 <label>
                   <input type="checkbox" checked={apply.video && !live} disabled={live} data-testid="wiz-apply-video" onChange={(e) => setApply({ ...apply, video: e.target.checked })} />{' '}
-                  {t('p14.review.video', { w, h, fps })}
+                  {t('p14.review.video', { w, h, fps: formatFps(rate) })}
                 </label>
               </li>
               <li>
