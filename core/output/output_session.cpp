@@ -1,6 +1,7 @@
 #include "output_session.hpp"
 #include "whip_relay.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <thread>
 
@@ -364,11 +365,13 @@ bool OutputSession::start()
 // libobs leaves an output in "stopping" for good when it is resumed or stopped within the video frame in
 // which it was paused (the pause window of the encoders is then empty). Wait until the video has moved past
 // that frame (a few frames at most; the limit only covers a stalled video thread).
-static void wait_past_pause(uint64_t paused_frame)
+// With a divided frame rate the pause boundary is on the encoder's own, longer interval, so wait longer.
+static void wait_past_pause(uint64_t paused_frame, obs_encoder_t *video)
 {
 	if (!paused_frame)
 		return;
-	const uint64_t until = paused_frame + 3 * obs_get_frame_interval_ns();
+	const uint32_t divisor = video ? std::max(obs_encoder_get_frame_rate_divisor(video), 1u) : 1u;
+	const uint64_t until = paused_frame + (2 * divisor + 1) * obs_get_frame_interval_ns();
 	const auto deadline = Clock::now() + std::chrono::milliseconds(500);
 	while (obs_get_video_frame_time() < until && Clock::now() < deadline)
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -408,7 +411,7 @@ bool OutputSession::stop()
 	const bool before_active = from == SessionState::Starting || from == SessionState::Connecting;
 	const bool force = destination_.use_force_stop || before_active;
 	worker_.post([rt, q, dest, force, from, paused_frame = pause_frame_]() {
-		wait_past_pause(paused_frame); // obs_output_stop resumes a paused output itself
+		wait_past_pause(paused_frame, rt->video_encoder); // obs_output_stop resumes a paused output itself
 		const auto t0 = Clock::now();
 		if (force)
 			obs_output_force_stop(rt->output);
@@ -632,19 +635,12 @@ bool OutputSession::set_record_path(const std::string &path, const std::string &
 	return true;
 }
 
-bool OutputSession::pause_would_stick() const
-{
-	obs_encoder_t *video = runtime_ ? runtime_->video_encoder.Get() : nullptr;
-	return video && obs_encoder_get_frame_rate_divisor(video) > 1 &&
-	       !(obs_get_encoder_caps(obs_encoder_get_id(video)) & OBS_ENCODER_CAP_PASS_TEXTURE);
-}
-
 bool OutputSession::can_pause() const
 {
 	// A paused output pauses its encoders, so they must not feed a stream now. A stream started during the
 	// pause gets its own (EncoderManager); the replay buffer may share and stands still during the pause.
 	if (destination_.kind != "record" || !runtime_ ||
-	    state_ != SessionState::Streaming || pause_would_stick())
+	    state_ != SessionState::Streaming)
 		return false;
 	const std::set<std::string> allowed = {destination_.id, "REPLAY"};
 	return encoders_.only_used_by(runtime_->video_encoder, allowed) &&
@@ -666,7 +662,7 @@ bool OutputSession::set_paused(bool paused)
 	if (!runtime_ || (paused && !can_pause()) || (!paused && !this->paused()))
 		return false;
 	if (!paused)
-		wait_past_pause(pause_frame_);
+		wait_past_pause(pause_frame_, runtime_->video_encoder);
 	const bool ok = obs_output_pause(runtime_->output, paused);
 	if (ok && paused)
 		pause_frame_ = obs_get_video_frame_time();

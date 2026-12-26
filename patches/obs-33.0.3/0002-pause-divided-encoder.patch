@@ -1,0 +1,36 @@
+diff --git a/libobs/obs-output.c b/libobs/obs-output.c
+index 21006a1..bac88a4 100644
+--- a/libobs/obs-output.c
++++ b/libobs/obs-output.c
+@@ -678,9 +678,11 @@ static inline void end_pause(struct pause_data *pause, uint64_t ts)
+ 	}
+ }
+ 
+-static inline uint64_t get_closest_v_ts(struct pause_data *pause)
++static inline uint64_t get_closest_v_ts(struct pause_data *pause, uint32_t divisor)
+ {
+-	uint64_t interval = obs->video.video_frame_interval_ns;
++	/* A frame-rate divided encoder only sees every Nth frame, so the pause
++	 * boundary has to fall on its own frame interval or it never matches. */
++	uint64_t interval = obs->video.video_frame_interval_ns * (divisor ? divisor : 1);
+ 	uint64_t i2 = interval * 2;
+ 	uint64_t ts = os_gettime_ns();
+ 
+@@ -756,7 +758,7 @@ static bool obs_encoded_output_pause(obs_output_t *output, bool pause)
+ 	if (!get_first_video_encoder_index(output, &first_venc_index))
+ 		goto fail;
+ 
+-	closest_v_ts = get_closest_v_ts(&venc[first_venc_index]->pause);
++	closest_v_ts = get_closest_v_ts(&venc[first_venc_index]->pause, venc[first_venc_index]->frame_rate_divisor);
+ 
+ 	if (pause) {
+ 		for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
+@@ -833,7 +835,7 @@ static bool obs_raw_output_pause(obs_output_t *output, bool pause)
+ 	uint64_t closest_v_ts;
+ 
+ 	pthread_mutex_lock(&output->pause.mutex);
+-	closest_v_ts = get_closest_v_ts(&output->pause);
++	closest_v_ts = get_closest_v_ts(&output->pause, 1);
+ 	if (pause) {
+ 		success = pause_can_start(&output->pause);
+ 		if (success)

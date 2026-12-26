@@ -1,0 +1,117 @@
+diff --git a/libobs/obs-internal.h b/libobs/obs-internal.h
+index c326604..6cd4b6c 100644
+--- a/libobs/obs-internal.h
++++ b/libobs/obs-internal.h
+@@ -1233,6 +1233,7 @@ struct obs_output {
+ 	int64_t highest_audio_ts;
+ 	int64_t highest_video_ts[MAX_OUTPUT_VIDEO_ENCODERS];
+ 	pthread_t end_data_capture_thread;
++	pthread_mutex_t end_data_capture_mutex;
+ 	os_event_t *stopping_event;
+ 	pthread_mutex_t interleaved_mutex;
+ 	DARRAY(struct encoder_packet) interleaved_packets;
+diff --git a/libobs/obs-output.c b/libobs/obs-output.c
+index 4e100e5..21006a1 100644
+--- a/libobs/obs-output.c
++++ b/libobs/obs-output.c
+@@ -62,6 +62,28 @@ static inline bool data_capture_ending(const struct obs_output *output)
+ 	return os_atomic_load_bool(&output->end_data_capture_thread_active);
+ }
+ 
++/* end_data_capture_thread_active stays true until the thread is reclaimed,
++ * not merely until it finishes. Call with end_data_capture_mutex held. */
++static void reclaim_end_data_capture_thread(struct obs_output *output)
++{
++	if (!data_capture_ending(output))
++		return;
++
++	if (pthread_equal(pthread_self(), output->end_data_capture_thread))
++		pthread_detach(output->end_data_capture_thread);
++	else
++		pthread_join(output->end_data_capture_thread, NULL);
++
++	os_atomic_set_bool(&output->end_data_capture_thread_active, false);
++}
++
++static void join_end_data_capture_thread(struct obs_output *output)
++{
++	pthread_mutex_lock(&output->end_data_capture_mutex);
++	reclaim_end_data_capture_thread(output);
++	pthread_mutex_unlock(&output->end_data_capture_mutex);
++}
++
+ static inline bool flag_encoded(const struct obs_output *output)
+ {
+ 	return (output->info.flags & OBS_OUTPUT_ENCODED) != 0;
+@@ -204,6 +226,7 @@ obs_output_t *obs_output_create(const char *id, const char *name, obs_data_t *se
+ 	pthread_mutex_init_value(&output->delay_mutex);
+ 	pthread_mutex_init_value(&output->pause.mutex);
+ 	pthread_mutex_init_value(&output->pkt_callbacks_mutex);
++	pthread_mutex_init_value(&output->end_data_capture_mutex);
+ 
+ 	if (pthread_mutex_init(&output->interleaved_mutex, NULL) != 0)
+ 		goto fail;
+@@ -213,6 +236,8 @@ obs_output_t *obs_output_create(const char *id, const char *name, obs_data_t *se
+ 		goto fail;
+ 	if (pthread_mutex_init(&output->pkt_callbacks_mutex, NULL) != 0)
+ 		goto fail;
++	if (pthread_mutex_init(&output->end_data_capture_mutex, NULL) != 0)
++		goto fail;
+ 	if (os_event_init(&output->stopping_event, OS_EVENT_TYPE_MANUAL) != 0)
+ 		goto fail;
+ 	if (!init_output_handlers(output, name, settings, hotkey_data))
+@@ -299,8 +324,7 @@ void obs_output_destroy(obs_output_t *output)
+ 			obs_output_actual_stop(output, true, 0);
+ 
+ 		os_event_wait(output->stopping_event);
+-		if (data_capture_ending(output))
+-			pthread_join(output->end_data_capture_thread, NULL);
++		join_end_data_capture_thread(output);
+ 
+ 		if (output->service)
+ 			output->service->output = NULL;
+@@ -340,6 +364,7 @@ void obs_output_destroy(obs_output_t *output)
+ 		pthread_mutex_destroy(&output->interleaved_mutex);
+ 		pthread_mutex_destroy(&output->delay_mutex);
+ 		pthread_mutex_destroy(&output->pkt_callbacks_mutex);
++		pthread_mutex_destroy(&output->end_data_capture_mutex);
+ 		os_event_destroy(output->reconnect_stop_event);
+ 		obs_context_data_free(&output->context);
+ 		deque_free(&output->delay_data);
+@@ -2571,8 +2596,8 @@ bool obs_output_can_begin_data_capture(const obs_output_t *output, uint32_t flag
+ 	if (active(output))
+ 		return false;
+ 
+-	if (data_capture_ending(output))
+-		pthread_join(output->end_data_capture_thread, NULL);
++	/* reclaiming the finished thread changes the output, as the original join did */
++	join_end_data_capture_thread((struct obs_output *)output);
+ 
+ 	return can_begin_data_capture(output);
+ }
+@@ -2867,7 +2892,6 @@ static void *end_data_capture_thread(void *data)
+ 	do_output_signal(output, "deactivate");
+ 	os_atomic_set_bool(&output->active, false);
+ 	os_event_signal(output->stopping_event);
+-	os_atomic_set_bool(&output->end_data_capture_thread_active, false);
+ 
+ 	return NULL;
+ }
+@@ -2904,11 +2928,14 @@ static void obs_output_end_data_capture_internal(obs_output_t *output, bool sign
+ 	if (flag_video(output))
+ 		log_frame_info(output);
+ 
+-	if (data_capture_ending(output))
+-		pthread_join(output->end_data_capture_thread, NULL);
+-
++	pthread_mutex_lock(&output->end_data_capture_mutex);
++	reclaim_end_data_capture_thread(output);
+ 	os_atomic_set_bool(&output->end_data_capture_thread_active, true);
+ 	ret = pthread_create(&output->end_data_capture_thread, NULL, end_data_capture_thread, output);
++	if (ret != 0)
++		os_atomic_set_bool(&output->end_data_capture_thread_active, false);
++	pthread_mutex_unlock(&output->end_data_capture_mutex);
++
+ 	if (ret != 0) {
+ 		blog(LOG_WARNING,
+ 		     "Failed to create end_data_capture_thread "

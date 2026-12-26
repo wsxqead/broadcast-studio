@@ -52,6 +52,8 @@ New-Item -ItemType Directory -Force $Dest | Out-Null
 $stageArgs = @{ ObsRundir = $env:BS_OBS_RUNDIR; HostExe = @($exe); Dest = (Join-Path $Dest 'runtime'); RuntimeProfile = 'full' }
 if (-not $Copy) { $stageArgs.HardLink = $true }
 & (Join-Path $PSScriptRoot 'stage-host-runtime.ps1') @stageArgs
+. (Join-Path $PSScriptRoot 'obs-patch-common.ps1')
+Copy-OnframeLibobs $stageArgs.Dest # pinned libobs with Onframe's patches\obs-* fixes
 
 $uiDest = Join-Path $Dest 'ui'
 if (Test-Path $uiDest) { Remove-Item -Recurse -Force $uiDest }

@@ -1,8 +1,9 @@
 // WP3 comparison with OBS 33.0.3 under the same settings: 1920x1080 60 fps, NVENC H.264 CBR 6000 (p5, hq, qres,
 // 2 B-frames), AAC 160, one local RTMP stream plus MKV recording of the same encoder, a looping 720p clip and an
 // image with a colour filter. Runs one program at a time, alternating, and samples each process tree.
-// Usage: node compare.mjs <new workdir> <obs rundir> [--minutes N] [--rounds N] [--complex] [--programs a,b,c]
-//   programs: onframe, obs, onframe-tex (sets BS_EXPERIMENT_TEX; only a measuring build reads it)
+// Usage: node compare.mjs <new workdir> <obs rundir> [--minutes N] [--rounds N] [--complex] [--browser] [--programs a,b]
+//   programs: onframe, obs
+//   --browser adds the same local animated page as a browser source to both programs.
 //   --complex adds a second clip and image (with filter), a colour source and a text source to both programs.
 // GPU engines are recorded one by one (3D, video encode, copy, CUDA), for the program and for the whole GPU.
 // The OBS run directory must have no config folder; the one made here is removed afterwards.
@@ -17,6 +18,7 @@ const opt = (name, fallback) => (rest.includes(`--${name}`) ? Number(rest[rest.i
 const minutes = opt('minutes', 5);
 const rounds = opt('rounds', 2);
 const complex = rest.includes('--complex');
+const browser = rest.includes('--browser');
 const programs = (rest.includes('--programs') ? rest[rest.indexOf('--programs') + 1] : 'onframe,obs').split(',');
 const KEYS = ['privateMb', 'handles', 'threads', 'gpuMb', 'gpuUtil', 'gpu3d', 'gpuEnc', 'gpuCopy', 'gpuCuda'];
 const text = 'WP3 부하 시험 0123456789';
@@ -33,6 +35,8 @@ const clip = `${work}/media/clip.mp4`;
 const still = `${work}/media/still.png`;
 ff('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '10', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', clip);
 ff('-f', 'lavfi', '-i', 'color=red:s=640x360', '-frames:v', '1', still);
+const page = `${work}/media/page.html`;
+writeFileSync(page, '<body style="margin:0;background:#000"><canvas id=c width=640 height=360></canvas><script>const x=c.getContext("2d");let n=0;(function f(){x.fillStyle=`hsl(${n++%360},80%,50%)`;x.fillRect(n%600,100,40,160);requestAnimationFrame(f)})()</script>');
 const csv = `${work}/samples.csv`;
 writeFileSync(csv, `program,round,seconds,group,${KEYS.join(',')},cpuPct\n`);
 const log = (t) => {
@@ -76,8 +80,6 @@ const frameLines = (text) => text.split(/\r?\n/).filter((l) => /lagged frames|sk
 
 const onframe = async (round, program) => {
   const data = `${work}/${program}-${round}`;
-  if (program === 'onframe-tex') process.env.BS_EXPERIMENT_TEX = '1';
-  else delete process.env.BS_EXPERIMENT_TEX;
   const app = await launch(data);
   let out;
   try {
@@ -102,6 +104,7 @@ const onframe = async (round, program) => {
       await add('color', { width: 800, height: 200, color: 0x80ff8800 });
       await add('text', { text });
     }
+    if (browser) await add('browser', { is_local_file: true, local_file: page, width: 640, height: 360 });
     for (const c of (await app.req('audio.list')).channels.filter((x) => x.id.startsWith('global:'))) await app.req('audio.setMuted', { id: c.id, muted: true });
     out = (await app.req('output.list')).outputs.find((o) => o.name.startsWith('Local A'));
     const rec = await app.req('recording.start');
@@ -145,6 +148,7 @@ const obsRun = async (round) => {
       { ...src('text', 'text_gdiplus', { text }), versioned_id: 'text_gdiplus_v3' },
     );
   }
+  if (browser) sources.push(src('web', 'browser_source', { is_local_file: true, local_file: page, width: 640, height: 360 }));
   writeFileSync(`${cfg}/basic/scenes/bs-wp3.json`, JSON.stringify({
     name: 'bs-wp3', current_scene: 's', current_program_scene: 's', scene_order: [{ name: 's' }],
     sources: [...sources, { name: 's', id: 'scene', versioned_id: 'scene', settings: { id_counter: sources.length, items: sources.map((x, i) => item(x.name, i + 1)) } }],
@@ -189,5 +193,5 @@ try {
   }
 } finally {
   server.kill();
-  writeFileSync(`${work}/summary.json`, JSON.stringify({ minutes, rounds, complex, programs, results }, null, 1));
+  writeFileSync(`${work}/summary.json`, JSON.stringify({ minutes, rounds, complex, browser, programs, results }, null, 1));
 }

@@ -1,0 +1,43 @@
+# OBS 33.0.3 libobs 패치(Onframe 전용)
+
+Onframe이 함께 배포하는 `obs.dll`에만 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
+
+## 적용 방법
+
+```powershell
+pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
+```
+
+원본 소스를 `<source>-onframe`에 복사해 패치를 적용하고, `<build>-onframe`에서 `libobs` 대상만 빌드합니다. `scripts/stage-desktop.ps1`이 이 `obs.dll`을 `runtime`에 넣습니다. 패치가 바뀌었는데 다시 빌드하지 않았으면 배치가 중단됩니다.
+
+## 패치
+
+### 0001-end-data-capture-thread-join.patch — 종료 스레드 회수
+
+- **증상:** 출력을 중지할 때마다 끝난 스레드 핸들 1개와 이벤트 핸들 1개가 남는다.
+- **원인:** `end_data_capture_thread()`가 끝나면서 `end_data_capture_thread_active`를 스스로 꺼서, 다음 시작·해제 때 `pthread_join`을 건너뛴다. w32-pthreads는 join이나 detach를 해야 스레드의 핸들과 cancel 이벤트를 닫는다.
+- **수정:** 플래그는 스레드를 회수하는 쪽만 끈다. 회수와 생성은 새 mutex `end_data_capture_mutex`로 직렬화해 두 스레드의 동시 join을 막는다. 자기 자신이면 join 대신 detach한다. 스레드 생성에 실패하면 플래그를 끈다.
+- **영향:** `struct obs_output`(libobs 내부 헤더)에 필드 1개가 늘었다. 공개 헤더·export는 그대로다. 스레드는 다음 시작·해제 때 회수되므로 출력 객체당 최대 1쌍이 남는다.
+
+### 0002-pause-divided-encoder.patch — FPS 분주 인코더의 일시정지 재개
+
+- **증상:** 프레임 속도를 나눈 비텍스처(soft NVENC·x264) 인코더는 일시정지 후 재개하면 영상이 다시 나오지 않을 수 있다.
+- **원인:** 재개 시각(`ts_end`)을 기본 프레임 간격으로 잡는데, 이 인코더는 N번째 프레임만 받으므로 `ts == ts_end`가 일치하지 않을 수 있다.
+- **수정:** `get_closest_v_ts()`가 인코더의 분주 간격(N × 프레임 간격) 위의 시각을 고른다. 분주 1이면 원본과 같다.
+- **영향:** 분주 N일 때 일시정지·재개가 반영되기까지 최대 약 2N+1 프레임이 걸린다.
+- **앱 쪽 조건:** 일시정지한 지 `(2N+1) × 프레임 간격`이 지나기 전에 재개·중지하면 일시정지 구간이 비어 오디오가 계속 막힌다(원본에도 있는 결함이며 구간이 N배로 넓어진다). `core/output/output_session.cpp`의 `wait_past_pause()`가 이 시간만큼 기다린다. 이 대기 없이 libobs만 쓰면 안 된다.
+- **제한:** 출력에 비디오 인코더가 여러 개이고 분주나 연결 시점이 서로 다르면 뒤쪽 인코더는 재개되지 않을 수 있다(경계를 첫 인코더 격자로만 잡는다). Onframe은 출력당 비디오 인코더가 1개라 해당하지 않는다. 텍스처 인코더는 원본에서도 모든 프레임을 보므로 이 패치가 필요하지 않고, 반영만 조금 늦어진다.
+
+## OBS 버전을 바꿀 때 확인할 것
+
+- 패치가 적용되지 않으면 빌드 스크립트가 중단된다. 원본이 같은 문제를 고쳤으면 해당 패치를 제거한다.
+- 0001: `end_data_capture_thread_active`, `data_capture_ending`의 사용처가 늘었는지, 종료 스레드 본문에 `active=false` 이후의 콜백·잠금이 새로 생겼는지(교착이 없다는 근거의 전제).
+- 0002: `video_pause_check_internal`이 여전히 정확한 시각 일치로 재개하는지, `receive_video`가 분주 뒤의 프레임만 받는지.
+- 확인 시험: `tests/harness/desktop/wp3/pause-divided.mjs`, `soak.mjs churn`(핸들 증가), `netfault.mjs`(재연결).
+
+## 고치지 않은 원본 결함(코드 검토로 확인, 표시가 없으면 실측하지 않음)
+
+- `reconnect_thread`의 생명주기 경합(생성 직후 중지, detach와 join의 동시 실행, `pthread_create` 오류값 검사).
+- **(실측 확인, 2026-12-26)** `obs-outputs/rtmp-stream.c`의 `send_thread`: 정상 중지마다 스레드·이벤트 핸들이 1개씩 남는다. 스레드가 끝나며 `stop_event`를 초기화해 해제 코드가 join하지 않는다.
+- `null-output.c`의 `stop_thread`에도 비슷한 회수 누락 가능성이 있다(실측하지 않음).
+- "stop"·"deactivate" 시그널 처리기 안에서 출력을 해제하면 해제 후 접근이 생긴다. Onframe 코드는 작업 스레드에서 해제해야 한다.

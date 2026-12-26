@@ -111,8 +111,6 @@ public:
 	bool set_paused(bool paused);
 	bool paused() const;
 	bool can_pause() const; // running, and no encoder shared with another output
-	// A divided non-texture video encoder cannot resume: libobs waits for one exact frame time it never sees.
-	bool pause_would_stick() const;
 	bool split_now();       // closes the current file and continues in a new one
 	bool add_chapter(const std::string &name); // hybrid MP4/MOV; "" = numbered by libobs
 	bool save_replay();

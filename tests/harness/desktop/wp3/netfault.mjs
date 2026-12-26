@@ -29,13 +29,19 @@ const relay = net.createServer((client) => {
     pairs.delete(pair);
   };
   for (const s of pair) s.on('error', end).on('close', end);
-  client.pipe(server);
+  // While stalled the program's side is not read at all. pause() alone is not enough: pipe() resumes on 'drain'.
+  if (!stalled) client.pipe(server);
   server.pipe(client);
-  if (stalled) client.pause();
 });
 const stall = (on) => {
   stalled = on;
-  for (const [client] of pairs) on ? client.pause() : client.resume();
+  for (const [client, server] of pairs) {
+    if (!on) client.pipe(server);
+    else {
+      client.unpipe(server);
+      client.pause();
+    }
+  }
 };
 const cut = () => {
   for (const pair of pairs) for (const s of pair) s.destroy();
@@ -88,11 +94,12 @@ try {
   const vram = (when) => console.log(`NOTE vram ${when}: ${sample(app.pid).host.gpuMb.toFixed(0)} MB`);
   vram('all streaming');
 
+  // The recording is written in blocks, more than 1.5 s apart at low bitrates: it is watched over the whole check.
   const others = async (when) => {
+    const a = statSync(recording).size;
     const s = [(await state('B')).state, (await state('C')).state];
     check(`${when}: B and C keep sending`, s.every((x) => x === 'Streaming') && (await growing('B')) && (await growing('C')), s.join(','));
-    const a = statSync(recording).size;
-    await sleep(1500);
+    for (let i = 0; i < 6 && statSync(recording).size <= a; i++) await sleep(500);
     check(`${when}: the recording keeps growing`, statSync(recording).size > a);
   };
 

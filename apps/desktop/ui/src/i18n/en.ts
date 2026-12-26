@@ -119,7 +119,6 @@ export const en: Messages = {
   'hotkeys.a.replay.start': 'Start replay buffer',
   'hotkeys.a.replay.stop': 'Stop replay buffer',
   'hotkeys.a.replay.save': 'Save replay',
-  'reason.rec_pause_divided': 'This encoder cannot pause while it records at a divided frame rate (use the full frame rate to pause).',
   'reason.rec_pause_shared': 'A recording that shares the stream encoder cannot be paused (choose its own encoder).',
   'reason.rec_pause_state': 'Cannot pause or resume right now.',
   'reason.rec_split_off': 'Turn on file splitting in the recording preset.',

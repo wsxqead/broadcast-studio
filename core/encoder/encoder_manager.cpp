@@ -4,6 +4,7 @@
 #include "host_log.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 const char *EncoderManager::video_encoder_id(const std::string &kind)
@@ -47,14 +48,15 @@ EncoderManager::Entry *EncoderManager::find(std::vector<std::unique_ptr<Entry>> 
 	return nullptr;
 }
 
-// NVENC is created as the "non-texture" encoder. The texture one leaves dedicated video memory behind
-// every time it stops (33 MB at 1080p, also in OBS 33.0.3, driver 610.88): each recording, stream start or
-// reconnect. The other costs a copy through system memory (measured: CPU +0.4 %p, RAM +245 MB at 1080p60).
-// With a frame rate divisor the texture one stays: pausing a divided non-texture encoder can miss the exact
-// timestamp libobs waits for to resume, and the video then never comes back.
-static const char *creation_id(const char *id, uint32_t fps_divisor)
+// NVENC is created as the texture encoder. ONFRAME_NVENC_SOFT=1 asks for the "non-texture" one instead (a
+// copy through system memory, more CPU and RAM), for a PC where the texture one misbehaves. The dedicated
+// video memory that Windows' "Dedicated Usage" counter shows growing with every start of the texture one is a
+// counting error, not a leak (docs/45 1.19): judge video memory by "Local Usage" or DXGI.
+static const char *creation_id(const char *id)
 {
-	if (fps_divisor > 1)
+	char soft[2] = {};
+	size_t length = 0;
+	if (getenv_s(&length, soft, "ONFRAME_NVENC_SOFT") != 0 || std::strcmp(soft, "1") != 0)
 		return id;
 	if (std::strcmp(id, "obs_nvenc_h264_tex") == 0)
 		return "obs_nvenc_h264_soft";
@@ -83,7 +85,7 @@ obs_encoder_t *EncoderManager::create_video(const EncoderProfile &p)
 		}
 	}
 	const std::string name = "ms_video_" + std::to_string(++created_);
-	obs_encoder_t *enc = obs_video_encoder_create(creation_id(video_encoder_id(p.video_kind), p.fps_divisor), name.c_str(), s, nullptr);
+	obs_encoder_t *enc = obs_video_encoder_create(creation_id(video_encoder_id(p.video_kind)), name.c_str(), s, nullptr);
 	if (!enc)
 		return nullptr;
 	// The media must be set before scaling / fps divisor (both read it).
