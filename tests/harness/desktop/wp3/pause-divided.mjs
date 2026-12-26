@@ -63,6 +63,15 @@ try {
     await app.req('recording.stop');
     await idle();
     console.log(`     ${encoder} /${divisor} without pause: video - audio = ${ms(skewOf(plain.path, fps))}, end hole ${ms(tail(plain.path, fps).hole)}`);
+    // Paused as early as it is accepted: the encoder may not have had a frame yet.
+    const early = await app.req('recording.start');
+    for (let i = 0; i < 100 && (await app.raw('recording.pause')).ok === false; i++) await sleep(10);
+    await sleep(500);
+    await app.req('recording.resume');
+    await sleep(3000);
+    await app.req('recording.stop');
+    const after = await idle();
+    check(`${encoder} /${divisor}: pause right after start, video continues`, after === 'Idle' && frames(early.path) > 2.2 * fps, `${frames(early.path)} frames, ${after}`);
     const r = await app.req('recording.start');
     for (let n = 0; n < 6; n++) {
       await sleep(700 + n * 13);

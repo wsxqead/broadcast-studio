@@ -1,4 +1,4 @@
-# Where Onframe's patched libobs lives. Dot-sourced by build-libobs-onframe.ps1 and stage-desktop.ps1,
+# Where Onframe's patched OBS binaries (obs.dll, obs-outputs.dll) live. Dot-sourced by build-libobs-onframe.ps1 and stage-desktop.ps1,
 # after harness-env.ps1 (BS_OBS_RUNDIR = <OBS build>\rundir\<config>).
 function Get-OnframeObsPaths {
 	$build = Split-Path (Split-Path ([IO.Path]::GetFullPath($env:BS_OBS_RUNDIR)) -Parent) -Parent
@@ -16,20 +16,25 @@ function Get-OnframeObsPaths {
 		Patches       = $patches
 		PatchHash     = $hash
 		Dll           = Join-Path $patchedBuild 'libobs\RelWithDebInfo\obs.dll'
+		OutputsDll    = Join-Path $patchedBuild 'plugins\obs-outputs\RelWithDebInfo\obs-outputs.dll'
 		Stamp         = Join-Path $patchedBuild 'onframe-patches.sha256'
 	}
 }
 
-# Puts the patched obs.dll into a staged runtime. Refuses a missing or outdated build: without the patches a
+# Puts the patched DLLs into a staged runtime. Refuses a missing or outdated build: without the patches a
 # divided encoder cannot resume from a pause.
 function Copy-OnframeLibobs([string]$RuntimeDir) {
 	$o = Get-OnframeObsPaths
-	if (-not (Test-Path $o.Dll) -or -not (Test-Path $o.Stamp) -or (Get-Content $o.Stamp -Raw).Trim() -ne $o.PatchHash) {
+	if (-not (Test-Path $o.Dll) -or -not (Test-Path $o.OutputsDll) -or -not (Test-Path $o.Stamp) -or (Get-Content $o.Stamp -Raw).Trim() -ne $o.PatchHash) {
 		throw 'patched libobs is missing or older than patches\: run scripts\build-libobs-onframe.ps1'
 	}
-	foreach ($name in 'obs.dll', 'obs.pdb') {
-		$target = Join-Path $RuntimeDir "bin\64bit\$name"
-		if (Test-Path $target) { Remove-Item -Force $target } # drop the hard link first: never write through it
-		Copy-Item (Join-Path (Split-Path $o.Dll -Parent) $name) $target
+	$files = @{ 'bin\64bit' = $o.Dll; 'core\obs-outputs' = $o.OutputsDll }
+	foreach ($folder in $files.Keys) {
+		foreach ($built in $files[$folder], [IO.Path]::ChangeExtension($files[$folder], '.pdb')) {
+			$target = Join-Path $RuntimeDir (Join-Path $folder (Split-Path $built -Leaf))
+			if (-not (Test-Path (Split-Path $target -Parent))) { throw "not in the staged runtime: $folder" }
+			if (Test-Path $target) { Remove-Item -Force $target } # drop the hard link first: never write through it
+			Copy-Item $built $target
+		}
 	}
 }

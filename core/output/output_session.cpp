@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include <util/platform.h>
+
 const char *to_string(SessionState state)
 {
 	switch (state) {
@@ -366,14 +368,17 @@ bool OutputSession::start()
 // which it was paused (the pause window of the encoders is then empty). Wait until the video has moved past
 // that frame (a few frames at most; the limit only covers a stalled video thread).
 // With a divided frame rate the pause boundary is on the encoder's own, longer interval, so wait longer.
-static void wait_past_pause(uint64_t paused_frame, obs_encoder_t *video)
+// libobs takes the pause boundary from the clock, not from the last rendered frame, so a lagging render needs the
+// clock waited for as well (25 ms covers one audio buffer, which must not hold both ends of the pause).
+static void wait_past_pause(uint64_t paused_frame, uint64_t paused_ns, obs_encoder_t *video)
 {
 	if (!paused_frame)
 		return;
 	const uint32_t divisor = video ? std::max(obs_encoder_get_frame_rate_divisor(video), 1u) : 1u;
 	const uint64_t until = paused_frame + (2 * divisor + 1) * obs_get_frame_interval_ns();
-	const auto deadline = Clock::now() + std::chrono::milliseconds(500);
-	while (obs_get_video_frame_time() < until && Clock::now() < deadline)
+	const uint64_t until_ns = paused_ns + 3 * divisor * obs_get_frame_interval_ns() + 25000000ULL;
+	const auto deadline = Clock::now() + std::chrono::milliseconds(700);
+	while ((obs_get_video_frame_time() < until || os_gettime_ns() < until_ns) && Clock::now() < deadline)
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
@@ -410,8 +415,9 @@ bool OutputSession::stop()
 	// directly, which joins the connect thread and then signals "stop".
 	const bool before_active = from == SessionState::Starting || from == SessionState::Connecting;
 	const bool force = destination_.use_force_stop || before_active;
-	worker_.post([rt, q, dest, force, from, paused_frame = pause_frame_]() {
-		wait_past_pause(paused_frame, rt->video_encoder); // obs_output_stop resumes a paused output itself
+	worker_.post([rt, q, dest, force, from, paused_frame = pause_frame_,
+		      paused_ns = pause_ns_]() {
+		wait_past_pause(paused_frame, paused_ns, rt->video_encoder); // obs_output_stop resumes a paused output itself
 		const auto t0 = Clock::now();
 		if (force)
 			obs_output_force_stop(rt->output);
@@ -456,6 +462,10 @@ void OutputSession::handle(const EngineEvent &e)
 			set_state(SessionState::Connecting, "starting signal");
 	} else if (s == "start") {
 		last_connect_ms_ = ms_since(start_requested_at_);
+		// An encoder that has had no frame yet has no frame grid, and a pause taken then never ends: the first
+		// pause waits from here as a resume waits from its pause.
+		pause_frame_ = obs_get_video_frame_time();
+		pause_ns_ = os_gettime_ns();
 		if (streaming_since_ == Clock::time_point{})
 			streaming_since_ = Clock::now();
 		if (!stop_requested_)
@@ -661,11 +671,12 @@ bool OutputSession::set_paused(bool paused)
 {
 	if (!runtime_ || (paused && !can_pause()) || (!paused && !this->paused()))
 		return false;
-	if (!paused)
-		wait_past_pause(pause_frame_, runtime_->video_encoder);
+	wait_past_pause(pause_frame_, pause_ns_, runtime_->video_encoder);
 	const bool ok = obs_output_pause(runtime_->output, paused);
-	if (ok && paused)
+	if (ok && paused) {
 		pause_frame_ = obs_get_video_frame_time();
+		pause_ns_ = os_gettime_ns();
+	}
 	return ok;
 }
 

@@ -1,6 +1,6 @@
 # OBS 33.0.3 libobs 패치(Onframe 전용)
 
-Onframe이 함께 배포하는 `obs.dll`에만 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
+Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003)에 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
 
 ## 적용 방법
 
@@ -8,7 +8,7 @@ Onframe이 함께 배포하는 `obs.dll`에만 적용하는 최소 수정입니�
 pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 ```
 
-원본 소스를 `<source>-onframe`에 복사해 패치를 적용하고, `<build>-onframe`에서 `libobs` 대상만 빌드합니다. `scripts/stage-desktop.ps1`이 이 `obs.dll`을 `runtime`에 넣습니다. 패치가 바뀌었는데 다시 빌드하지 않았으면 배치가 중단됩니다.
+원본 소스를 `<source>-onframe`에 복사해 패치를 적용하고, `<build>-onframe`에서 `libobs`·`obs-outputs` 대상을 빌드합니다. `scripts/stage-desktop.ps1`이 두 DLL을 `runtime`에 넣습니다. 패치가 바뀌었는데 다시 빌드하지 않았으면 배치가 중단됩니다.
 
 ## 패치
 
@@ -28,6 +28,14 @@ pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 - **앱 쪽 조건:** 일시정지한 지 `(2N+1) × 프레임 간격`이 지나기 전에 재개·중지하면 일시정지 구간이 비어 오디오가 계속 막힌다(원본에도 있는 결함이며 구간이 N배로 넓어진다). `core/output/output_session.cpp`의 `wait_past_pause()`가 이 시간만큼 기다린다. 이 대기 없이 libobs만 쓰면 안 된다.
 - **제한:** 출력에 비디오 인코더가 여러 개이고 분주나 연결 시점이 서로 다르면 뒤쪽 인코더는 재개되지 않을 수 있다(경계를 첫 인코더 격자로만 잡는다). Onframe은 출력당 비디오 인코더가 1개라 해당하지 않는다. 텍스처 인코더는 원본에서도 모든 프레임을 보므로 이 패치가 필요하지 않고, 반영만 조금 늦어진다.
 
+### 0003-rtmp-send-thread-join.patch — RTMP 송출 스레드 회수
+
+- **증상:** RTMP 송출을 정상 중지할 때마다 스레드·이벤트 핸들이 1개씩 남는다.
+- **원인:** `send_thread`가 끝나며 `stop_event`를 초기화해, 해제·재시작 코드가 `stopping()`을 거짓으로 보고 join하지 않는다.
+- **수정:** `send_thread_joinable`을 원자 교환으로 가져간 쪽만 join 또는 detach한다(스레드는 마지막에 스스로 detach, 해제·재시작은 join). 스레드를 만든 뒤 연결이 실패하는 경로는 `send_thread_abort`로 스레드를 끝내고, `socket_thread`(저지연 옵션)와 소켓도 정리한다.
+- **전제:** `init_connect`가 이전 `send_thread`를 기다린다. "reconnect"·"stop" 시그널 처리기가 `send_thread` 위에서 동기로 중지를 부르면 안 된다(Onframe은 큐에 넣고 바로 돌아온다).
+- **확인 시험:** `wp3/rtmp-life.mjs`(일반, `--low-latency`), `soak.mjs churn`.
+
 ## OBS 버전을 바꿀 때 확인할 것
 
 - 패치가 적용되지 않으면 빌드 스크립트가 중단된다. 원본이 같은 문제를 고쳤으면 해당 패치를 제거한다.
@@ -38,6 +46,9 @@ pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 ## 고치지 않은 원본 결함(코드 검토로 확인, 표시가 없으면 실측하지 않음)
 
 - `reconnect_thread`의 생명주기 경합(생성 직후 중지, detach와 join의 동시 실행, `pthread_create` 오류값 검사).
-- **(실측 확인, 2026-12-26)** `obs-outputs/rtmp-stream.c`의 `send_thread`: 정상 중지마다 스레드·이벤트 핸들이 1개씩 남는다. 스레드가 끝나며 `stop_event`를 초기화해 해제 코드가 join하지 않는다.
+- `rtmp-windows.c`: 저지연 옵션 송출은 `send_backlog_event`를 닫지 않아 연결마다 이벤트 핸들 1개가 남는다.
+- `rtmp-stream.c`의 `connect_thread`: 연결 중 중지 때 detach와 join이 겹친다(보통은 무해). 연결 전 조기 실패 반환은 detach하지 않는다.
+- `obs-output.c`: 지연 송출을 연결 중에 강제 중지하고 해제하면 종료 스레드가 회수되지 않을 수 있다.
+- 중지와 연결 끊김이 겹치면 `stop_event`가 남아 다음 연결이 바로 끝날 수 있다.
 - `null-output.c`의 `stop_thread`에도 비슷한 회수 누락 가능성이 있다(실측하지 않음).
 - "stop"·"deactivate" 시그널 처리기 안에서 출력을 해제하면 해제 후 접근이 생긴다. Onframe 코드는 작업 스레드에서 해제해야 한다.

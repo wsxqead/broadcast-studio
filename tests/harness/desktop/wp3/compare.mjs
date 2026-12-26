@@ -1,9 +1,14 @@
 // WP3 comparison with OBS 33.0.3 under the same settings: 1920x1080 60 fps, NVENC H.264 CBR 6000 (p5, hq, qres,
 // 2 B-frames), AAC 160, one local RTMP stream plus MKV recording of the same encoder, a looping 720p clip and an
 // image with a colour filter. Runs one program at a time, alternating, and samples each process tree.
-// Usage: node compare.mjs <new workdir> <obs rundir> [--minutes N] [--rounds N] [--complex] [--browser] [--programs a,b]
+// Usage: node compare.mjs <new workdir> <obs rundir> [--minutes N] [--rounds N] [--complex] [--browser] [--minimized] [--front] [--programs a,b]
 //   programs: onframe, obs
-//   --browser adds the same local animated page as a browser source to both programs.
+//   --browser adds the same local animated page as a browser source to both programs. Without it no browser
+//   process runs: Onframe starts from its first-run content, not from the test template (which has a browser source).
+//   --minimized minimizes both programs while measuring (no preview or window painting).
+//   --front keeps each program's window on top at the same size: a covered window draws no preview, so without
+//   it the two programs are not necessarily measured doing the same work.
+// GPU utilization depends on the clock it was measured at, so the graphics and video clocks are recorded too.
 //   --complex adds a second clip and image (with filter), a colour source and a text source to both programs.
 // GPU engines are recorded one by one (3D, video encode, copy, CUDA), for the program and for the whole GPU.
 // The OBS run directory must have no config folder; the one made here is removed afterwards.
@@ -19,6 +24,29 @@ const minutes = opt('minutes', 5);
 const rounds = opt('rounds', 2);
 const complex = rest.includes('--complex');
 const browser = rest.includes('--browser');
+const minimized = rest.includes('--minimized');
+const front = rest.includes('--front');
+const MINIMIZE = `
+import ctypes, sys
+from ctypes import wintypes
+u = ctypes.windll.user32
+n = 0
+@ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+def each(h, _):
+    global n
+    p = wintypes.DWORD(); u.GetWindowThreadProcessId(h, ctypes.byref(p))
+    if p.value == int(sys.argv[1]) and u.IsWindowVisible(h) and u.GetWindowTextLengthW(h):
+        if sys.argv[2] == 'min':
+            u.ShowWindow(h, 6)
+        else:
+            u.ShowWindow(h, 9); u.SetWindowPos(h, wintypes.HWND(-1), 40, 40, 1600, 900, 0x40)
+        n += 1
+    return True
+u.EnumWindows(each, 0)
+print(n)
+`;
+/** graphics, video and memory clock in MHz, board power in W, performance state number */
+const clocks = () => spawnSync('nvidia-smi', ['--query-gpu=clocks.gr,clocks.video,clocks.mem,power.draw,pstate', '--format=csv,noheader,nounits'], { encoding: 'utf8' }).stdout.trim().split(',').map((v) => Number(v.trim().replace(/^P/, '')));
 const programs = (rest.includes('--programs') ? rest[rest.indexOf('--programs') + 1] : 'onframe,obs').split(',');
 const KEYS = ['privateMb', 'handles', 'threads', 'gpuMb', 'gpuUtil', 'gpu3d', 'gpuEnc', 'gpuCopy', 'gpuCuda'];
 const text = 'WP3 부하 시험 0123456789';
@@ -47,6 +75,11 @@ const log = (t) => {
 /** Samples the whole tree for the measuring time, after a settling minute. */
 const measure = async (program, round, pid, alive) => {
   await sleep(30000);
+  if (minimized || front) {
+    const n = spawnSync('py', ['-I', '-c', MINIMIZE, String(pid), minimized ? 'min' : 'front'], { encoding: 'utf8' }).stdout.trim();
+    log(`${program} round ${round}: ${minimized ? 'minimized' : 'brought to the front'} ${n} window(s)`);
+    await sleep(15000);
+  }
   const t0 = Date.now();
   const rows = [];
   let prev;
@@ -62,14 +95,15 @@ const measure = async (program, round, pid, alive) => {
     write('gpu-all', groups.allGpu);
     if (prev) {
       const cpuPct = (100 * (total.cpu - prev.cpu)) / (at - prev.at) / Number(process.env.NUMBER_OF_PROCESSORS);
-      rows.push({ ...total, cpuPct, groups, all: groups.allGpu });
+      const [clockGr, clockVideo, clockMem, powerW, pstate] = clocks();
+      rows.push({ ...total, cpuPct, groups, all: groups.allGpu, clockGr, clockVideo, clockMem, powerW, pstate, work3d: (total.gpu3d * clockGr) / 1000 });
       write('total', total, cpuPct.toFixed(2));
     }
     prev = { at, cpu: total.cpu };
     await sleep(8000);
   }
   const mean = (pick) => Number((rows.reduce((s, r) => s + (pick(r) ?? 0), 0) / rows.length).toFixed(1));
-  const out = { samples: rows.length, cpuPct: mean((r) => r.cpuPct) };
+  const out = { samples: rows.length, cpuPct: mean((r) => r.cpuPct), clockGr: mean((r) => r.clockGr), clockVideo: mean((r) => r.clockVideo), clockMem: mean((r) => r.clockMem), powerW: mean((r) => r.powerW), pstate: mean((r) => r.pstate), work3d: mean((r) => r.work3d) };
   for (const k of KEYS) out[k] = mean((r) => r[k]);
   out.wholeGpu = Object.fromEntries(['gpu3d', 'gpuEnc', 'gpuCopy', 'gpuCuda', 'gpuMb'].map((k) => [k, mean((r) => r.all[k])]));
   out.byGroup = Object.fromEntries(['host', 'webview', 'browser', 'other'].map((g) => [g, Object.fromEntries(['privateMb', 'gpuMb', 'gpuUtil'].map((k) => [k, mean((r) => r.groups[g]?.[k])]))]));
@@ -80,7 +114,7 @@ const frameLines = (text) => text.split(/\r?\n/).filter((l) => /lagged frames|sk
 
 const onframe = async (round, program) => {
   const data = `${work}/${program}-${round}`;
-  const app = await launch(data);
+  const app = await launch(data, browser ? {} : { args: ['--first-run'] });
   let out;
   try {
     const base = (await app.req('scene.list')).scenes.map((s) => s.id);
@@ -107,6 +141,13 @@ const onframe = async (round, program) => {
     if (browser) await add('browser', { is_local_file: true, local_file: page, width: 640, height: 360 });
     for (const c of (await app.req('audio.list')).channels.filter((x) => x.id.startsWith('global:'))) await app.req('audio.setMuted', { id: c.id, muted: true });
     out = (await app.req('output.list')).outputs.find((o) => o.name.startsWith('Local A'));
+    if (!out) {
+      const profiles = await app.req('config.list');
+      const addToProfileId = profiles.activeProfileId ?? profiles.items.profile[0].id;
+      const made = await app.req('config.create', { kind: 'streamPreset', addToProfileId, data: { name: 'Local A', service: { adapter: 'custom-rtmp', settings: { server: 'rtmp://127.0.0.1:1935/live' } } } });
+      await app.req('secret.set', { presetId: made.id, value: 'bs-compare-key' });
+      out = (await app.req('output.list')).outputs.find((o) => o.name.startsWith('Local A'));
+    }
     const rec = await app.req('recording.start');
     await app.req('output.start', { id: out.id });
     const result = await measure(program, round, app.pid, () => app.exit === null);
@@ -193,5 +234,5 @@ try {
   }
 } finally {
   server.kill();
-  writeFileSync(`${work}/summary.json`, JSON.stringify({ minutes, rounds, complex, browser, programs, results }, null, 1));
+  writeFileSync(`${work}/summary.json`, JSON.stringify({ minutes, rounds, complex, browser, minimized, front, programs, results }, null, 1));
 }

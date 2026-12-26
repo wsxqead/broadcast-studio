@@ -10,6 +10,7 @@
 // Stops at --minutes or --cycles, when a file named STOP appears in the workdir, or when a resource limit is hit.
 // Env: BS_PREVIEW, BS_MEDIAMTX_EXE, BS_FFMPEG_BIN
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { launch, startServer, sleep, purgeKeys } from '../wp1/app.mjs';
@@ -28,6 +29,11 @@ const data = `${work}/data`;
 if (existsSync(data)) throw new Error(`${work} has been used: give a new folder`);
 mkdirSync(`${work}/media`, { recursive: true });
 const csv = `${work}/samples.csv`;
+// Which build ran: written first, so an aborted run still says what it was.
+const build = Object.fromEntries(['bin/64bit/broadcast-studio-desktop.exe', 'bin/64bit/obs.dll', 'core/obs-outputs/obs-outputs.dll'].map((f) => [f.split('/').at(-1), createHash('sha256').update(readFileSync(`${process.env.BS_PREVIEW}/runtime/${f}`)).digest('hex').slice(0, 16)]));
+writeFileSync(`${work}/build.json`, JSON.stringify({ startedAt: new Date().toISOString(), mode, args: rest, build }, null, 1));
+let reconnects = 0;
+let quit = null;
 const log = (text) => {
   console.log(text);
   appendFileSync(`${work}/soak.log`, `${new Date().toISOString()} ${text}\n`);
@@ -217,6 +223,7 @@ try {
         await sleep(30000);
         const l = mode === 'hold' ? await list() : null;
         const live = l ? l.outputs.filter((o) => outputs.some((x) => x.id === o.id)) : [];
+        reconnects = Math.max(reconnects, live.reduce((n, o) => n + (o.reconnects ?? 0), 0));
         if (live.some((o) => o.state !== 'Streaming')) fail(`an output is ${live.map((o) => o.state)}`);
         const s = await engineStats();
         record(app.pid, cycle, { fps: s.activeFps?.toFixed?.(1), dropped: live.reduce((n, o) => n + (o.droppedFrames ?? 0), 0), lagged: s.laggedFrames, skipped: s.skippedFrames, frames: s.totalFrames });
@@ -236,6 +243,7 @@ try {
 } finally {
   if (app) {
     const code = await app.quit();
+    quit = code;
     log(`app quit: ${code}`);
     if (code !== 0) failures++;
   }
@@ -267,6 +275,13 @@ const counted = rows.filter((r) => r.frames !== undefined).at(-1);
 if (counted) summary.engine = { frames: counted.frames, lagged: counted.lagged, skipped: counted.skipped, dropped: counted.dropped };
 summary.cycles = Math.max(0, ...rows.map((r) => r.cycle));
 summary.allocs = hostLog.match(/late bnum_allocs=\d+/g)?.at(-1) ?? 'not reported';
+summary.build = build;
+summary.endedAt = new Date().toISOString();
+summary.reconnects = reconnects;
+summary.quit = quit;
+// Error and warning lines of the program's own log (the log itself stays in data/logs).
+summary.logErrors = (hostLog.match(/^.*\b(error|ERROR)\b.*$/gm) ?? []).length;
+summary.logWarnings = (hostLog.match(/^.*\b(warning|WARN)\b.*$/gm) ?? []).length;
 writeFileSync(`${work}/summary.json`, JSON.stringify(summary, null, 1));
 log(JSON.stringify(summary));
 process.exit(failures ? 1 : 0);

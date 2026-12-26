@@ -1,0 +1,158 @@
+diff --git a/plugins/obs-outputs/rtmp-stream.c b/plugins/obs-outputs/rtmp-stream.c
+index 12469f6..fef1e01 100644
+--- a/plugins/obs-outputs/rtmp-stream.c
++++ b/plugins/obs-outputs/rtmp-stream.c
+@@ -100,12 +100,47 @@ static inline bool disconnected(struct rtmp_stream *stream)
+ 	return os_atomic_load_bool(&stream->disconnected);
+ }
+ 
++/* Waits for the send thread unless it has already let go of itself. The thread
++ * must have been told to end, or be on its way out. */
++static void join_send_thread(struct rtmp_stream *stream)
++{
++	if (!os_atomic_set_bool(&stream->send_thread_joinable, false))
++		return;
++
++	if (pthread_equal(pthread_self(), stream->send_thread))
++		pthread_detach(stream->send_thread);
++	else
++		pthread_join(stream->send_thread, NULL);
++}
++
++/* For a connect that fails after the send thread was started: it waits for
++ * packets that will never come. */
++static void abort_send_thread(struct rtmp_stream *stream)
++{
++	os_atomic_set_bool(&stream->send_thread_abort, true);
++	os_sem_post(stream->send_sem);
++	join_send_thread(stream);
++
++	/* the send thread did not reach its own clean-up: do it here */
++	if (stream->socket_thread_active) {
++		os_event_signal(stream->send_thread_signaled_exit);
++		os_event_signal(stream->buffer_has_data_event);
++		pthread_join(stream->socket_thread, NULL);
++		stream->socket_thread_active = false;
++		stream->rtmp.m_bCustomSend = false;
++	}
++	RTMP_Close(&stream->rtmp);
++
++	os_atomic_set_bool(&stream->send_thread_abort, false);
++	os_atomic_set_bool(&stream->active, false);
++}
++
+ static void rtmp_stream_destroy(void *data)
+ {
+ 	struct rtmp_stream *stream = data;
+ 
+ 	if (stopping(stream) && !connecting(stream)) {
+-		pthread_join(stream->send_thread, NULL);
++		/* already told to end */
+ 
+ 	} else if (connecting(stream) || active(stream)) {
+ 		if (stream->connecting)
+@@ -117,10 +152,11 @@ static void rtmp_stream_destroy(void *data)
+ 		if (active(stream)) {
+ 			os_sem_post(stream->send_sem);
+ 			obs_output_end_data_capture(stream->output);
+-			pthread_join(stream->send_thread, NULL);
+ 		}
+ 	}
+ 
++	join_send_thread(stream);
++
+ 	RTMP_TLS_Free(&stream->rtmp);
+ 	free_packets(stream);
+ 	dstr_free(&stream->path);
+@@ -643,6 +679,9 @@ static void *send_thread(void *data)
+ 		struct encoder_packet packet;
+ 		struct dbr_frame dbr_frame;
+ 
++		if (os_atomic_load_bool(&stream->send_thread_abort))
++			return NULL; /* the joiner cleans up */
++
+ 		if (stopping(stream) && stream->stop_ts == 0) {
+ 			break;
+ 		}
+@@ -731,7 +770,6 @@ static void *send_thread(void *data)
+ 	}
+ 
+ 	if (!stopping(stream)) {
+-		pthread_detach(stream->send_thread);
+ 		obs_output_signal_stop(stream->output, OBS_OUTPUT_DISCONNECTED);
+ 	} else if (encode_error) {
+ 		obs_output_signal_stop(stream->output, OBS_OUTPUT_ENCODE_ERROR);
+@@ -744,6 +782,10 @@ static void *send_thread(void *data)
+ 	os_atomic_set_bool(&stream->active, false);
+ 	stream->sent_headers = false;
+ 
++	/* last: nothing of the stream is touched after this */
++	if (os_atomic_set_bool(&stream->send_thread_joinable, false))
++		pthread_detach(pthread_self());
++
+ 	return NULL;
+ }
+ 
+@@ -982,8 +1024,11 @@ static int init_send(struct rtmp_stream *stream)
+ 
+ 	reset_semaphore(stream);
+ 
++	os_atomic_set_bool(&stream->send_thread_abort, false);
++	os_atomic_set_bool(&stream->send_thread_joinable, true);
+ 	ret = pthread_create(&stream->send_thread, NULL, send_thread, stream);
+ 	if (ret != 0) {
++		os_atomic_set_bool(&stream->send_thread_joinable, false);
+ 		RTMP_Close(&stream->rtmp);
+ 		warn("Failed to create send thread");
+ 		return OBS_OUTPUT_ERROR;
+@@ -999,6 +1044,7 @@ static int init_send(struct rtmp_stream *stream)
+ 			stream->rtmp.last_error_code = errno;
+ #endif
+ 			warn("Failed to set non-blocking socket");
++			abort_send_thread(stream);
+ 			return OBS_OUTPUT_ERROR;
+ 		}
+ 
+@@ -1067,6 +1113,7 @@ static int init_send(struct rtmp_stream *stream)
+ 		if (ret != 0) {
+ 			RTMP_Close(&stream->rtmp);
+ 			warn("Failed to create socket thread");
++			abort_send_thread(stream);
+ 			return OBS_OUTPUT_ERROR;
+ 		}
+ 
+@@ -1082,6 +1129,7 @@ static int init_send(struct rtmp_stream *stream)
+ 	if (!send_meta_data(stream)) {
+ 		warn("Disconnected while attempting to send metadata");
+ 		set_output_error(stream);
++		abort_send_thread(stream);
+ 		return OBS_OUTPUT_DISCONNECTED;
+ 	}
+ 
+@@ -1332,9 +1380,8 @@ static bool init_connect(struct rtmp_stream *stream)
+ 	int64_t drop_p;
+ 	int64_t drop_b;
+ 
+-	if (stopping(stream)) {
+-		pthread_join(stream->send_thread, NULL);
+-	}
++	/* the previous send thread may still be ending (graceful stop, disconnect) */
++	join_send_thread(stream);
+ 
+ 	free_packets(stream);
+ 
+diff --git a/plugins/obs-outputs/rtmp-stream.h b/plugins/obs-outputs/rtmp-stream.h
+index 3508a45..0e83de5 100644
+--- a/plugins/obs-outputs/rtmp-stream.h
++++ b/plugins/obs-outputs/rtmp-stream.h
+@@ -74,6 +74,10 @@ struct rtmp_stream {
+ 	volatile bool disconnected;
+ 	volatile bool encode_error;
+ 	pthread_t send_thread;
++	/* true while the send thread's handle has no owner yet: whoever clears it
++	 * (the thread itself, or a joiner) detaches or joins it, exactly once */
++	volatile bool send_thread_joinable;
++	volatile bool send_thread_abort;
+ 
+ 	int max_shutdown_time_sec;
+ 

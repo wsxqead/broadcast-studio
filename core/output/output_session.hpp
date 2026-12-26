@@ -191,7 +191,8 @@ private:
 	std::vector<std::string> files_;
 	std::string last_replay_;
 	uint64_t replays_saved_ = 0;
-	uint64_t pause_frame_ = 0; // video frame time of the last pause
+	uint64_t pause_frame_ = 0; // video frame time of the start or the last pause
+	uint64_t pause_ns_ = 0;    // and the clock then
 	bool releasing_ = false;
 	bool video_shared_ = false;
 	bool audio_shared_ = false;
