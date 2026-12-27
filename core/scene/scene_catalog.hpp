@@ -111,6 +111,28 @@ public:
 	static constexpr uint32_t kMinDurationMs = 50;
 	static constexpr uint32_t kMaxDurationMs = 20000;
 	static std::vector<TransitionType> transition_types();
+	// Several transitions of one type (e.g. two stingers): a key is a type id or "type#n". Every place that
+	// takes a transition type takes a key.
+	struct TransitionInstance {
+		std::string key, name;
+	};
+	struct QuickTransition {
+		std::string type; // key
+		uint32_t duration_ms = 300;
+	};
+	static constexpr size_t kMaxInstances = 20;
+	static std::string type_of(const std::string &key) { return key.substr(0, key.find('#')); }
+	const std::vector<TransitionInstance> &transition_instances() const { return instances_; }
+	bool add_transition(const std::string &type, const std::string &name, std::string &out_key, CatalogError &err);
+	bool rename_transition(const std::string &key, const std::string &name, CatalogError &err);
+	bool remove_transition(const std::string &key, CatalogError &err);
+	// The studio's quick transition buttons.
+	const std::vector<QuickTransition> &quick_transitions() const { return quick_; }
+	bool set_quick_transitions(std::vector<QuickTransition> list, CatalogError &err);
+	// T-bar (studio mode): drives the transition from Program to Preview by hand. `value` 0..1; releasing
+	// near the end finishes it, near the start takes it back, anywhere else holds it (as OBS does).
+	bool tbar(double value, bool release, CatalogError &err);
+	double tbar_value() const { return tbar_ ? tbar_value_ : -1; } // -1: not in use
 	// An input type registered by a plugin the user approved: offered and restorable like the built-in ones.
 	static void allow_plugin_type(const std::string &id);
 	// Replaces the transition (cuts to the current scene). Refused while a
@@ -145,6 +167,13 @@ public:
 	bool studio() const { return studio_; }
 	bool swap_after_transition() const { return swap_; }
 	void set_swap_after_transition(bool swap) { swap_ = swap; }
+	// OBS studio options: Program gets a private copy of the scene (so that edits in Preview do not reach it),
+	// optionally with its own copies of the sources; Preview above Program instead of beside it.
+	bool duplicate_scenes() const { return duplicate_; }
+	bool duplicate_sources() const { return duplicate_sources_; }
+	bool vertical_layout() const { return vertical_; }
+	void set_studio_options(bool duplicate, bool duplicate_sources, bool vertical);
+	bool program_is_copy() const;
 	// Empty when studio mode is off.
 	const std::string &preview_scene_id() const { return preview_; }
 	// The scene editing commands and the editor work on: Preview in studio mode, else Program.
@@ -166,9 +195,14 @@ public:
 	// Deinterlacing of a source that delivers video frames (media, capture). "" keeps the current value.
 	bool set_deinterlace(const std::string &source_id, const std::string &mode, const std::string &order, CatalogError &err);
 	struct MissingFile {
-		std::string source_id, source_name, property, path, filter;
+		std::string source_id, source_name, property, path, filter; // filter: the file dialog's pattern
 		bool folder = false;
+		std::string filter_name; // the source's filter that holds the path, or empty
+		int index = -1;          // position in a list of files (slideshow), -1: a single path
 	};
+	// Points one missing entry at another file or folder. Only the setting changes: no file is moved or removed.
+	bool relink_file(const std::string &source_id, const std::string &filter_name, const std::string &property, int index,
+			 const std::string &path, CatalogError &err);
 	std::vector<MissingFile> missing_files() const;
 	// {showTransition?, hideTransition?, durationMs?, color?}; "" removes.
 	bool set_item_extras(const std::string &scene_id, int64_t item_id, obs_data_t *change, CatalogError &err); // path settings of inputs that point to nothing
@@ -243,6 +277,9 @@ public:
 	// layout() plus the saved state of every input it shows, so added or removed sources can be undone.
 	obs_data_t *content(const std::string &scene_id) const;
 	bool restore_content(const std::string &scene_id, obs_data_t *content, std::vector<std::string> &removed_sources);
+	// A whole scene (content() plus its name, place, filters, transition and pairing), so deleting it can be undone.
+	obs_data_t *scene_snapshot(const std::string &scene_id) const;
+	bool restore_scene(obs_data_t *snapshot);
 	// One input's saved state (settings, audio, filters); apply_input puts it back onto the same input.
 	obs_data_t *input_state(const std::string &source_id) const;
 	bool apply_input(obs_data_t *state);
@@ -316,7 +353,14 @@ private:
 	OBSSource copy_of(obs_source_t *source, const std::string &name, std::string &out_id, CatalogError &err);
 	bool start_transition(const std::string &id);
 	bool use_transition(const std::string &type); // puts an instance of the type on the output
-	static bool known_transition(const std::string &type);
+	bool known_transition(const std::string &key) const;
+	void cancel_tbar();
+	std::vector<TransitionInstance> instances_;
+	std::vector<QuickTransition> quick_{{"cut_transition", 300}, {"fade_transition", 300}};
+	bool tbar_ = false;
+	double tbar_value_ = 0;
+	std::string tbar_from_;
+	OBSSource tbar_from_source_;
 	obs_data_t *save_input(const Input &input, const PathFn &unresolve) const;
 	bool load_input(obs_data_t *state, const PathFn &resolve);
 	std::string default_type_ = "fade_transition";
@@ -342,6 +386,10 @@ private:
 	// shows and ticks its sources although it is not active) while studio mode is on.
 	bool studio_ = false;
 	bool swap_ = true;
+	bool duplicate_ = false, duplicate_sources_ = false, vertical_ = false;
+	// What the transition is given for `scene`: the scene itself, or in studio mode with duplication a copy
+	// (kept alive by the transition).
+	OBSSourceAutoRelease program_source(obs_scene_t *scene) const;
 	std::string preview_;
 	std::string swap_to_;      // Preview after the running transition ends (swap), or empty
 	OBSSource preview_source_;

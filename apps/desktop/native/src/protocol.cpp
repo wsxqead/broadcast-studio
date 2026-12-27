@@ -23,16 +23,16 @@ const std::vector<std::string> &commands()
 		"custom.get", "custom.save", "custom.setKey", "custom.start", "custom.stop",
 		"diag.readLog", "diag.openLogFolder", "profile.apply",    "secret.set",       "secret.clear",      "config.export",   "config.import",
 		// Phase 5.2: scenes and sources
-		"scene.create",     "scene.remove",     "scene.rename",      "scene.duplicate", "scene.move", "scene.createPortrait", "scene.linkPortrait", "scene.editPortrait",
-		"source.types",     "source.listAll",   "source.create",     "source.addExisting", "source.remove",
-		"source.rename",    "source.duplicate", "source.group", "source.ungroup", "source.moveToGroup", "source.removeFromGroup", "source.setBlend", "source.setDeinterlace", "source.setItemExtras", "source.removeMany", "source.moveMany", "scene.setTransition", "source.missingFiles", "source.copy", "source.paste", "source.pasteTransform", "source.copyFilters", "source.pasteFilters", "source.setLocked",  "source.move",     "source.getProperties",
+		"scene.create",     "scene.remove", "scene.removeMany",     "scene.rename",      "scene.duplicate", "scene.move", "scene.createPortrait", "scene.linkPortrait", "scene.editPortrait",
+		"source.types",     "source.listAll",   "source.create",     "source.addExisting", "source.addFiles", "source.remove",
+		"source.rename",    "source.duplicate", "source.group", "source.ungroup", "source.moveToGroup", "source.removeFromGroup", "source.setBlend", "source.setDeinterlace", "source.setItemExtras", "source.removeMany", "source.moveMany", "scene.setTransition", "source.missingFiles", "source.relinkFile", "source.relinkFolder", "source.copy", "source.paste", "source.pasteTransform", "source.copyFilters", "source.pasteFilters", "source.setLocked",  "source.move",     "source.getProperties",
 		"source.setProperties", "source.pressButton", "dialog.openFile", "diag.log",
 		// Phase 5.3: preview editor
 		"editor.set",       "editor.select",    "editor.undo",       "editor.redo",     "source.getTransform",
 		"source.setTransform", "source.transformAction", "diag.previewInput", "diag.resizeWindow", "diag.checkBoxes",
 		// Phase 5.4: audio devices, advanced audio, filters, recording folder check
 		"audio.devices",    "audio.setAdvanced", "filter.list",      "filter.add",      "filter.remove",
-		"filter.update",    "recording.check", "recording.pause", "recording.resume", "recording.split", "recording.addChapter", "recording.remux", "recording.remuxPick",
+		"filter.update", "filter.preview",    "recording.check", "recording.pause", "recording.resume", "recording.split", "recording.addChapter", "recording.remux", "recording.remuxPick",
 		"replay.start", "replay.stop", "replay.save",
 		"transition.getProperties", "transition.setProperties", "source.media", "source.mediaControl",
 		"encoder.getProperties", "instance.list", "instance.create", "instance.launch", "instance.rename", "instance.delete",
@@ -41,7 +41,7 @@ const std::vector<std::string> &commands()
 		// Phase 5.5: browser docks, workspaces, scene transitions, keyboard shortcuts
 		"dock.list",        "dock.create",      "dock.update",       "dock.remove",     "dock.duplicate",
 		"dock.navigate",    "dock.setBounds",   "dock.clearData",    "dock.diag",       "workspace.switch",
-		"transition.list",  "transition.set",   "hotkey.get",        "hotkey.set",
+		"transition.list",  "transition.set", "transition.add", "transition.rename", "transition.remove", "transition.setQuick",   "hotkey.get",        "hotkey.set",
 		// Phase 6: platform adapters
 		"platform.list",    "service.list",    
 		"virtualcam.get",  "virtualcam.start", "virtualcam.stop",
@@ -51,7 +51,7 @@ const std::vector<std::string> &commands()
 		"script.setPython", "script.list",      "script.add",      "script.remove",   "script.reload",
 		"script.getProperties", "script.setProperties", "script.pressButton","preset.check",    "video.check",     "preflight.run",
 		// Phase 6.1: studio mode
-		"studio.get",       "studio.set",       "studio.setPreview", "studio.transition",
+		"studio.get",       "studio.set",       "studio.setPreview", "studio.transition", "studio.tbar",
 		// Phase 6.2: OBS settings import
 		"obs.scan",         "obs.preview",      "obs.import",
 		// Phase 7: updates and crash diagnostics

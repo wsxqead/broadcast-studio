@@ -178,8 +178,10 @@ public:
 	SceneEditor &editor() { return editor_; }
 	// Studio mode (Phase 6.1): called on the main thread whenever studio mode or the Preview
 	// scene changes (the host shows the two-half preview window; source is borrowed, null = off).
-	using StudioViewFn = std::function<void(bool enabled, obs_source_t *preview_scene, bool solo)>;
+	using StudioViewFn = std::function<void(bool enabled, obs_source_t *preview_scene, bool solo, int inset, bool vertical)>;
 	void set_studio_view(StudioViewFn fn) { view_fn_ = std::move(fn); }
+	// The preview shows one source alone (its filters are open): the editor takes no input then.
+	bool filter_preview_active() const { return !filter_preview_.empty(); }
 
 	// Shutdown support
 	std::vector<std::string> active_outputs() const;
@@ -209,6 +211,7 @@ private:
 	obs_data_t *studio_json() const;     // {enabled, previewSceneId, programSceneId, swap, live, shared}
 	bool handle_studio_command(const protocol::Request &request, OBSDataAutoRelease &result, protocol::Error &error);
 	void sync_studio_view();
+	void set_filter_preview(const std::string &source_id, int inset); // "" stops
 	bool start_recording(OBSDataAutoRelease &result, protocol::Error &error);
 	// WP2: the folder checks shared by the recording and the replay buffer.
 	bool prepare_folder(long long &free_bytes, protocol::Error &error);
@@ -277,6 +280,10 @@ private:
 	bool has_browser_ = false;
 	std::string browser_block_error_; // empty: background requests of the browser component are turned off
 	StudioViewFn view_fn_;
+	std::string filter_preview_; // source shown alone for its filters
+	OBSSource filter_preview_source_;
+	int filter_preview_inset_ = 0;
+	bool tbar_used_ = false;
 
 	bool ready_ = false;
 	bool released_ = false;

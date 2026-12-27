@@ -551,24 +551,35 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 	loaded_duration_ms_ = 300;
 	OBSDataAutoRelease tr = obs_data_get_obj(collection, "transition");
 	transition_settings_.clear();
+	instances_.clear();
+	quick_ = {{"cut_transition", 300}, {"fade_transition", 300}};
 	if (tr) {
 		// WP2: settings per transition type, asset paths resolved like source settings.
 		OBSDataAutoRelease all = obs_data_get_obj(tr, "settings");
-		for (const auto &t : transition_types()) {
-			OBSDataAutoRelease stored = all ? obs_data_get_obj(all, t.id.c_str()) : nullptr;
+		OBSDataArrayAutoRelease extra = obs_data_get_array(tr, "instances");
+		for (size_t i = 0; i < obs_data_array_count(extra) && instances_.size() < kMaxInstances; ++i) {
+			OBSDataAutoRelease one = obs_data_array_item(extra, i);
+			const std::string key = obs_data_get_string(one, "key");
+			if (type_of(key) != key && *obs_data_get_string(one, "name"))
+				instances_.push_back({key, obs_data_get_string(one, "name")});
+		}
+		std::vector<std::string> keys;
+		for (const auto &t : transition_types())
+			keys.push_back(t.id);
+		for (const auto &i : instances_)
+			keys.push_back(i.key);
+		for (const auto &key : keys) {
+			OBSDataAutoRelease stored = all ? obs_data_get_obj(all, key.c_str()) : nullptr;
 			if (stored) {
 				// A copy: resolving paths and editing must not change the stored document.
 				OBSDataAutoRelease one = obs_data_create_from_json(obs_data_get_json(stored));
 				if (*obs_data_get_string(one, "path"))
 					obs_data_set_string(one, "path", resolve(obs_data_get_string(one, "path")).c_str());
-				transition_settings_[t.id] = OBSData(one.Get());
+				transition_settings_[key] = OBSData(one.Get());
 			}
 		}
 		const std::string type = obs_data_get_string(tr, "type");
-		bool known = false;
-		for (const auto &t : transition_types())
-			known = known || (t.id == type && t.available);
-		if (known)
+		if (known_transition(type))
 			loaded_transition_type_ = type;
 		else if (!type.empty())
 			host_log::info("scenes: stored transition '%s' not available, fade used", type.c_str());
@@ -576,15 +587,30 @@ bool SceneCatalog::load(obs_data_t *collection, const PathFn &resolve)
 		if (ms >= kMinDurationMs && ms <= kMaxDurationMs)
 			loaded_duration_ms_ = static_cast<uint32_t>(ms);
 	}
+	if (tr && obs_data_has_user_value(tr, "quick")) {
+		OBSDataArrayAutoRelease list = obs_data_get_array(tr, "quick");
+		quick_.clear();
+		for (size_t i = 0; i < obs_data_array_count(list) && quick_.size() < 8; ++i) {
+			OBSDataAutoRelease one = obs_data_array_item(list, i);
+			const std::string type = obs_data_get_string(one, "type");
+			const long long ms = obs_data_get_int(one, "durationMs");
+			if (known_transition(type) && ms >= kMinDurationMs && ms <= kMaxDurationMs)
+				quick_.push_back({type, static_cast<uint32_t>(ms)});
+		}
+	}
 	// Phase 6.1: studio mode of the collection (missing = off, swap on).
 	loaded_studio_ = false;
 	loaded_swap_ = true;
+	duplicate_ = duplicate_sources_ = vertical_ = false;
 	loaded_preview_.clear();
 	std::string stored_preview;
 	if (OBSDataAutoRelease st = obs_data_get_obj(collection, "studio")) {
 		loaded_studio_ = obs_data_get_bool(st, "enabled");
 		if (obs_data_has_user_value(st, "swap"))
 			loaded_swap_ = obs_data_get_bool(st, "swap");
+		duplicate_ = obs_data_get_bool(st, "duplicate");
+		duplicate_sources_ = obs_data_get_bool(st, "duplicateSources");
+		vertical_ = obs_data_get_bool(st, "vertical");
 		stored_preview = obs_data_get_string(st, "previewSceneId");
 	}
 	OBSDataArrayAutoRelease srcs = obs_data_get_array(collection, "sources");
@@ -884,11 +910,30 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 		obs_data_set_obj(all, type.c_str(), copy);
 	}
 	obs_data_set_obj(tr, "settings", all);
+	OBSDataArrayAutoRelease extra = obs_data_array_create();
+	for (const auto &i : instances_) {
+		OBSDataAutoRelease one = obs_data_create();
+		obs_data_set_string(one, "key", i.key.c_str());
+		obs_data_set_string(one, "name", i.name.c_str());
+		obs_data_array_push_back(extra, one);
+	}
+	obs_data_set_array(tr, "instances", extra);
+	OBSDataArrayAutoRelease quick = obs_data_array_create();
+	for (const auto &q : quick_) {
+		OBSDataAutoRelease one = obs_data_create();
+		obs_data_set_string(one, "type", q.type.c_str());
+		obs_data_set_int(one, "durationMs", q.duration_ms);
+		obs_data_array_push_back(quick, one);
+	}
+	obs_data_set_array(tr, "quick", quick);
 	obs_data_set_obj(d, "transition", tr);
 	OBSDataAutoRelease st = obs_data_create();
 	obs_data_set_bool(st, "enabled", studio_);
 	obs_data_set_string(st, "previewSceneId", (studio_ ? preview_ : loaded_preview_).c_str());
 	obs_data_set_bool(st, "swap", swap_);
+	obs_data_set_bool(st, "duplicate", duplicate_);
+	obs_data_set_bool(st, "duplicateSources", duplicate_sources_);
+	obs_data_set_bool(st, "vertical", vertical_);
 	obs_data_set_obj(d, "studio", st);
 	return d;
 }
@@ -898,14 +943,15 @@ bool SceneCatalog::attach_output()
 	if (scenes_.empty())
 		return false;
 	const auto stored = transition_settings_.find(loaded_transition_type_);
-	OBSSourceAutoRelease t = obs_source_create_private(loaded_transition_type_.c_str(), "bs_transition",
+	OBSSourceAutoRelease t = obs_source_create_private(type_of(loaded_transition_type_).c_str(), "bs_transition",
 							   stored != transition_settings_.end() ? stored->second.Get() : nullptr);
 	if (!t && loaded_transition_type_ != "fade_transition")
 		t = obs_source_create_private("fade_transition", "bs_transition", nullptr);
 	if (!t)
 		return false;
 	transition_ = t.Get();
-	transition_type_ = obs_source_get_id(t);
+	transition_type_ = std::string(obs_source_get_id(t)) == type_of(loaded_transition_type_) ? loaded_transition_type_
+												  : obs_source_get_id(t);
 	duration_ms_ = loaded_duration_ms_;
 	default_type_ = transition_type_;
 	default_ms_ = duration_ms_;
@@ -973,12 +1019,178 @@ void SceneCatalog::settle_transition()
 	wait_for_stinger(transition_);
 }
 
-bool SceneCatalog::known_transition(const std::string &type)
+bool SceneCatalog::known_transition(const std::string &key) const
 {
+	const std::string type = type_of(key);
+	if (type != key &&
+	    std::none_of(instances_.begin(), instances_.end(), [&](const TransitionInstance &i) { return i.key == key; }))
+		return false;
 	for (const auto &t : transition_types())
 		if (t.id == type)
 			return t.available;
 	return false;
+}
+
+bool SceneCatalog::add_transition(const std::string &type, const std::string &name, std::string &out_key, CatalogError &err)
+{
+	if (type_of(type) != type || !known_transition(type) || type == "cut_transition") { // a second cut would be the same cut
+		err = make_error("invalid_params", "invalid", "transition");
+		return false;
+	}
+	if (instances_.size() >= kMaxInstances) {
+		err = make_error("rejected", "limit", std::to_string(kMaxInstances));
+		return false;
+	}
+	std::string clean;
+	if (!check_name(name, clean, err))
+		return false;
+	const auto taken = [&](const std::string &n) {
+		return std::any_of(instances_.begin(), instances_.end(), [&](const TransitionInstance &i) { return i.name == n; });
+	};
+	std::string unique = clean;
+	for (int n = 2; taken(unique); ++n)
+		unique = clean + " " + std::to_string(n);
+	int number = 2;
+	do
+		out_key = type + "#" + std::to_string(number++);
+	while (std::any_of(instances_.begin(), instances_.end(), [&](const TransitionInstance &i) { return i.key == out_key; }));
+	instances_.push_back({out_key, unique});
+	return true;
+}
+
+bool SceneCatalog::rename_transition(const std::string &key, const std::string &name, CatalogError &err)
+{
+	std::string clean;
+	if (!check_name(name, clean, err))
+		return false;
+	for (auto &i : instances_)
+		if (i.key == key) {
+			i.name = clean;
+			return true;
+		}
+	err = make_error("not_found", "not_found", "transition");
+	return false;
+}
+
+bool SceneCatalog::remove_transition(const std::string &key, CatalogError &err)
+{
+	const auto it = std::find_if(instances_.begin(), instances_.end(), [&](const TransitionInstance &i) { return i.key == key; });
+	if (it == instances_.end()) {
+		err = make_error("not_found", "not_found", "transition");
+		return false;
+	}
+	if (transitioning_.load()) {
+		err = make_error("rejected", "transitioning");
+		return false;
+	}
+	if (default_type_ == key && !set_transition("fade_transition", default_ms_, err))
+		return false;
+	if (transition_type_ == key)
+		use_transition(default_type_);
+	instances_.erase(it);
+	transition_settings_.erase(key);
+	std::erase_if(quick_, [&](const QuickTransition &q) { return q.type == key; });
+	// Scenes that had it as their own go back to the default.
+	for (const auto &e : scenes_) {
+		std::string type;
+		uint32_t ms = 0;
+		scene_transition(e.id, type, ms);
+		CatalogError ignore;
+		if (type == key)
+			set_scene_transition(e.id, {}, 0, ignore);
+	}
+	return true;
+}
+
+bool SceneCatalog::set_quick_transitions(std::vector<QuickTransition> list, CatalogError &err)
+{
+	if (list.size() > 8 || std::any_of(list.begin(), list.end(), [&](const QuickTransition &q) {
+		    return !known_transition(q.type) || q.duration_ms < kMinDurationMs || q.duration_ms > kMaxDurationMs;
+	    })) {
+		err = make_error("invalid_params", "invalid", "transition");
+		return false;
+	}
+	quick_ = std::move(list);
+	return true;
+}
+
+bool SceneCatalog::tbar(double value, bool release, CatalogError &err)
+{
+	value = std::clamp(value, 0.0, 1.0);
+	if (!tbar_) {
+		if (release || value <= 0.0)
+			return true;
+		if (!studio_ || !transition_) {
+			err = make_error("rejected", "studio_off");
+			return false;
+		}
+		if (transitioning_.load()) {
+			err = make_error("rejected", "transitioning");
+			return false;
+		}
+		const std::string program = current_scene_id();
+		obs_scene_t *to = find(preview_);
+		if ((preview_ == program && !duplicate_) || !to) {
+			err = make_error("rejected", "same_scene");
+			return false;
+		}
+		std::string type;
+		uint32_t ms = 0;
+		scene_transition(preview_, type, ms);
+		if (type.empty() || !known_transition(type)) {
+			type = default_type_;
+			ms = default_ms_;
+		}
+		// A cut and a stinger have no in-between to hold: the bar fades instead (OBS ValidTBarTransition).
+		if (type_of(type) == "cut_transition" || type_of(type) == "obs_stinger_transition")
+			type = "fade_transition";
+		if (!use_transition(type)) {
+			err = make_error("rejected", "transition_failed");
+			return false;
+		}
+		pending_.clear();
+		transitioning_.store(true);
+		OBSSourceAutoRelease target = program_source(to);
+		OBSSourceAutoRelease before = obs_transition_get_active_source(transition_);
+		tbar_from_source_ = before.Get();
+		if (!obs_transition_start(transition_, OBS_TRANSITION_MODE_MANUAL, std::max(ms, kMinDurationMs), target)) {
+			transitioning_.store(false);
+			err = make_error("rejected", "transition_failed");
+			return false;
+		}
+		obs_transition_set_manual_torque(transition_, 8.0f, 0.05f);
+		tbar_ = true;
+		tbar_from_ = program;
+		current_ = preview_;
+		host_log::info("t-bar: started '%s' -> '%s'", program.c_str(), preview_.c_str());
+	}
+	tbar_value_ = value;
+	if (release && value >= 0.9) {
+		obs_transition_set_manual_time(transition_, 1.0f); // libobs ends it: transition_stop
+		tbar_ = false;
+		tbar_from_source_ = nullptr;
+		if (swap_)
+			swap_to_ = tbar_from_;
+	} else if (release && value <= 0.1) {
+		cancel_tbar();
+	} else {
+		obs_transition_set_manual_time(transition_, static_cast<float>(std::clamp(value, 0.01, 0.99)));
+	}
+	return true;
+}
+
+void SceneCatalog::cancel_tbar()
+{
+	if (!tbar_)
+		return;
+	tbar_ = false;
+	if (transition_ && tbar_from_source_) {
+		obs_transition_set(transition_, tbar_from_source_); // what was on the program, copy or not
+		current_ = tbar_from_;
+	}
+	tbar_from_source_ = nullptr;
+	transitioning_.store(false);
+	host_log::info("t-bar: taken back");
 }
 
 bool SceneCatalog::set_transition(const std::string &type, uint32_t duration_ms, CatalogError &err)
@@ -1018,7 +1230,7 @@ bool SceneCatalog::use_transition(const std::string &type)
 		transition_settings_[transition_type_] = OBSData(now.Get()); // kept when switching back
 	}
 	const auto stored = transition_settings_.find(type);
-	OBSSourceAutoRelease t = obs_source_create_private(type.c_str(), "bs_transition",
+	OBSSourceAutoRelease t = obs_source_create_private(type_of(type).c_str(), "bs_transition",
 							   stored != transition_settings_.end() ? stored->second.Get() : nullptr);
 	if (!t)
 		return false;
@@ -1103,7 +1315,8 @@ bool SceneCatalog::start_transition(const std::string &id)
 	}
 	duration_ms_ = ms;
 	transitioning_.store(true);
-	const bool ok = obs_transition_start(transition_, OBS_TRANSITION_MODE_AUTO, duration_ms_, obs_scene_get_source(scene));
+	OBSSourceAutoRelease target = program_source(scene);
+	const bool ok = obs_transition_start(transition_, OBS_TRANSITION_MODE_AUTO, duration_ms_, target);
 	if (ok)
 		current_ = id;
 	else
@@ -1115,6 +1328,13 @@ bool SceneCatalog::start_transition(const std::string &id)
 bool SceneCatalog::tick()
 {
 	bool changed = false;
+	if (tbar_ && !transitioning_.load()) { // ended by itself at the end of the bar
+		tbar_ = false;
+		tbar_from_source_ = nullptr;
+		if (swap_)
+			swap_to_ = tbar_from_;
+		changed = true;
+	}
 	// Phase 6.1: Preview takes the old Program scene once the transition has ended (swap).
 	if (!swap_to_.empty() && !transitioning_.load()) {
 		const std::string to = swap_to_;
@@ -1153,11 +1373,45 @@ void SceneCatalog::show_preview(const std::string &id)
 	obs_source_inc_showing(preview_source_);
 }
 
+OBSSourceAutoRelease SceneCatalog::program_source(obs_scene_t *scene) const
+{
+	if (studio_ && duplicate_) {
+		obs_scene_t *copy = obs_scene_duplicate(scene, obs_source_get_name(obs_scene_get_source(scene)),
+							duplicate_sources_ ? OBS_SCENE_DUP_PRIVATE_COPY : OBS_SCENE_DUP_PRIVATE_REFS);
+		if (copy)
+			return OBSSourceAutoRelease(obs_scene_get_source(copy)); // our reference
+	}
+	return OBSSourceAutoRelease(obs_source_get_ref(obs_scene_get_source(scene)));
+}
+
+bool SceneCatalog::program_is_copy() const
+{
+	if (!transition_)
+		return false;
+	OBSSourceAutoRelease active = obs_transition_get_active_source(transition_);
+	return active && obs_obj_is_private(active.Get());
+}
+
+void SceneCatalog::set_studio_options(bool duplicate, bool duplicate_sources, bool vertical)
+{
+	// Turning duplication off puts the scene itself back on the program.
+	if (duplicate_ && !duplicate && program_is_copy() && !transitioning_.load())
+		if (obs_scene_t *scene = find(current_))
+			obs_transition_set(transition_, obs_scene_get_source(scene));
+	duplicate_ = duplicate;
+	duplicate_sources_ = duplicate_sources;
+	vertical_ = vertical;
+}
+
 bool SceneCatalog::set_studio(bool enabled)
 {
 	if (enabled == studio_)
 		return true;
 	if (!enabled) {
+		cancel_tbar();
+		if (program_is_copy() && !transitioning_.load())
+			if (obs_scene_t *scene = find(current_scene_id()))
+				obs_transition_set(transition_, obs_scene_get_source(scene));
 		loaded_preview_ = preview_; // remembered for the next time
 		studio_ = false;
 		preview_.clear();
@@ -1205,6 +1459,7 @@ bool SceneCatalog::set_preview(const std::string &id, CatalogError &err)
 		err = make_error("not_found", "not_found", "scene");
 		return false;
 	}
+	cancel_tbar();
 	swap_to_.clear(); // an explicit choice wins over a swap that was waiting for the transition's end
 	if (preview_ == id)
 		return true;
@@ -1224,7 +1479,7 @@ bool SceneCatalog::transition_to_preview(CatalogError &err)
 		return false;
 	}
 	const std::string program = current_scene_id();
-	if (preview_ == program) {
+	if (preview_ == program && !duplicate_) {
 		err = make_error("rejected", "same_scene");
 		return false;
 	}
@@ -1267,6 +1522,8 @@ bool SceneCatalog::preview_is_live() const
 	if (!studio_ || preview_.empty())
 		return false;
 	const std::string program = current_scene_id();
+	if (program_is_copy())
+		return false;
 	if (program == preview_)
 		return true;
 	obs_scene_t *p = find(preview_);
@@ -1512,29 +1769,99 @@ bool SceneCatalog::set_deinterlace(const std::string &source_id, const std::stri
 std::vector<SceneCatalog::MissingFile> SceneCatalog::missing_files() const
 {
 	std::vector<MissingFile> out;
-	for (const auto &in : inputs_) {
-		obs_properties_t *props = obs_source_properties(in.source);
+	const auto gone = [](const char *value) {
+		if (!value || !*value || strstr(value, "://"))
+			return false;
+		std::error_code ec;
+		return !std::filesystem::exists(std::filesystem::u8path(value), ec);
+	};
+	// The path settings of one source or filter.
+	const auto check = [&](obs_source_t *src, const std::string &id, const char *name, const std::string &filter_name) {
+		obs_properties_t *props = obs_source_properties(src);
 		if (!props)
-			continue;
-		OBSDataAutoRelease settings = obs_source_get_settings(in.source);
+			return;
+		OBSDataAutoRelease settings = obs_source_get_settings(src);
 		obs_properties_apply_settings(props, settings); // hides what the current choices do not use
 		for (obs_property_t *p = obs_properties_first(props); p; obs_property_next(&p)) {
-			if (obs_property_get_type(p) != OBS_PROPERTY_PATH || !obs_property_visible(p) ||
-			    obs_property_path_type(p) == OBS_PATH_FILE_SAVE)
+			if (!obs_property_visible(p))
 				continue;
-			const char *value = obs_data_get_string(settings, obs_property_name(p));
-			if (!value || !*value || strstr(value, "://"))
-				continue;
-			std::error_code ec;
-			if (std::filesystem::exists(std::filesystem::u8path(value), ec))
-				continue;
-			const char *filter = obs_property_path_filter(p);
-			out.push_back({in.id, obs_source_get_name(in.source), obs_property_name(p), value, filter ? filter : "",
-				       obs_property_path_type(p) == OBS_PATH_DIRECTORY});
+			const char *property = obs_property_name(p);
+			if (obs_property_get_type(p) == OBS_PROPERTY_PATH && obs_property_path_type(p) != OBS_PATH_FILE_SAVE) {
+				const char *value = obs_data_get_string(settings, property);
+				if (!gone(value))
+					continue;
+				const char *pattern = obs_property_path_filter(p);
+				out.push_back({id, name, property, value, pattern ? pattern : "",
+					       obs_property_path_type(p) == OBS_PATH_DIRECTORY, filter_name});
+			} else if (obs_property_get_type(p) == OBS_PROPERTY_EDITABLE_LIST &&
+				   obs_property_editable_list_type(p) != OBS_EDITABLE_LIST_TYPE_STRINGS) {
+				OBSDataArrayAutoRelease list = obs_data_get_array(settings, property);
+				for (size_t i = 0; i < obs_data_array_count(list); ++i) {
+					OBSDataAutoRelease one = obs_data_array_item(list, i);
+					const char *value = obs_data_get_string(one, "value");
+					if (!gone(value))
+						continue;
+					const char *pattern = obs_property_editable_list_filter(p);
+					out.push_back({id, name, property, value, pattern ? pattern : "", false, filter_name,
+						       static_cast<int>(i)});
+				}
+			}
 		}
 		obs_properties_destroy(props);
+	};
+	const auto check_filters = [&](obs_source_t *owner, const std::string &id) {
+		std::vector<obs_source_t *> filters;
+		obs_source_enum_filters(
+			owner, [](obs_source_t *, obs_source_t *f, void *p) { static_cast<std::vector<obs_source_t *> *>(p)->push_back(f); },
+			&filters);
+		for (obs_source_t *f : filters)
+			check(f, id, obs_source_get_name(owner), obs_source_get_name(f));
+	};
+	for (const auto &in : inputs_) {
+		check(in.source, in.id, obs_source_get_name(in.source), {});
+		check_filters(in.source, in.id);
 	}
+	for (const auto *list : {&scenes_, &groups_})
+		for (const auto &e : *list)
+			check_filters(obs_scene_get_source(e.scene), e.id);
 	return out;
+}
+
+bool SceneCatalog::relink_file(const std::string &source_id, const std::string &filter_name, const std::string &property,
+			       int index, const std::string &path, CatalogError &err)
+{
+	// Only an entry that is missing now can be pointed elsewhere.
+	const auto now = missing_files();
+	const bool known = std::any_of(now.begin(), now.end(), [&](const MissingFile &m) {
+		return m.source_id == source_id && m.filter_name == filter_name && m.property == property && m.index == index;
+	});
+	obs_source_t *src = known ? source(source_id) : nullptr;
+	OBSSourceAutoRelease filter = src && !filter_name.empty() ? obs_source_get_filter_by_name(src, filter_name.c_str()) : nullptr;
+	if (!filter_name.empty())
+		src = filter;
+	std::error_code ec;
+	if (!src || !std::filesystem::exists(std::filesystem::u8path(path), ec)) {
+		err = make_error("not_found", "not_found", "file");
+		return false;
+	}
+	OBSDataAutoRelease settings = obs_source_get_settings(src);
+	OBSDataAutoRelease change = obs_data_create();
+	if (index < 0) {
+		obs_data_set_string(change, property.c_str(), path.c_str());
+	} else {
+		OBSDataArrayAutoRelease from = obs_data_get_array(settings, property.c_str());
+		OBSDataArrayAutoRelease to = obs_data_array_create();
+		for (size_t i = 0; i < obs_data_array_count(from); ++i) {
+			OBSDataAutoRelease one = obs_data_array_item(from, i);
+			OBSDataAutoRelease copy = obs_data_create_from_json(obs_data_get_json(one));
+			if (static_cast<int>(i) == index)
+				obs_data_set_string(copy, "value", path.c_str());
+			obs_data_array_push_back(to, copy);
+		}
+		obs_data_set_array(change, property.c_str(), to);
+	}
+	obs_source_update(src, change);
+	return true;
 }
 
 bool SceneCatalog::set_item_extras(const std::string &scene_id, int64_t item_id, obs_data_t *change, CatalogError &err)
@@ -2046,6 +2373,89 @@ bool SceneCatalog::restore_content(const std::string &scene_id, obs_data_t *cont
 	return true;
 }
 
+obs_data_t *SceneCatalog::scene_snapshot(const std::string &scene_id) const
+{
+	const auto found = std::find_if(scenes_.begin(), scenes_.end(), [&](const Scene &e) { return e.id == scene_id; });
+	obs_data_t *d = found == scenes_.end() ? nullptr : content(scene_id);
+	if (!d)
+		return nullptr;
+	obs_source_t *source = obs_scene_get_source(found->scene);
+	obs_data_set_string(d, "name", obs_source_get_name(source));
+	obs_data_set_int(d, "index", found - scenes_.begin());
+	obs_data_set_bool(d, "wasEdit", edit_scene_id() == scene_id);
+	// libobs numbers new items after the last number the scene gave out.
+	obs_source_save(source);
+	OBSDataAutoRelease settings = obs_source_get_settings(source);
+	obs_data_set_int(d, "idCounter", obs_data_get_int(settings, "id_counter"));
+	save_scene_filters(source, d);
+	std::string type;
+	uint32_t ms = 0;
+	scene_transition(scene_id, type, ms);
+	obs_data_set_string(d, "transitionType", type.c_str());
+	obs_data_set_int(d, "transitionMs", ms);
+	obs_data_set_bool(d, "portrait", found->portrait);
+	obs_data_set_int(d, "width", obs_source_get_width(source));
+	obs_data_set_int(d, "height", obs_source_get_height(source));
+	obs_data_set_string(d, "portraitSceneId", found->portrait_id.c_str());
+	OBSDataArrayAutoRelease linked = obs_data_array_create();
+	for (const auto &e : scenes_)
+		if (e.portrait_id == scene_id) {
+			OBSDataAutoRelease one = obs_data_create();
+			obs_data_set_string(one, "id", e.id.c_str());
+			obs_data_array_push_back(linked, one);
+		}
+	obs_data_set_array(d, "linked", linked);
+	obs_data_set_string(d, "sceneId", scene_id.c_str());
+	return d;
+}
+
+bool SceneCatalog::restore_scene(obs_data_t *snapshot)
+{
+	const std::string id = snapshot ? obs_data_get_string(snapshot, "sceneId") : "";
+	if (id.empty() || source(id) || scenes_.size() >= kMaxScenes)
+		return false;
+	obs_scene_t *scene = obs_scene_create(free_name(obs_data_get_string(snapshot, "name")).c_str());
+	if (!scene)
+		return false;
+	Scene e{id, scene};
+	obs_scene_release(scene);
+	scenes_.push_back(std::move(e));
+	if (obs_data_get_bool(snapshot, "portrait")) {
+		make_portrait(scene, static_cast<uint32_t>(obs_data_get_int(snapshot, "width")),
+			      static_cast<uint32_t>(obs_data_get_int(snapshot, "height")));
+		scenes_.back().portrait = true;
+	}
+	scenes_.back().portrait_id = obs_data_get_string(snapshot, "portraitSceneId");
+	{
+		obs_source_t *src = obs_scene_get_source(scene);
+		OBSDataAutoRelease settings = obs_source_get_settings(src);
+		obs_data_set_int(settings, "id_counter", obs_data_get_int(snapshot, "idCounter"));
+		obs_source_load(src);
+		OBSDataArrayAutoRelease filters = obs_data_get_array(snapshot, "filters");
+		source_filters::load_filters(src, filters);
+	}
+	std::vector<std::string> gone;
+	const bool ok = restore_content(id, snapshot, gone);
+	CatalogError ignore;
+	move_scene(id, static_cast<size_t>(obs_data_get_int(snapshot, "index")), ignore);
+	if (const char *type = obs_data_get_string(snapshot, "transitionType"); *type)
+		set_scene_transition(id, type, static_cast<uint32_t>(obs_data_get_int(snapshot, "transitionMs")), ignore);
+	OBSDataArrayAutoRelease linked = obs_data_get_array(snapshot, "linked");
+	for (size_t i = 0; i < obs_data_array_count(linked); ++i) {
+		OBSDataAutoRelease one = obs_data_array_item(linked, i);
+		for (auto &other : scenes_)
+			if (other.id == obs_data_get_string(one, "id") && other.portrait_id.empty())
+				other.portrait_id = id;
+	}
+	if (obs_data_get_bool(snapshot, "wasEdit")) {
+		if (studio_)
+			set_preview(id, ignore);
+		else
+			select(id);
+	}
+	return ok;
+}
+
 bool SceneCatalog::remove_item(const std::string &scene_id, int64_t item_id, std::vector<std::string> &removed_sources,
 			       CatalogError &err)
 {
@@ -2294,6 +2704,7 @@ obs_data_t *SceneCatalog::layout(const std::string &scene_id) const
 		OBSDataAutoRelease g = obs_data_create();
 		obs_data_set_string(g, "id", gid.c_str());
 		obs_data_set_string(g, "name", obs_source_get_name(obs_sceneitem_get_source(it)));
+		save_scene_filters(obs_sceneitem_get_source(it), g); // for a group that has to be built again
 		OBSDataArrayAutoRelease inner = obs_data_array_create();
 		items_of(find(gid), inner);
 		obs_data_set_array(g, "items", inner);
@@ -2410,6 +2821,8 @@ bool SceneCatalog::restore_layout(const std::string &scene_id, obs_data_t *layou
 			if (!src)
 				return false;
 			add_group_entry(gid, obs_group_from_source(src));
+			OBSDataArrayAutoRelease filters = obs_data_get_array(g, "filters");
+			source_filters::load_filters(src, filters);
 		}
 		std::vector<obs_sceneitem_t *> shown; // resize of the group waits until its items are back
 		for (const auto &[sc, one] : group_uses(gid))

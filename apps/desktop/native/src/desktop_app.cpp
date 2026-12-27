@@ -116,6 +116,24 @@ bool DesktopApp::create()
 			update_.init(uc);
 	}
 
+	preview_.set_drop([this](std::vector<std::string> paths) {
+		if (!engine_ || !engine_->ready())
+			return;
+		protocol::Request req;
+		req.cmd = "source.addFiles";
+		req.params = obs_data_create();
+		OBSDataArrayAutoRelease list = obs_data_array_create();
+		for (const std::string &path : paths) {
+			OBSDataAutoRelease one = obs_data_create();
+			obs_data_set_string(one, "path", path.c_str());
+			obs_data_array_push_back(list, one);
+		}
+		obs_data_set_array(req.params, "paths", list);
+		OBSDataAutoRelease result;
+		protocol::Error err;
+		if (!engine_command(req, result, err))
+			host_log::info("preview: dropped files not added (%s)", err.message.c_str());
+	});
 	preview_.create(
 		hwnd_, [this](const PreviewHost::Pointer &p) { return on_preview_pointer(p); },
 		[this](int vk, bool shift, bool ctrl, bool alt) {
@@ -283,7 +301,9 @@ void DesktopApp::init_engine()
 			engine_->editor().draw(v);
 		});
 		// Studio mode (Phase 6.1): the preview window shows Preview and Program side by side.
-		engine_->set_studio_view([this](bool enabled, obs_source_t *scene, bool solo) { preview_.set_studio(enabled, scene, solo); });
+		engine_->set_studio_view([this](bool enabled, obs_source_t *scene, bool solo, int inset, bool vertical) {
+			preview_.set_studio(enabled, scene, solo, static_cast<int>(inset * web_.rasterization_scale()), vertical);
+		});
 		preview_.attach_display();
 	}
 	host_log::info("engine start %s in %llu ms", ok ? "ok" : "FAILED", GetTickCount64() - t0);
@@ -309,7 +329,7 @@ LPCWSTR DesktopApp::on_preview_pointer(const PreviewHost::Pointer &p)
 		in.kind = "leave";
 		engine_->editor().pointer(in);
 	}
-	if (!p.program_side && engine_ && engine_->ready()) {
+	if (!p.program_side && engine_ && engine_->ready() && !engine_->filter_preview_active()) {
 		SceneEditor::Input in;
 		in.kind = p.kind;
 		in.button = p.button;
@@ -511,7 +531,17 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		number("zoom", z.zoom);
 		number("panX", z.x);
 		number("panY", z.y);
-		if (!std::isfinite(z.zoom) || !std::isfinite(z.x) || !std::isfinite(z.y)) {
+		const std::string mode = obs_data_get_string(req.params, "mode");
+		if (mode == "window" || mode == "canvas" || mode == "output") {
+			preview_.set_scale_mode(mode == "canvas" ? 1 : mode == "output" ? 2 : 0);
+			const PreviewHost::Zoom now = preview_.zoom();
+			z.zoom = now.zoom;
+			z.x = now.x;
+			z.y = now.y;
+		}
+		if (!mode.empty() && mode != "window" && mode != "canvas" && mode != "output") {
+			err = {"invalid_params", "invalid|mode"};
+		} else if (!std::isfinite(z.zoom) || !std::isfinite(z.x) || !std::isfinite(z.y)) {
 			err = {"invalid_params", "invalid|zoom"};
 		} else {
 			preview_.set_zoom(z.zoom, z.x, z.y);
@@ -521,6 +551,7 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			obs_data_set_double(result, "zoom", z.zoom);
 			obs_data_set_double(result, "panX", z.x);
 			obs_data_set_double(result, "panY", z.y);
+			obs_data_set_string(result, "mode", z.mode == 1 ? "canvas" : z.mode == 2 ? "output" : "window");
 		}
 	} else if (req.cmd == "preview.showMenu") {
 		// The detached window has no page to draw a menu in: the UI describes it, Windows shows it. Shown from

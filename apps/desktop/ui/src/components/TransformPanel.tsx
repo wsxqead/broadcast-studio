@@ -12,7 +12,10 @@ import { Button } from './ui/Button';
  * (source.transformChanged), also when the item is dragged on the preview
  * while the panel is open. Floats without hiding the preview (occlusion).
  */
-type Field = 'x' | 'y' | 'width' | 'height' | 'scaleX' | 'scaleY' | 'rot' | 'left' | 'top' | 'right' | 'bottom';
+type Field = 'boundsWidth' | 'boundsHeight' | 'x' | 'y' | 'width' | 'height' | 'scaleX' | 'scaleY' | 'rot' | 'left' | 'top' | 'right' | 'bottom';
+
+/** libobs alignment bits (left 1, right 2, top 4, bottom 8) in reading order. */
+const ALIGNMENTS = [5, 4, 6, 1, 0, 2, 9, 8, 10] as const;
 
 export function fmt(n: number): string {
   return String(Math.round(n * 100) / 100);
@@ -138,6 +141,16 @@ export function TransformPanel({ sceneId, itemId, onClose }: { sceneId: string; 
     />
   );
 
+  const pick = (key: 'alignment' | 'boundsType' | 'boundsAlignment', label: string, options: (string | number)[][], value: number) => (
+    <select className="ui-input" aria-label={label} data-field={key} disabled={off} value={value} onChange={(e) => void run('source.setTransform', { sceneId, itemId, [key]: Number(e.target.value) })}>
+      {options.map(([v, text]) => (
+        <option key={v} value={v}>
+          {text}
+        </option>
+      ))}
+    </select>
+  );
+
   return (
     <div className="props-panel transform-panel" ref={ref} role="dialog" aria-label={t('transform.title', { name: tf?.name ?? '' })} data-testid="transform-panel">
       <div className="props-panel__title">{t('transform.title', { name: tf?.name ?? '…' })}</div>
@@ -200,6 +213,35 @@ export function TransformPanel({ sceneId, itemId, onClose }: { sceneId: string; 
             <p className="prop__info small muted">
               {tf.sourceWidth ? t('transform.source', { w: tf.sourceWidth, h: tf.sourceHeight }) : t('transform.noSize')}
             </p>
+            <div className="prop">
+              <span className="prop__label small">{t('transform.alignment')}</span>
+              <span className="prop__row">{pick('alignment', t('transform.alignment'), ALIGNMENTS.map((v) => [v, t(`transform.alignment.${v}`)]), tf.alignment)}</span>
+            </div>
+            <div className="prop">
+              <span className="prop__label small">{t('transform.bounds')}</span>
+              <span className="prop__row">{pick('boundsType', t('transform.bounds'), [0, 1, 2, 3, 4, 5, 6].map((v) => [v, t(`transform.bounds.${v as 0}`)]), tf.boundsType)}</span>
+            </div>
+            {tf.boundsType !== 0 && (
+              <>
+                <div className="prop">
+                  <span className="prop__label small">{t('transform.boundsSize')}</span>
+                  <span className="prop__row">
+                    {input('boundsWidth', t('transform.boundsSize'), 1)}
+                    {input('boundsHeight', t('transform.boundsSize'), 1)}
+                  </span>
+                </div>
+                <div className="prop">
+                  <span className="prop__label small">{t('transform.boundsAlignment')}</span>
+                  <span className="prop__row">
+                    {pick('boundsAlignment', t('transform.boundsAlignment'), ALIGNMENTS.map((v) => [v, t(`transform.alignment.${v}`)]), tf.boundsAlignment)}
+                    <label className="prop--inline small">
+                      <input type="checkbox" data-field="cropToBounds" disabled={off} checked={tf.cropToBounds} onChange={(e) => void run('source.setTransform', { sceneId, itemId, cropToBounds: e.target.checked })} />
+                      {t('transform.cropToBounds')}
+                    </label>
+                  </span>
+                </div>
+              </>
+            )}
             <div className="prop">
               <span className="prop__label small">{t('transform.align')}</span>
               <span className="transform-panel__actions">

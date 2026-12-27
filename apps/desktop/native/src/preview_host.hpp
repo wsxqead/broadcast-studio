@@ -77,16 +77,20 @@ public:
 	// get, obs_render_main_texture). Off: the whole window is Program, as before.
 	// `preview_scene` (may be null) is held weakly; drawn on the graphics thread.
 	// solo: the whole window shows and edits `preview_scene` at its own size (a portrait scene).
-	void set_studio(bool enabled, obs_source *preview_scene, bool solo = false);
+	void set_studio(bool enabled, obs_source *preview_scene, bool solo = false, int solo_inset = 0, bool vertical = false);
 	bool studio() const { return studio_.load(); }
 	// Preview zoom (1 = fit the window, up to 8x) and the offset of the picture from the centre in
 	// window pixels. Not used in studio mode, where the two halves always fit.
 	struct Zoom {
 		float zoom = 1.0f, x = 0.0f, y = 0.0f;
+		int mode = 0; // 0 fit the window (times zoom), 1 canvas pixels 1:1, 2 output pixels 1:1
 	};
 	Zoom zoom() const;
 	void set_zoom(float zoom, float pan_x, float pan_y); // clamped to the window
 	void zoom_at(float factor, int client_x, int client_y); // the canvas point under the cursor stays
+	void set_scale_mode(int mode);                         // pan is reset
+	/** Files dropped onto the preview window. */
+	void set_drop(std::function<void(std::vector<std::string>)> fn) { on_files_ = std::move(fn); }
 	void pan_by(float dx, float dy);
 	void set_dpi(double dpi) { dpi_.store(static_cast<float>(dpi > 0 ? dpi : 1.0)); }
 	void destroy_display(); // before obs_shutdown and before the HWND goes
@@ -147,6 +151,9 @@ private:
 	mutable std::mutex preview_mutex_;
 	obs_weak_source *preview_scene_ = nullptr; // under preview_mutex_
 	std::atomic<bool> solo_{false};
+	std::atomic<bool> vertical_{false}; // studio mode: Preview above Program
+	std::atomic<int> solo_inset_{0}; // pixels at the right hidden by a floating panel
+	std::function<void(std::vector<std::string>)> on_files_;
 	mutable std::mutex zoom_mutex_;
 	Zoom zoom_;
 	POINT pan_from_{};

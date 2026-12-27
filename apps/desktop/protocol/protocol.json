@@ -48,6 +48,7 @@
     "config.import",
     "scene.create",
     "scene.remove",
+    "scene.removeMany",
     "scene.rename",
     "scene.duplicate",
     "scene.createPortrait",
@@ -58,6 +59,7 @@
     "source.listAll",
     "source.create",
     "source.addExisting",
+    "source.addFiles",
     "source.remove",
     "source.rename",
     "source.duplicate",
@@ -72,6 +74,8 @@
     "source.moveMany",
     "scene.setTransition",
     "source.missingFiles",
+    "source.relinkFile",
+    "source.relinkFolder",
     "source.copy",
     "source.paste",
     "source.pasteTransform",
@@ -100,6 +104,7 @@
     "filter.add",
     "filter.remove",
     "filter.update",
+    "filter.preview",
     "recording.check",
     "recording.pause",
     "recording.resume",
@@ -136,6 +141,10 @@
     "workspace.switch",
     "transition.list",
     "transition.set",
+    "transition.add",
+    "transition.rename",
+    "transition.remove",
+    "transition.setQuick",
     "hotkey.get",
     "hotkey.set",
     "platform.list",
@@ -169,6 +178,7 @@
     "studio.set",
     "studio.setPreview",
     "studio.transition",
+    "studio.tbar",
     "obs.scan",
     "obs.preview",
     "obs.import",
@@ -457,7 +467,14 @@
         "dockLayout": "string?",
         "previewEnabled": "bool?",
         "previewSnap": "bool?",
-        "previewEditMode": "string?"
+        "previewEditMode": "string?",
+        "previewSnapScreen": "bool?",
+        "previewSnapCenter": "bool?",
+        "previewSnapSources": "bool?",
+        "previewSafeAreas": "bool?",
+        "previewSpacing": "bool?",
+        "previewSnapDistance": "int?",
+        "previewScale": "string?"
       },
       "result": "{}",
       "notes": "config_service.cpp:1381,1099; params are workspace fields at top level; layout keys left,right,bottom,split,dockLeft,dockRight numbers (clamped); previewEditMode in {edit,interact}"
@@ -554,6 +571,13 @@
       "result": "{sceneId}",
       "notes": "engine_controller.cpp:998; name max 256 bytes (catalog limits to 64 chars)"
     },
+    "scene.removeMany": {
+      "params": {
+        "sceneIds": "array"
+      },
+      "result": "{removed,kept}",
+      "notes": "one undo step; array of {sceneId}"
+    },
     "scene.remove": {
       "params": {
         "sceneId": "string"
@@ -626,10 +650,29 @@
       "params": {
         "zoom": "number?",
         "panX": "number?",
-        "panY": "number?"
+        "panY": "number?",
+        "mode": "string?"
       },
       "result": "{zoom,panX,panY}",
       "notes": "zoom 1 = fit, up to 8; not used in studio mode"
+    },
+    "source.relinkFolder": {
+      "params": {
+        "folder": "string"
+      },
+      "result": "{relinked}",
+      "notes": "relinks missing files found by name in the folder"
+    },
+    "source.relinkFile": {
+      "params": {
+        "sourceId": "string",
+        "filterName": "string?",
+        "property": "string",
+        "index": "int?",
+        "path": "string"
+      },
+      "result": "{relinked}",
+      "notes": "only an entry listed by source.missingFiles; no file is moved"
     },
     "source.missingFiles": {
       "params": {},
@@ -690,6 +733,14 @@
       },
       "result": "{sourceId,itemId}",
       "notes": "engine_controller.cpp:1081; for audio device types settings.device_id (non-empty string) required, optional use_device_timing:bool; for process audio capture settings.window string? and priority int 0..2; other types settings applied via source_properties"
+    },
+    "source.addFiles": {
+      "params": {
+        "sceneId": "string",
+        "paths": "array?"
+      },
+      "result": "{added:[{sourceId,itemId}],skipped}",
+      "notes": "dropped files; the host fills paths from the File objects sent with the message; max 16"
     },
     "source.addExisting": {
       "params": {
@@ -788,7 +839,13 @@
     "editor.set": {
       "params": {
         "mode": "string?",
-        "snap": "bool?"
+        "snap": "bool?",
+        "snapScreen": "bool?",
+        "snapCenter": "bool?",
+        "snapSources": "bool?",
+        "safeAreas": "bool?",
+        "spacing": "bool?",
+        "snapDistance": "int?"
       },
       "result": "{mode,snap,sceneId,itemId,canUndo,canRedo,undoLabel,redoLabel}",
       "notes": "scene_editor.cpp:687; at least one of mode/snap required; mode in {edit,interact}"
@@ -796,7 +853,8 @@
     "editor.select": {
       "params": {
         "sceneId": "string",
-        "itemId": "int"
+        "itemId": "int",
+        "also": "array?"
       },
       "result": "{mode,snap,sceneId,itemId,canUndo,canRedo,undoLabel,redoLabel}",
       "notes": "scene_editor.cpp:722; itemId 0 = deselect; sceneId = edit scene or a group it shows"
@@ -830,7 +888,13 @@
         "width": "number?",
         "height": "number?",
         "rot": "number?",
-        "crop": "object?"
+        "crop": "object?",
+        "boundsType": "int?",
+        "boundsAlignment": "int?",
+        "cropToBounds": "bool?",
+        "alignment": "int?",
+        "boundsWidth": "number?",
+        "boundsHeight": "number?"
       },
       "result": "{sceneId,itemId,name,x,y,scaleX,scaleY,rot,width,height,sourceWidth,sourceHeight,crop:{left,top,right,bottom},alignment,boundsType,boundsWidth,boundsHeight,flipH,flipV,locked,visible}",
       "notes": "scene_editor.cpp:590,755; crop = {left?,top?,right?,bottom?} ints 0..100000; scale magnitude 1e-4..1e4; width/height 1..1e6; x,y,rot within +-1e6; rejected 'locked|' if item locked"
@@ -911,6 +975,14 @@
       },
       "result": "{sourceId,sourceName,filters:[{name,type,typeName,enabled,supported,kind}]}",
       "notes": "engine_controller.cpp:1351"
+    },
+    "filter.preview": {
+      "params": {
+        "sourceId": "string",
+        "inset": "int?"
+      },
+      "result": "{active}",
+      "notes": "one video source alone in the preview; empty id stops"
     },
     "filter.update": {
       "params": {
@@ -1205,6 +1277,36 @@
       "result": "{type,durationMs,minDurationMs,maxDurationMs,types:[{id,name,fixed,available}]}",
       "notes": "engine_controller.cpp:496,873"
     },
+    "transition.setQuick": {
+      "params": {
+        "items": "array"
+      },
+      "result": "transition.list shape",
+      "notes": "array of {type,durationMs}, max 8"
+    },
+    "transition.remove": {
+      "params": {
+        "id": "string"
+      },
+      "result": "transition.list shape",
+      "notes": "added transitions only; users fall back to fade/default"
+    },
+    "transition.rename": {
+      "params": {
+        "id": "string",
+        "name": "string"
+      },
+      "result": "transition.list shape",
+      "notes": "added transitions only"
+    },
+    "transition.add": {
+      "params": {
+        "type": "string",
+        "name": "string"
+      },
+      "result": "transition.list shape + added",
+      "notes": "a further transition of a type; key type#n"
+    },
     "transition.set": {
       "params": {
         "type": "string?",
@@ -1363,7 +1465,10 @@
     "studio.set": {
       "params": {
         "enabled": "bool?",
-        "swap": "bool?"
+        "swap": "bool?",
+        "duplicate": "bool?",
+        "duplicateSources": "bool?",
+        "vertical": "bool?"
       },
       "result": "{enabled,previewSceneId,programSceneId,swap,live,sharedCount,shared:[{name}]}",
       "notes": "engine_controller.cpp:465; at least one of enabled/swap required"
@@ -1374,6 +1479,14 @@
       },
       "result": "{enabled,previewSceneId,programSceneId,swap,live,sharedCount,shared:[{name}]}",
       "notes": "engine_controller.cpp:481"
+    },
+    "studio.tbar": {
+      "params": {
+        "value": "number",
+        "release": "bool?"
+      },
+      "result": "{...studio.get}",
+      "notes": "0..1; release >=0.9 finishes, <=0.1 takes back"
     },
     "studio.transition": {
       "params": {

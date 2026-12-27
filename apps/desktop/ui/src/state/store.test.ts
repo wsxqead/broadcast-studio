@@ -75,7 +75,7 @@ describe('full output lists (Phase 5.1)', () => {
 });
 
 describe('studio mode state (Phase 6.1)', () => {
-  const studio = { enabled: true, previewSceneId: 'b', programSceneId: 'a', swap: true, live: false, sharedCount: 1, shared: [{ name: 'x' }] };
+  const studio = { enabled: true, previewSceneId: 'b', programSceneId: 'a', swap: true, tbar: -1, duplicate: false, duplicateSources: false, vertical: false, live: false, sharedCount: 1, shared: [{ name: 'x' }] };
   const scenes = [
     { id: 'a', name: 'A' },
     { id: 'b', name: 'B' },

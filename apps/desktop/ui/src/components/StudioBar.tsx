@@ -1,6 +1,8 @@
+import { useRef, useState } from 'react';
 import { useApp } from '../app/context';
 import { useT } from '../i18n';
 import { Button } from './ui/Button';
+import { ButtonMenu, type MenuItem } from './ui/Menu';
 import { Tooltip } from './ui/Tooltip';
 
 /**
@@ -24,9 +26,90 @@ function useStudio() {
 }
 
 
+/**
+ * T-bar: the transition from Program to Preview by hand. Only one request is on the way at a time (the latest
+ * position is sent when it returns); letting go near an end finishes it or takes it back.
+ */
+function TBar({ disabled }: { disabled: boolean }) {
+  const { bridge, state } = useApp();
+  const t = useT();
+  const held = state.scenes?.studio?.tbar ?? -1;
+  const [drag, setDrag] = useState<number | null>(null);
+  const flight = useRef(false);
+  const next = useRef<{ value: number; release: boolean } | null>(null);
+  const send = (value: number, release: boolean) => {
+    // A release is not overtaken by a later move of the same gesture.
+    next.current = { value, release: release || (next.current?.release ?? false) };
+    if (flight.current) return;
+    const step = () => {
+      const p = next.current;
+      next.current = null;
+      if (!p) {
+        flight.current = false;
+        return;
+      }
+      void bridge
+        .request('studio.tbar', p)
+        .catch(() => undefined)
+        .then(step);
+    };
+    flight.current = true;
+    step();
+  };
+  const value = drag ?? Math.round(Math.max(0, held) * 1000);
+  const release = () => {
+    if (drag === null) return;
+    send(drag / 1000, true);
+    setDrag(null);
+  };
+  return (
+    <input
+      type="range"
+      className="studio__tbar"
+      data-testid="studio-tbar"
+      aria-label={t('studio.tbar')}
+      title={t('studio.tbarHint')}
+      min={0}
+      max={1000}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => {
+        const v = Number(e.target.value);
+        setDrag(v);
+        send(v / 1000, false);
+      }}
+      onPointerUp={release}
+      onKeyUp={release}
+    />
+  );
+}
+
 /** Studio mode switch, transition button and swap option: sit in the preview header (Phase 12: no extra row). */
 export function StudioControls() {
-  const { actions, t, studio, enabled, ready, transitioning, same } = useStudio();
+  const { state, actions, t, studio, enabled, ready, transitioning, same: sameScene } = useStudio();
+  // With duplication the scene on air can be sent again (to carry its edits over).
+  const same = sameScene && !studio?.duplicate;
+  const tr = state.transition;
+  const quick = tr?.quick ?? [];
+  const nameOf = (type: string) => [...(tr?.types ?? []), ...(tr?.instances ?? [])].find((x) => x.id === type)?.name ?? type;
+  const quickLabel = (q: { type: string; durationMs: number }) =>
+    q.durationMs === 300 && (q.type === 'cut_transition' || q.type === 'fade_transition') ? t(`studio.quick.${q.type}`) : `${nameOf(q.type)} ${q.durationMs}`;
+  const moreItems: MenuItem[] = [
+    {
+      label: t('studio.quickAdd', { name: nameOf(tr?.type ?? ''), ms: tr?.durationMs ?? 0 }),
+      disabled: !tr || quick.length >= 8 || quick.some((q) => q.type === tr.type && q.durationMs === tr.durationMs),
+      onSelect: () => tr && void actions.transitionSetQuick([...quick, { type: tr.type, durationMs: tr.durationMs }]),
+    },
+    ...quick.map((q, i) => ({ label: t('studio.quickRemove', { name: `${nameOf(q.type)} ${q.durationMs} ms` }), onSelect: () => void actions.transitionSetQuick(quick.filter((_, j) => j !== i)) })),
+    { label: t('studio.duplicate'), separator: true, checked: !!studio?.duplicate, onSelect: () => void actions.studioSetDuplicate(!studio?.duplicate) },
+    {
+      label: t('studio.duplicateSources'),
+      checked: !!studio?.duplicateSources,
+      disabled: !studio?.duplicate,
+      onSelect: () => void actions.studioSetDuplicateSources(!studio?.duplicateSources),
+    },
+    { label: t('studio.vertical'), checked: !!studio?.vertical, onSelect: () => void actions.studioSetVertical(!studio?.vertical) },
+  ];
   return (
     <span className="studio__row" data-testid="studio-bar">
       <Tooltip text={t('studio.toggleHint')}>
@@ -41,19 +124,21 @@ export function StudioControls() {
               {transitioning ? t('transition.running') : t('studio.transition')}
             </Button>
           </Tooltip>
-          {(['cut_transition', 'fade_transition'] as const).map((type) => (
-            <Tooltip key={type} text={t('studio.quickHint')}>
-              <Button small disabled={!ready || transitioning || same} data-testid={`studio-quick-${type}`} onClick={() => void actions.studioQuickTransition(type, 300)}>
-                {t(`studio.quick.${type}`)}
+          {quick.map((q) => (
+            <Tooltip key={`${q.type}/${q.durationMs}`} text={t('studio.quickHint')}>
+              <Button small disabled={!ready || transitioning || same} data-testid={`studio-quick-${q.type}`} onClick={() => void actions.studioQuickTransition(q.type, q.durationMs)}>
+                {quickLabel(q)}
               </Button>
             </Tooltip>
           ))}
+          <TBar disabled={!ready || (transitioning && (studio?.tbar ?? -1) < 0) || same} />
           <Tooltip text={t('studio.swapHint')}>
             <label className="small studio__swap">
               <input type="checkbox" checked={!!studio?.swap} disabled={!ready} onChange={(e) => void actions.studioSetSwap(e.target.checked)} />
               {t('studio.swap')}
             </label>
           </Tooltip>
+          <ButtonMenu label={t('studio.more')} items={moreItems} testId="studio-more" />
         </>
       )}
     </span>

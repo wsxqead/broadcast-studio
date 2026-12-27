@@ -18,6 +18,8 @@ import {
 
 interface WebViewLike {
   postMessage(message: string): void;
+  /** WebView2: sends File objects along, so the host can read their paths. */
+  postMessageWithAdditionalObjects?(message: string, objects: ArrayLike<File>): void;
   addEventListener(type: 'message', listener: (e: { data: unknown }) => void): void;
   removeEventListener(type: 'message', listener: (e: { data: unknown }) => void): void;
 }
@@ -69,7 +71,7 @@ export class Bridge {
     return this.webview !== undefined;
   }
 
-  request<T = unknown>(cmd: Command, params: Record<string, unknown> = {}, timeoutMs = 5000): Promise<T> {
+  request<T = unknown>(cmd: Command, params: Record<string, unknown> = {}, timeoutMs = 5000, files?: ArrayLike<File>): Promise<T> {
     if (!this.webview) return Promise.reject(new BridgeError('no_host', 'native host not available'));
     if (!COMMANDS.includes(cmd)) return Promise.reject(new BridgeError('unknown_command', cmd));
     const id = this.nextId++;
@@ -80,7 +82,8 @@ export class Bridge {
         reject(new BridgeError('timeout', `${cmd}: no response in ${timeoutMs} ms`));
       }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
-      this.webview?.postMessage(JSON.stringify(message));
+      if (files && this.webview?.postMessageWithAdditionalObjects) this.webview.postMessageWithAdditionalObjects(JSON.stringify(message), files);
+      else this.webview?.postMessage(JSON.stringify(message));
     });
   }
 

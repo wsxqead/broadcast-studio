@@ -68,6 +68,7 @@ private:
 	void fail(const char *stage, HRESULT hr, bool runtime_missing);
 	void on_process_failed(int kind, int exit_code, const std::string &description);
 	bool recovery_allowed();
+	static std::string with_file_paths(ICoreWebView2WebMessageReceivedEventArgs *args, std::string message);
 
 	Config config_;
 	std::wstring origin_;

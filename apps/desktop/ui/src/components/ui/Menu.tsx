@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { PREVIEW_POINTER_DOWN, useOcclusion } from '../../app/occlusion';
 import { Icon } from './Icon';
 
@@ -92,6 +92,34 @@ export function Menu({
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * A menu under its button that is not clipped by the box the button sits in (a dock header and a panel
+ * body cut off an ordinary drop-down).
+ */
+export function ButtonMenu({ label, title, items, testId }: { label: ReactNode; title?: string; items: MenuItem[]; testId?: string }) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  return (
+    <span className="ui-menu">
+      <button
+        type="button"
+        className="ui-menu__trigger"
+        title={title}
+        aria-haspopup="menu"
+        aria-expanded={!!at}
+        data-testid={testId}
+        onMouseDown={(e) => e.stopPropagation()} // the outside-press dismissal must not close it first
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setAt(at ? null : { x: r.left, y: r.bottom + 2 });
+        }}
+      >
+        {label}
+      </button>
+      {at && <ContextMenu x={at.x} y={at.y} items={items} onClose={() => setAt(null)} />}
+    </span>
   );
 }
 

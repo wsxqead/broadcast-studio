@@ -67,6 +67,7 @@ import {
   type ConfigKind,
   type ConfigSnapshot,
   type EditorMode,
+  type EditorState,
   type EngineState,
   type DockList,
   type EventName,
@@ -145,7 +146,7 @@ export function App() {
   const [filtersFor, setFiltersFor] = useState<string | null>(null);
   const [advancedAudio, setAdvancedAudio] = useState<{ focus?: string } | null>(null);
   // Preview editor options from the host workspace, applied once the engine is ready (Phase 5.3).
-  const [editorPrefs, setEditorPrefs] = useState<{ mode?: EditorMode; snap?: boolean } | null>(null);
+  const [editorPrefs, setEditorPrefs] = useState<(Partial<Pick<EditorState, 'snap' | 'snapScreen' | 'snapCenter' | 'snapSources' | 'safeAreas' | 'spacing' | 'snapDistance'>> & { mode?: EditorMode }) | null>(null);
   const editorPrefsApplied = useRef(false);
   const anyModal = useAnyModalOpen();
   const dockState = useDockLayout();
@@ -188,12 +189,25 @@ export function App() {
   }, []);
   useEffect(() => {
     if (!workspaceLoaded.current || WINDOW_PANEL) return undefined;
-    const editor = editorPrefsApplied.current && state.editor ? { previewEditMode: state.editor.mode, previewSnap: state.editor.snap } : {};
+    const ed = state.editor;
+    const editor =
+      editorPrefsApplied.current && ed
+        ? {
+            previewEditMode: ed.mode,
+            previewSnap: ed.snap,
+            previewSnapScreen: ed.snapScreen,
+            previewSnapCenter: ed.snapCenter,
+            previewSnapSources: ed.snapSources,
+            previewSafeAreas: ed.safeAreas,
+            previewSpacing: ed.spacing,
+            previewSnapDistance: ed.snapDistance,
+          }
+        : {};
     const timer = window.setTimeout(() => {
       void bridge.request('workspace.save', { dockLayout: serializeDockLayout(layout), previewEnabled, ...editor }).catch(() => undefined);
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [layout, previewEnabled, workspaceKick, state.editor?.mode, state.editor?.snap]); // eslint-disable-line react-hooks/exhaustive-deps -- only the editor options matter
+  }, [layout, previewEnabled, workspaceKick, JSON.stringify([state.editor?.mode, state.editor?.snap, state.editor?.snapScreen, state.editor?.snapCenter, state.editor?.snapSources, state.editor?.safeAreas, state.editor?.spacing, state.editor?.snapDistance])]); // eslint-disable-line react-hooks/exhaustive-deps -- only the editor options matter
 
   const sync = useCallback(async () => {
     try {
@@ -259,7 +273,16 @@ export function App() {
         if (WINDOW_PANEL) return; // a panel window has no layout of its own
         // A workspace the UI never saved starts with the default layout (a cache in localStorage may belong to another settings folder).
         applyWorkspaceRef.current?.(w);
-        setEditorPrefs({ mode: w.previewEditMode, snap: w.previewSnap });
+        setEditorPrefs({
+          mode: w.previewEditMode,
+          snap: w.previewSnap,
+          snapScreen: w.previewSnapScreen,
+          snapCenter: w.previewSnapCenter,
+          snapSources: w.previewSnapSources,
+          safeAreas: w.previewSafeAreas,
+          spacing: w.previewSpacing,
+          snapDistance: w.previewSnapDistance,
+        });
         workspaceLoaded.current = true;
         setWorkspaceReady(true);
         if (w.fresh) setWorkspaceKick((k) => k + 1); // save the current (localStorage) values once
@@ -631,15 +654,38 @@ export function App() {
   // Phase 5.3: editor options saved in the workspace, applied once the engine runs.
   useEffect(() => {
     if (!state.engineReady || !editorPrefs || editorPrefsApplied.current) return;
-    const params: Record<string, unknown> = {};
-    if (editorPrefs.mode) params.mode = editorPrefs.mode;
-    if (editorPrefs.snap !== undefined) params.snap = editorPrefs.snap;
+    const params: Record<string, unknown> = Object.fromEntries(Object.entries(editorPrefs).filter(([, v]) => v !== undefined));
     const done = () => {
       editorPrefsApplied.current = true;
     };
     if (Object.keys(params).length === 0) done();
     else void bridge.request('editor.set', params).then(done, done);
   }, [state.engineReady, editorPrefs]);
+
+  // Files dropped on the window become sources of the shown scene. Without this the page would try to open them.
+  const dropScene = state.sources?.sceneId ?? '';
+  useEffect(() => {
+    const isFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+    const over = (e: DragEvent) => {
+      if (isFiles(e)) e.preventDefault();
+    };
+    const drop = (e: DragEvent) => {
+      if (!isFiles(e)) return;
+      e.preventDefault();
+      const files = e.dataTransfer?.files;
+      if (!files?.length || !state.engineReady || !dropScene) return;
+      bridge
+        .request<{ skipped: number }>('source.addFiles', { sceneId: dropScene }, 20000, files)
+        .then((r) => r.skipped > 0 && dispatch({ type: 'notice', level: 'error', text: translate(lang, 'sources.dropSkipped', { n: r.skipped }), at: Date.now() }))
+        .catch((err: unknown) => dispatch({ type: 'notice', level: 'error', text: describeError(lang, err), at: Date.now() }));
+    };
+    window.addEventListener('dragover', over);
+    window.addEventListener('drop', drop);
+    return () => {
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('drop', drop);
+    };
+  }, [state.engineReady, dropScene, lang]);
 
   // Undo / redo of placement edits (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z) when the
   // focus is not in a text field or dialog. The native preview window has the

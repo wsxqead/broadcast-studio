@@ -26,6 +26,13 @@ export function createActions(run: Run, ask: Ask = (_setting, go) => go()) {
     sceneMove: (sceneId: string, index: number) => run('scene.move', { sceneId, index }),
     transitionSetType: (type: string) => run('transition.set', { type }),
     transitionSetDuration: (durationMs: number) => run('transition.set', { durationMs }),
+    transitionAdd: (type: string, name: string) => run('transition.add', { type, name }),
+    transitionRename: (id: string, name: string) => run('transition.rename', { id, name }),
+    transitionRemove: (id: string) => run('transition.remove', { id }),
+    transitionSetQuick: (items: { type: string; durationMs: number }[]) => run('transition.setQuick', { items }),
+    studioSetDuplicate: (duplicate: boolean) => run('studio.set', { duplicate }),
+    studioSetDuplicateSources: (duplicateSources: boolean) => run('studio.set', { duplicateSources }),
+    studioSetVertical: (vertical: boolean) => run('studio.set', { vertical }),
     // outputs and recording
     outputStart: (id: string) => ask('confirmStreamStart', () => run('output.start', { id })),
     outputStop: (id: string) => ask('confirmStreamStop', () => run('output.stop', { id })),

@@ -129,7 +129,8 @@ export function EditorTest({ mode }: { mode: number }) {
       await set(a.itemId, { x: 200, y: 200 });
       await set(b.itemId, { x: 1300, y: 100 }); // away from A until the overlap step
       await set(br.itemId, { x: 1100, y: 600 });
-      await req('editor.set', { mode: 'edit', snap: true });
+      // Source snapping would pull the dragged items to each other (wp2/edit-canvas.mjs checks it).
+      await req('editor.set', { mode: 'edit', snap: true, snapSources: false });
       let g = await geometry();
       add('editor: edit mode, snap on, preview geometry', (await editor()).mode === 'edit' && g.previewWidth > 0, `preview ${g.previewWidth}x${g.previewHeight} dpi ${g.scale} canvas/px ${g.perPx.toFixed(3)}`);
       await sleep(300);

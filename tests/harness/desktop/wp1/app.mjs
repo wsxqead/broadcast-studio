@@ -71,6 +71,7 @@ export async function launch(dataDir, { args = ['--dev-template'], port = 9223 }
   const page = await connect(main);
   process.once('exit', () => app.exit === null && proc.kill());
   app.evaluate = page.evaluate;
+  app.cdp = page.cdp;
   app.shot = async () => (await page.cdp('Page.captureScreenshot', { format: 'png' })).result?.data; // our window's web page only
   // The document can still be replaced right after its target appears, so the helper is installed in the same
   // evaluation as each call. It also keeps every engine event in window.__ev.

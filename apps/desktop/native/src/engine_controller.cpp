@@ -27,6 +27,8 @@
 
 namespace {
 
+std::string ustr(const std::filesystem::path &p); // UTF-8, defined further down
+
 // "video" | "audio" of an allow-listed filter type ("" for other types).
 const char *kind_of(const std::string &type)
 {
@@ -199,7 +201,8 @@ std::string EngineController::unresolve_path(const std::string &value) const
 void EngineController::clear_content()
 {
 	if (view_fn_)
-		view_fn_(false, nullptr, false); // the preview window must not hold the Preview scene any more
+		view_fn_(false, nullptr, false, 0, false); // the preview window must not hold the Preview scene any more
+	set_filter_preview({}, 0);
 	editor_.reset(); // selection, history and the weak scene reference go with the content
 	mixer_.release_all();
 	global_.release_all(); // channels 1/3 released before the scenes (channel 0)
@@ -507,15 +510,16 @@ bool EngineController::mutates_collection(const std::string &cmd)
 	static const char *const kCmds[] = {"scene.select",     "source.setVisible", "audio.setVolume",   "audio.setMuted",
 					    "scene.create",     "scene.remove",      "scene.rename",      "scene.duplicate",
 					    "scene.createPortrait", "scene.linkPortrait",
-					    "scene.move",       "source.create",     "source.addExisting", "source.remove", "source.removeMany", "source.moveMany", "scene.setTransition",
+					    "scene.move",       "source.create",     "source.addExisting", "source.addFiles", "source.remove", "source.removeMany", "source.moveMany", "scene.setTransition",
 					    "source.rename",    "source.duplicate",  "source.setLocked",  "source.move",
 					    "source.group",     "source.ungroup",    "source.moveToGroup", "source.removeFromGroup",
 					    "source.setBlend",  "source.setDeinterlace", "source.setItemExtras", "source.paste",      "source.pasteTransform", "source.pasteFilters",
-					    "source.setProperties", "source.setTransform", "source.transformAction",
+					    "source.setProperties", "source.relinkFile", "source.relinkFolder", "source.setTransform", "source.transformAction",
 					    "editor.undo",      "editor.redo",       "audio.setAdvanced", "filter.add",
 					    "filter.remove",    "filter.update",     "transition.set",
 					    "studio.set",       "studio.setPreview", "studio.transition",
-					    "transition.setProperties"};
+					    "transition.setProperties",
+					    "transition.add",   "transition.rename", "transition.remove", "transition.setQuick", "studio.tbar"};
 	return std::find(std::begin(kCmds), std::end(kCmds), cmd) != std::end(kCmds);
 }
 
@@ -581,6 +585,10 @@ obs_data_t *EngineController::studio_json() const
 	obs_data_set_bool(d, "swap", scenes_.swap_after_transition());
 	// Edits of the Preview scene's items reach Program (Preview is Program or nested in it).
 	obs_data_set_bool(d, "live", scenes_.preview_is_live());
+	obs_data_set_double(d, "tbar", scenes_.tbar_value());
+	obs_data_set_bool(d, "duplicate", scenes_.duplicate_scenes());
+	obs_data_set_bool(d, "duplicateSources", scenes_.duplicate_sources());
+	obs_data_set_bool(d, "vertical", scenes_.vertical_layout());
 	// Inputs both scenes show: their properties, filters and audio are one object.
 	const std::vector<std::string> shared = scenes_.shared_with_program();
 	obs_data_set_int(d, "sharedCount", static_cast<long long>(shared.size()));
@@ -598,13 +606,38 @@ void EngineController::sync_studio_view()
 {
 	if (!view_fn_)
 		return;
+	if (!filter_preview_.empty()) {
+		if (obs_source_t *solo = scenes_.source(filter_preview_)) {
+			view_fn_(false, solo, true, filter_preview_inset_, false);
+			return;
+		}
+		set_filter_preview({}, 0); // the source is gone
+		return;
+	}
 	// Editing a portrait scene takes the whole preview, studio mode or not.
 	if (!scenes_.portrait_edit_id().empty()) {
-		view_fn_(false, scenes_.source(scenes_.portrait_edit_id()), true);
+		view_fn_(false, scenes_.source(scenes_.portrait_edit_id()), true, -1, false); // -1: with the editing overlay
 		return;
 	}
 	obs_source_t *preview = scenes_.studio() ? scenes_.source(scenes_.preview_scene_id()) : nullptr;
-	view_fn_(scenes_.studio(), preview, false);
+	view_fn_(scenes_.studio(), preview, false, 0, scenes_.vertical_layout());
+}
+
+void EngineController::set_filter_preview(const std::string &id, int inset)
+{
+	obs_source_t *next = id.empty() ? nullptr : scenes_.source(id);
+	if (filter_preview_source_) {
+		obs_source_dec_showing(filter_preview_source_);
+		filter_preview_source_ = nullptr;
+	}
+	filter_preview_.clear();
+	if (next && (obs_source_get_output_flags(next) & OBS_SOURCE_VIDEO)) {
+		filter_preview_ = id;
+		filter_preview_inset_ = inset;
+		filter_preview_source_ = next; // shown although its scene may not be on the air
+		obs_source_inc_showing(next);
+	}
+	sync_studio_view();
 }
 
 bool EngineController::handle_studio_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
@@ -618,7 +651,9 @@ bool EngineController::handle_studio_command(const protocol::Request &req, OBSDa
 	}
 	if (c == "studio.set") {
 		const bool has_enabled = obs_data_has_user_value(p, "enabled"), has_swap = obs_data_has_user_value(p, "swap");
-		if (!has_enabled && !has_swap) {
+		const bool has_option = obs_data_has_user_value(p, "duplicate") || obs_data_has_user_value(p, "duplicateSources") ||
+					obs_data_has_user_value(p, "vertical");
+		if (!has_enabled && !has_swap && !has_option) {
 			err = {"invalid_params", "enabled or swap required"};
 			return false;
 		}
@@ -628,6 +663,12 @@ bool EngineController::handle_studio_command(const protocol::Request &req, OBSDa
 		// Switching the mode changes what the editor and the preview show, never what the outputs and the
 		// recording get (they read the Program canvas), so it is allowed while on air.
 		scenes_.set_swap_after_transition(swap);
+		bool duplicate = scenes_.duplicate_scenes(), copies = scenes_.duplicate_sources(), vertical = scenes_.vertical_layout();
+		if ((obs_data_has_user_value(p, "duplicate") && !protocol::get_bool(p, "duplicate", duplicate, err)) ||
+		    (obs_data_has_user_value(p, "duplicateSources") && !protocol::get_bool(p, "duplicateSources", copies, err)) ||
+		    (obs_data_has_user_value(p, "vertical") && !protocol::get_bool(p, "vertical", vertical, err)))
+			return false;
+		scenes_.set_studio_options(duplicate, copies, vertical);
 		if (!scenes_.set_studio(enabled)) {
 			err = {"rejected", "studio mode could not be turned on"};
 			return false;
@@ -640,6 +681,21 @@ bool EngineController::handle_studio_command(const protocol::Request &req, OBSDa
 			err = {ce.code, ce.message};
 			return false;
 		}
+	} else if (c == "studio.tbar") {
+		double value = 0;
+		if (!protocol::get_number(p, "value", value, err))
+			return false;
+		if (!scenes_.tbar(value, obs_data_get_bool(p, "release"), ce)) {
+			err = {ce.code, ce.message};
+			return false;
+		}
+		result = studio_json();
+		// While the bar moves only its own start and end change the scene list.
+		const bool used = scenes_.tbar_value() >= 0;
+		if (used != tbar_used_ || obs_data_get_bool(p, "release"))
+			emit_scene_changed();
+		tbar_used_ = used;
+		return true;
 	} else if (c == "studio.transition") {
 		if (obs_data_has_user_value(p, "type")) {
 			std::string type;
@@ -683,6 +739,22 @@ obs_data_t *EngineController::transition_json() const
 		types.emplace_back(it);
 	}
 	set_array(d, "types", types);
+	std::vector<OBSDataAutoRelease> extra, quick;
+	for (const auto &i : scenes_.transition_instances()) {
+		obs_data_t *it = obs_data_create();
+		obs_data_set_string(it, "id", i.key.c_str());
+		obs_data_set_string(it, "name", i.name.c_str());
+		obs_data_set_string(it, "type", SceneCatalog::type_of(i.key).c_str());
+		extra.emplace_back(it);
+	}
+	for (const auto &q : scenes_.quick_transitions()) {
+		obs_data_t *it = obs_data_create();
+		obs_data_set_string(it, "type", q.type.c_str());
+		obs_data_set_int(it, "durationMs", q.duration_ms);
+		quick.emplace_back(it);
+	}
+	set_array(d, "instances", extra);
+	set_array(d, "quick", quick);
 	return d;
 }
 
@@ -1027,10 +1099,14 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		if (!protocol::get_string(p, "sceneId", scene, err) || !protocol::get_int(p, "itemId", item, err) ||
 		    !protocol::get_bool(p, "visible", visible, err))
 			return false;
+		SceneItemInfo was;
+		const bool had = scenes_.item(scene, item, was);
 		if (!scenes_.set_item_visible(scene, item, visible)) {
 			err = {"not_found", "no such scene item"};
 			return false;
 		}
+		if (had)
+			editor_.record_visible(scene, item, was.visible, visible);
 		result = obs_data_create();
 		emit_source_changed(scene, item);
 		return true;
@@ -1090,10 +1166,58 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		return handle_recording_files(req, result, err);
 	if (c == "audio.devices" || c == "audio.setAdvanced")
 		return handle_audio_command(req, result, err);
-	if (c.rfind("filter.", 0) == 0)
+	if (c.rfind("filter.", 0) == 0 && c != "filter.preview") // one source alone in the preview: below
 		return handle_filter_command(req, result, err);
+	if (c == "filter.preview") {
+		int64_t inset = 0;
+		if (obs_data_has_user_value(p, "inset") && !protocol::get_int(p, "inset", inset, err))
+			return false;
+		set_filter_preview(obs_data_get_string(p, "sourceId"), static_cast<int>(std::clamp<int64_t>(inset, 0, 4000)));
+		result = obs_data_create();
+		obs_data_set_bool(result, "active", !filter_preview_.empty());
+		return true;
+	}
 	if (c == "transition.list") {
 		result = transition_json();
+		return true;
+	}
+	if (c == "transition.add" || c == "transition.rename" || c == "transition.remove" || c == "transition.setQuick") {
+		CatalogError ce;
+		bool ok = false;
+		std::string type, key, name;
+		if (c == "transition.add") {
+			if (!protocol::get_string(p, "type", type, err, 64) || !protocol::get_string(p, "name", name, err, 256))
+				return false;
+			ok = scenes_.add_transition(type, name, key, ce);
+		} else if (c == "transition.rename") {
+			if (!protocol::get_string(p, "id", key, err, 64) || !protocol::get_string(p, "name", name, err, 256))
+				return false;
+			ok = scenes_.rename_transition(key, name, ce);
+		} else if (c == "transition.remove") {
+			if (!protocol::get_string(p, "id", key, err, 64))
+				return false;
+			ok = scenes_.remove_transition(key, ce);
+		} else {
+			OBSDataArrayAutoRelease list = obs_data_get_array(p, "items");
+			std::vector<SceneCatalog::QuickTransition> quick;
+			for (size_t i = 0; i < obs_data_array_count(list) && i < 16; ++i) {
+				OBSDataAutoRelease one = obs_data_array_item(list, i);
+				quick.push_back({obs_data_get_string(one, "type"),
+						 static_cast<uint32_t>(std::clamp<long long>(obs_data_get_int(one, "durationMs"), 0, 1000000))});
+			}
+			ok = scenes_.set_quick_transitions(std::move(quick), ce);
+		}
+		if (!ok) {
+			err = {ce.code, ce.message};
+			return false;
+		}
+		result = transition_json();
+		if (c == "transition.add")
+			obs_data_set_string(result, "added", key.c_str());
+		OBSDataAutoRelease ev = transition_json();
+		emit_("transition.changed", ev);
+		if (c == "transition.remove")
+			emit_scene_changed(); // scenes that used it
 		return true;
 	}
 	if (c == "encoder.getProperties") {
@@ -1331,14 +1455,48 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 		obs_data_set_string(r, "sceneId", id.c_str());
 		return done(r);
 	}
-	if (c == "scene.remove") {
-		if (!need_scene())
-			return false;
-		std::vector<std::string> gone;
-		if (!scenes_.remove_scene(scene, gone, ce))
+	if (c == "scene.remove" || c == "scene.removeMany") {
+		std::vector<std::string> ids;
+		if (c == "scene.remove") {
+			if (!need_scene())
+				return false;
+			ids.push_back(scene);
+		} else {
+			OBSDataArrayAutoRelease list = obs_data_get_array(p, "sceneIds");
+			for (size_t i = 0; i < obs_data_array_count(list) && i < SceneCatalog::kMaxScenes; ++i) {
+				OBSDataAutoRelease one = obs_data_array_item(list, i);
+				ids.emplace_back(obs_data_get_string(one, "sceneId"));
+			}
+			if (ids.empty()) {
+				err = {"invalid_params", "invalid|sceneIds"};
+				return false;
+			}
+		}
+		// A scene another selected scene shows becomes removable once that one is gone: go round again.
+		std::vector<std::pair<std::string, OBSData>> taken;
+		for (bool progress = true; progress;) {
+			progress = false;
+			for (auto it = ids.begin(); it != ids.end();) {
+				OBSDataAutoRelease before = scenes_.scene_snapshot(*it);
+				std::vector<std::string> gone;
+				if (scenes_.remove_scene(*it, gone, ce)) {
+					removed(gone);
+					if (before)
+						taken.emplace_back(*it, OBSData(before.Get()));
+					it = ids.erase(it);
+					progress = true;
+				} else {
+					++it;
+				}
+			}
+		}
+		if (taken.empty())
 			return failed();
-		removed(gone);
-		return done();
+		obs_data_t *r = obs_data_create();
+		obs_data_set_int(r, "removed", static_cast<long long>(taken.size()));
+		obs_data_set_int(r, "kept", static_cast<long long>(ids.size()));
+		editor_.record_scene_remove(std::move(taken));
+		return done(r);
 	}
 	if (c == "scene.rename" || c == "source.rename") {
 		const char *key = c == "scene.rename" ? "sceneId" : "sourceId";
@@ -1499,6 +1657,72 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 		obs_data_set_int(r, "itemId", item);
 		return done(r);
 	}
+	if (c == "source.addFiles") {
+		// Files dropped onto the window (OBS adds them as image, media, text or browser sources). The files are only referenced.
+		scene = obs_data_has_user_value(p, "sceneId") ? obs_data_get_string(p, "sceneId") : scenes_.edit_scene_id(); // dropped on the preview
+		OBSDataArrayAutoRelease list = obs_data_get_array(p, "paths");
+		const size_t count = std::min<size_t>(obs_data_array_count(list), 16);
+		OBSDataAutoRelease before = scenes_.content(scene);
+		std::vector<OBSDataAutoRelease> added;
+		long long skipped = static_cast<long long>(obs_data_array_count(list) - count);
+		for (size_t i = 0; i < count; ++i) {
+			OBSDataAutoRelease one = obs_data_array_item(list, i);
+			const std::filesystem::path file = std::filesystem::u8path(obs_data_get_string(one, "path"));
+			std::string ext = file.extension().u8string().empty() ? "" : std::string(reinterpret_cast<const char *>(file.extension().u8string().c_str()));
+			std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+			const auto is = [&](std::initializer_list<const char *> known) {
+				return std::any_of(known.begin(), known.end(), [&](const char *k) { return ext == k; });
+			};
+			std::error_code ec;
+			const std::string path = ustr(file);
+			OBSDataAutoRelease settings = obs_data_create();
+			const char *type = nullptr;
+			if (!std::filesystem::is_regular_file(file, ec)) {
+				++skipped;
+				continue;
+			}
+			if (is({".png", ".jpg", ".jpeg", ".bmp", ".tga", ".gif", ".webp"})) {
+				type = "image_source";
+				obs_data_set_string(settings, "file", path.c_str());
+			} else if (is({".mp4", ".mkv", ".mov", ".flv", ".ts", ".m2ts", ".webm", ".avi", ".mp3", ".aac", ".wav", ".flac", ".ogg", ".m4a"})) {
+				type = "ffmpeg_source";
+				obs_data_set_bool(settings, "is_local_file", true);
+				obs_data_set_string(settings, "local_file", path.c_str());
+			} else if (is({".txt"})) {
+				type = "text_gdiplus";
+				obs_data_set_bool(settings, "read_from_file", true);
+				obs_data_set_string(settings, "file", path.c_str());
+			} else if (is({".html", ".htm"})) {
+				type = "browser_source";
+				obs_data_set_bool(settings, "is_local_file", true);
+				obs_data_set_string(settings, "local_file", path.c_str());
+			}
+			std::string id;
+			int64_t new_item = 0;
+			const std::string stem(reinterpret_cast<const char *>(file.stem().u8string().c_str()));
+			std::string name_of = stem;
+			while (name_of.size() > 60 || (!name_of.empty() && (name_of.back() & 0xC0) == 0x80))
+				name_of.pop_back(); // the catalog allows 64 characters
+			if (!type || !scenes_.create_input(scene, obs_get_latest_input_type_id(type), name_of.empty() ? "file" : name_of, nullptr, {}, id, new_item, ce, settings)) {
+				++skipped;
+				continue;
+			}
+			obs_data_t *r = obs_data_create();
+			obs_data_set_string(r, "sourceId", id.c_str());
+			obs_data_set_int(r, "itemId", new_item);
+			added.emplace_back(r);
+		}
+		if (added.empty()) {
+			err = {"rejected", "unsupported_file"};
+			return false;
+		}
+		record_content(scene, "sourceAdd", before.Get());
+		sync_mixer();
+		obs_data_t *r = obs_data_create();
+		set_array(r, "added", added);
+		obs_data_set_int(r, "skipped", skipped);
+		return done(r);
+	}
 	if (c == "source.addExisting") {
 		if (!need_scene() || !protocol::get_string(p, "sourceId", source, err))
 			return false;
@@ -1525,13 +1749,7 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 				return false;
 			}
 		}
-		// A removed group cannot be built again, so a step that removes one is not undoable.
-		bool undoable = true;
-		for (int64_t one : ids) {
-			SceneItemInfo info;
-			undoable = undoable && !(scenes_.item(scene, one, info) && scenes_.is_group_id(info.source_id));
-		}
-		OBSDataAutoRelease before = undoable ? scenes_.content(scene) : nullptr;
+		OBSDataAutoRelease before = scenes_.content(scene);
 		std::vector<std::string> gone;
 		size_t removed_items = 0;
 		for (int64_t one : ids) {
@@ -1681,17 +1899,72 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 			obs_data_set_string(it, "path", m.path.c_str());
 			obs_data_set_string(it, "filter", m.filter.c_str());
 			obs_data_set_bool(it, "folder", m.folder);
+			obs_data_set_string(it, "filterName", m.filter_name.c_str());
+			obs_data_set_int(it, "index", m.index);
 			list.emplace_back(it);
 		}
 		result = obs_data_create();
 		set_array(result, "items", list);
 		return true;
 	}
+	if (c == "source.relinkFile" || c == "source.relinkFolder") {
+		// relinkFile: one entry. relinkFolder: every entry whose file name is in the chosen folder.
+		std::vector<std::pair<SceneCatalog::MissingFile, std::string>> todo;
+		if (c == "source.relinkFile") {
+			SceneCatalog::MissingFile m;
+			std::string path;
+			if (!protocol::get_string(p, "sourceId", m.source_id, err) || !protocol::get_string(p, "property", m.property, err, 128) ||
+			    !protocol::get_string(p, "path", path, err, 4096))
+				return false;
+			m.filter_name = obs_data_get_string(p, "filterName");
+			m.index = obs_data_has_user_value(p, "index") ? static_cast<int>(obs_data_get_int(p, "index")) : -1;
+			todo.emplace_back(std::move(m), std::move(path));
+		} else {
+			std::string folder;
+			if (!protocol::get_string(p, "folder", folder, err, 4096))
+				return false;
+			for (auto &m : scenes_.missing_files()) {
+				const std::filesystem::path candidate = std::filesystem::u8path(folder) / std::filesystem::u8path(m.path).filename();
+				std::error_code ec;
+				if (std::filesystem::exists(candidate, ec))
+					todo.emplace_back(m, ustr(candidate));
+			}
+		}
+		long long done_count = 0;
+		for (const auto &[m, path] : todo) {
+			const OBSDataAutoRelease before = scenes_.input_state(m.source_id);
+			if (!scenes_.relink_file(m.source_id, m.filter_name, m.property, m.index, path, ce)) {
+				if (c == "source.relinkFile")
+					return failed();
+				continue;
+			}
+			++done_count;
+			record_input(m.source_id, "properties", before.Get());
+		}
+		sync_mixer();
+		obs_data_t *r = obs_data_create();
+		obs_data_set_int(r, "relinked", done_count);
+		return done(r);
+	}
 	if (c == "source.setItemExtras") {
 		if (!need_item())
 			return false;
+		const auto extras = [&]() {
+			OBSData d = obs_data_create();
+			obs_data_release(d);
+			SceneItemInfo info;
+			if (scenes_.item(scene, item, info)) {
+				obs_data_set_string(d, "showTransition", info.show_transition.c_str());
+				obs_data_set_string(d, "hideTransition", info.hide_transition.c_str());
+				obs_data_set_int(d, "durationMs", info.transition_ms);
+				obs_data_set_string(d, "color", info.color.c_str());
+			}
+			return d;
+		};
+		const OBSData before = extras();
 		if (!scenes_.set_item_extras(scene, item, p, ce))
 			return failed();
+		editor_.record_extras(scene, item, before, extras());
 		return done();
 	}
 	if (c == "source.copy") {
@@ -2481,6 +2754,8 @@ void EngineController::emit_scene_changed()
 	OBSDataAutoRelease src = sources_json(scenes_.edit_scene_id());
 	obs_data_set_obj(d, "sources", src);
 	sync_studio_view();
+	// What the UI was told: a transition that ends before the next tick (a cut) is then still reported as over.
+	last_transitioning_ = scenes_.transitioning();
 	emit_("scene.changed", d);
 	editor_.after_scene_change(); // a removed or switched-away selection is dropped (editor.state)
 }

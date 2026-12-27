@@ -45,6 +45,7 @@ export const COMMANDS = [
   // Phase 5.2: scenes and sources
   'scene.create',
   'scene.remove',
+  'scene.removeMany',
   'scene.rename',
   'scene.duplicate',
   'scene.createPortrait',
@@ -55,6 +56,7 @@ export const COMMANDS = [
   'source.listAll',
   'source.create',
   'source.addExisting',
+  'source.addFiles',
   'source.remove',
   'source.rename',
   'source.duplicate',
@@ -69,6 +71,8 @@ export const COMMANDS = [
   'source.moveMany',
   'scene.setTransition',
   'source.missingFiles',
+  'source.relinkFile',
+  'source.relinkFolder',
   'source.copy',
   'source.paste',
   'source.pasteTransform',
@@ -99,6 +103,7 @@ export const COMMANDS = [
   'filter.add',
   'filter.remove',
   'filter.update',
+  'filter.preview',
   'recording.check',
   'recording.pause',
   'recording.resume',
@@ -137,6 +142,10 @@ export const COMMANDS = [
   'workspace.switch',
   'transition.list',
   'transition.set',
+  'transition.add',
+  'transition.rename',
+  'transition.remove',
+  'transition.setQuick',
   'hotkey.get',
   'hotkey.set',
   'custom.get',
@@ -177,6 +186,7 @@ export const COMMANDS = [
   'studio.set',
   'studio.setPreview',
   'studio.transition',
+  'studio.tbar',
   'obs.scan',
   'obs.preview',
   'obs.import',
@@ -320,6 +330,13 @@ export interface StudioState {
   programSceneId: string;
   /** After a transition Preview becomes the previous Program scene. */
   swap: boolean;
+  /** Position of the T-bar while it drives a transition, else -1. */
+  tbar: number;
+  /** Program gets a private copy of the scene (optionally with copies of its sources). */
+  duplicate: boolean;
+  duplicateSources: boolean;
+  /** Preview above Program. */
+  vertical: boolean;
   /** Edits of the Preview scene's items reach Program (Preview is Program, or nested in it). */
   live: boolean;
   /** Inputs both scenes show: their properties, filters and audio are one object. */
@@ -341,6 +358,10 @@ export interface TransitionInfo {
   minDurationMs: number;
   maxDurationMs: number;
   types: TransitionTypeInfo[];
+  /** Further transitions of a type (id "type#n"); wherever a type id is taken these ids are too. */
+  instances: { id: string; name: string; type: string }[];
+  /** The studio's quick transition buttons. */
+  quick: { type: string; durationMs: number }[];
 }
 
 export interface SceneItem {
@@ -380,6 +401,8 @@ export interface SceneItem {
  * itemId 0 = nothing selected (always an item of the program scene).
  */
 export type EditorMode = 'edit' | 'interact';
+export type PreviewScale = 'window' | 'canvas' | 'output';
+
 export interface EditorState {
   mode: EditorMode;
   snap: boolean;
@@ -389,6 +412,14 @@ export interface EditorState {
   canRedo: boolean;
   undoLabel: string;
   redoLabel: string;
+  /** Snapping targets and distance, preview-only guides, and further selected items. */
+  snapDistance: number;
+  snapScreen: boolean;
+  snapCenter: boolean;
+  snapSources: boolean;
+  safeAreas: boolean;
+  spacing: boolean;
+  also: { itemId: number }[];
 }
 
 export interface ItemCrop {
@@ -423,6 +454,8 @@ export interface ItemTransform {
   boundsType: number;
   boundsWidth: number;
   boundsHeight: number;
+  boundsAlignment: number;
+  cropToBounds: boolean;
   flipH: boolean;
   flipV: boolean;
   locked: boolean;
@@ -933,6 +966,13 @@ export interface WorkspaceData {
   previewEnabled?: boolean;
   previewEditMode?: EditorMode;
   previewSnap?: boolean;
+  previewSnapScreen?: boolean;
+  previewSnapCenter?: boolean;
+  previewSnapSources?: boolean;
+  previewSafeAreas?: boolean;
+  previewSpacing?: boolean;
+  previewSnapDistance?: number;
+  previewScale?: PreviewScale;
   /** True until the UI saved the workspace once (then localStorage values are migrated). */
   fresh: boolean;
 }

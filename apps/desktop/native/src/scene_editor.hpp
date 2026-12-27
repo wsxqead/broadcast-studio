@@ -86,6 +86,10 @@ public:
 	void record_input(const std::string &source, const std::string &label, OBSData before, OBSData after);
 	// Sources that an undo or redo took out of the collection.
 	void set_removed_callback(std::function<void(const std::vector<std::string> &)> fn) { removed_ = std::move(fn); }
+	// Show/hide of one item, its show/hide transition and color label, and a removed scene.
+	void record_visible(const std::string &scene, int64_t item, bool before, bool after);
+	void record_extras(const std::string &scene, int64_t item, OBSData before, OBSData after);
+	void record_scene_remove(std::vector<std::pair<std::string, OBSData>> removed); // id + SceneCatalog::scene_snapshot, in removal order
 	Blend blend_of(const std::string &scene, int64_t item) const;
 	// Called after undo/redo rebuilt the items of a scene (the source list must be read again).
 	void set_layout_callback(std::function<void()> fn) { layout_changed_ = std::move(fn); }
@@ -117,18 +121,21 @@ private:
 		uint32_t sw = 0, sh = 0;
 		item_transform::Vec start_ptr, start_canvas; // in the item's own space / on the canvas
 		std::vector<Placement> before;
+		std::vector<std::pair<int64_t, item_transform::State>> others; // more selected items moving along
 		std::vector<OBSSceneItem> groups; // group items whose resizing waits until the drag ends
 		double hu = 0, hv = 0;    // handle (resize/crop)
 		double angle0 = 0;        // rotate: pointer angle at start (degrees)
 		bool moved = false;
 	};
 	struct Entry {
-		enum class Kind { Transform, Blend, Layout, Content, Input } kind = Kind::Transform;
+		enum class Kind { Transform, Blend, Layout, Content, Input, Visible, Extras, SceneRemove } kind = Kind::Transform;
 		std::string scene;
 		int64_t item = 0;
 		std::vector<Placement> before, after;
 		Blend blend_before, blend_after;
 		OBSData layout_before, layout_after;
+		bool visible_before = false, visible_after = false;
+		std::vector<std::pair<std::string, OBSData>> scenes; // removed scenes
 		std::string label;
 		uint64_t at_ms = 0;
 	};
@@ -143,6 +150,8 @@ private:
 		bool edit = true;
 		OBSWeakSource group; // the selected item is inside this group of the scene
 		std::vector<Guide> guides;
+		std::vector<int64_t> also; // further selected items
+		bool safe_areas = false, spacing = false;
 	};
 	struct Hit {
 		int64_t item = 0;
@@ -172,6 +181,12 @@ private:
 	obs_data_t *transform_json(const std::string &scene, obs_sceneitem_t *it) const;
 	bool parse_transform(obs_data_t *p, obs_sceneitem_t *it, item_transform::State &s, protocol::Error &err) const;
 	void end_drag(bool cancel);
+	struct SnapLine {
+		enum Kind { Screen, Edge, Center } kind;
+		bool vertical;
+		double pos;
+	};
+	std::vector<SnapLine> snap_lines(uint32_t canvas_w, uint32_t canvas_h) const; // without the dragged items
 	static uint64_t now_ms();
 
 	SceneCatalog &scenes_;
@@ -180,6 +195,15 @@ private:
 	std::function<void(const std::vector<std::string> &)> removed_;
 	Mode mode_ = Mode::Edit;
 	bool snap_ = true;
+	// What snapping goes to (OBS: screen edges, center, other sources) and how near (CSS px).
+	bool snap_screen_ = true, snap_center_ = true, snap_sources_ = true;
+	int snap_distance_ = 10;
+	bool safe_areas_ = false, spacing_ = false; // drawn in the preview only
+	// Multi-selection: items of the same scene or group besides selected_ (they move together).
+	std::vector<int64_t> also_;
+	std::vector<int64_t> picked() const; // selected_ and also_ that exist
+	void select_set(int64_t item, std::vector<int64_t> also, const std::string &group);
+	std::vector<Placement> capture_many(const std::string &scene, const std::vector<int64_t> &items) const;
 	std::string scene_; // scene of the selection (the program scene)
 	std::string group_; // the selection is inside this group (empty: a direct item of scene_)
 	int64_t selected_ = 0;

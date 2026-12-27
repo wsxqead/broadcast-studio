@@ -5,12 +5,12 @@ import { useApp } from '../app/context';
 import { useT } from '../i18n';
 import type { SceneInfo } from '../protocol/types';
 import { IconButton } from './ui/IconButton';
-import { ContextMenu, type MenuItem } from './ui/Menu';
+import { ButtonMenu, ContextMenu, type MenuItem } from './ui/Menu';
 import { Panel } from './ui/Panel';
 import { PropertiesPanel } from './PropertiesPanel';
 import { ConfirmDialog, NameDialog } from './ui/Prompt';
 
-type SceneDialog = { kind: 'add' | 'rename' | 'duplicate' | 'portrait' | 'remove' | 'transition'; scene?: SceneInfo } | null;
+type SceneDialog = { kind: 'add' | 'rename' | 'duplicate' | 'portrait' | 'remove' | 'removeMany' | 'transition'; scene?: SceneInfo } | null;
 
 /** First "Scene N" that is not taken (the host adds a suffix if it still is). */
 export function nextName(pattern: (n: number) => string, taken: readonly string[]): string {
@@ -32,9 +32,13 @@ function TransitionBar() {
   // Text being typed (null = show the host's value).
   const [draft, setDraft] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [naming, setNaming] = useState<{ kind: 'add'; type: string; name: string } | { kind: 'rename'; id: string; name: string } | null>(null);
   if (!tr) return null;
   const ms = draft ?? String(tr.durationMs);
-  const fixed = tr.types.find((x) => x.id === tr.type)?.fixed ?? false;
+  const instances = tr.instances ?? [];
+  const instance = instances.find((x) => x.id === tr.type);
+  const baseType = instance?.type ?? tr.type;
+  const fixed = tr.types.find((x) => x.id === baseType)?.fixed ?? false;
   const transitioning = !!state.scenes?.transitioning;
   const pending = state.scenes?.scenes.find((s) => s.id === state.scenes?.pendingSceneId);
   const n = Number(ms);
@@ -47,6 +51,14 @@ function TransitionBar() {
     <>
     {/* Outside the bar: the bar's select/input styles must not reach the form. */}
     {editing && <PropertiesPanel key={tr.type} sourceId="" transition onClose={() => setEditing(false)} />}
+    {naming && (
+      <NameDialog
+        title={t('transition.name')}
+        initial={naming.name}
+        onSubmit={(name) => (naming.kind === 'add' ? actions.transitionAdd(naming.type, name) : actions.transitionRename(naming.id, name))}
+        onCancel={() => setNaming(null)}
+      />
+    )}
     <div className="transition-bar small" data-testid="transition-bar">
       <select
         aria-label={t('transition.type')}
@@ -55,13 +67,11 @@ function TransitionBar() {
         disabled={transitioning}
         onChange={(e) => void actions.transitionSetType(e.target.value)}
       >
-        {tr.types
-          .filter((x) => x.available)
-          .map((x) => (
-            <option key={x.id} value={x.id}>
-              {x.name}
-            </option>
-          ))}
+        {[...tr.types.filter((x) => x.available), ...instances].map((x) => (
+          <option key={x.id} value={x.id}>
+            {x.name}
+          </option>
+        ))}
       </select>
       <input
         type="number"
@@ -78,7 +88,23 @@ function TransitionBar() {
         onKeyDown={(e) => e.key === 'Enter' && commit()}
       />
       <span className="muted">ms</span>
-      {tr.type !== 'cut_transition' && tr.type !== 'fade_transition' && (
+      <ButtonMenu
+        label="+"
+        title={t('transition.manage')}
+        testId="transition-manage"
+        items={[
+          ...tr.types
+            .filter((x) => x.available && x.id !== 'cut_transition')
+            .map((x) => ({ label: t('transition.add', { name: x.name }), disabled: transitioning, onSelect: () => setNaming({ kind: 'add', type: x.id, name: x.name }) })),
+          ...(instance
+            ? [
+                { label: t('transition.rename', { name: instance.name }), separator: true, onSelect: () => setNaming({ kind: 'rename', id: instance.id, name: instance.name }) },
+                { label: t('transition.remove', { name: instance.name }), disabled: transitioning, onSelect: () => void actions.transitionRemove(instance.id) },
+              ]
+            : []),
+        ]}
+      />
+      {baseType !== 'cut_transition' && (baseType !== 'fade_transition' || !!instance) && (
         <IconButton icon="settings" label={t('transition.settings')} small disabled={transitioning} onClick={() => setEditing((on) => !on)} />
       )}
       {transitioning && <span className="transition-bar__state">{pending ? t('transition.pending', { name: pending.name }) : t('transition.running')}</span>}
@@ -88,7 +114,7 @@ function TransitionBar() {
 }
 
 export function ScenePanel() {
-  const { state, actions, openFilters } = useApp();
+  const { state, actions, openFilters, run } = useApp();
   const t = useT();
   const scenes = state.scenes;
   const list = scenes?.scenes ?? [];
@@ -103,6 +129,14 @@ export function ScenePanel() {
   const [dialog, setDialog] = useState<SceneDialog>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; scene: SceneInfo } | null>(null);
   const ready = state.engineReady;
+  // Ctrl+click picks more scenes (for deleting them together, one undo step).
+  const [extra, setExtra] = useState<string[]>([]);
+  const picked = extra.length ? list.filter((s) => s.id === currentId || extra.includes(s.id)).map((s) => s.id) : [];
+  const [grid, setGrid] = useState(() => localStorage.getItem('onframe.sceneGrid') === '1');
+  const toggleGrid = () => {
+    localStorage.setItem('onframe.sceneGrid', grid ? '0' : '1');
+    setGrid(!grid);
+  };
 
   const move = (s: SceneInfo, delta: number) => {
     const index = list.findIndex((x) => x.id === s.id) + delta;
@@ -127,6 +161,10 @@ export function ScenePanel() {
       { label: t('scenes.moveDown'), onSelect: () => move(s, 1), disabled: i >= list.length - 1 },
       { label: t('scenes.remove'), onSelect: () => setDialog({ kind: 'remove', scene: s }), disabled: list.length <= 1, separator: true },
       { label: t('scenes.add'), onSelect: () => setDialog({ kind: 'add' }) },
+      ...(picked.length > 1 && picked.includes(s.id)
+        ? [{ label: t('scenes.removeMany', { n: picked.length }), onSelect: () => setDialog({ kind: 'removeMany' }), disabled: picked.length >= list.length, separator: true }]
+        : []),
+      { label: t('scenes.grid'), checked: grid, onSelect: toggleGrid, separator: true },
     ];
   };
 
@@ -153,7 +191,7 @@ export function ScenePanel() {
 
   return (
     <Panel title={t('scenes.title')} className="area-scenes" actions={panelTools}>
-      <ul className="list" data-testid="scene-list">
+      <ul className={`list${grid ? ' list--grid' : ''}`} data-testid="scene-list">
         {list.map((s) => {
           const isCurrent = s.id === currentId; // read back from the engine
           const isProgram = studioOn && s.id === programId;
@@ -161,7 +199,7 @@ export function ScenePanel() {
             <li key={s.id}>
               <button
                 type="button"
-                className={`list__item${isCurrent ? ' list__item--selected' : ''}`}
+                className={`list__item${isCurrent || extra.includes(s.id) ? ' list__item--selected' : ''}`}
                 aria-pressed={isCurrent}
                 title={studioOn ? (isProgram ? t('scenes.program') : isCurrent ? t('scenes.preview') : undefined) : isCurrent ? t('scenes.current') : undefined}
                 disabled={!ready}
@@ -173,7 +211,15 @@ export function ScenePanel() {
                   e.preventDefault();
                   if (from && from !== s.id) void actions.sceneMove(from, list.findIndex((x) => x.id === s.id));
                 }}
-                onClick={() => void (s.portrait ? actions.sceneEditPortrait(s.id) : actions.sceneSelect(s.id))}
+                data-picked={extra.includes(s.id) || undefined}
+                onClick={(e) => {
+                  if (e.ctrlKey || e.metaKey) {
+                    if (s.id !== currentId) setExtra((x) => (x.includes(s.id) ? x.filter((y) => y !== s.id) : [...x, s.id]));
+                    return;
+                  }
+                  setExtra([]);
+                  void (s.portrait ? actions.sceneEditPortrait(s.id) : actions.sceneSelect(s.id));
+                }}
                 onDoubleClick={() => setDialog({ kind: 'rename', scene: s })}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -235,7 +281,7 @@ export function ScenePanel() {
       )}
       {dialog?.kind === 'transition' && dialog.scene && (() => {
         const scene = list.find((x) => x.id === dialog.scene?.id) ?? dialog.scene;
-        const types = (state.transition?.types ?? []).filter((x) => x.available);
+        const types = [...(state.transition?.types ?? []).filter((x) => x.available), ...(state.transition?.instances ?? [])];
         const ms = scene.transitionMs || 300;
         return (
           <Dialog title={t('scenes.transition')} actions={<Button onClick={() => setDialog(null)}>{t('common.close')}</Button>}>
@@ -267,6 +313,20 @@ export function ScenePanel() {
           </Dialog>
         );
       })()}
+      {dialog?.kind === 'removeMany' && (
+        <ConfirmDialog
+          title={t('scenes.removeTitle')}
+          confirmLabel={t('cfg.delete')}
+          onConfirm={() => {
+            setExtra([]);
+            return run('scene.removeMany', { sceneIds: picked.map((sceneId) => ({ sceneId })) });
+          }}
+          onCancel={() => setDialog(null)}
+        >
+          <p>{t('scenes.removeManyBody', { n: picked.length })}</p>
+          {programId && picked.includes(programId) && <p className="small warning">{t('scenes.removeProgram')}</p>}
+        </ConfirmDialog>
+      )}
       {dialog?.kind === 'remove' && dialog.scene && (
         <ConfirmDialog
           title={t('scenes.removeTitle')}

@@ -1,18 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../app/context';
 import { usePanelDragging } from '../app/dockState';
 import { clipRects, PREVIEW_POINTER_DOWN, useOcclusions } from '../app/occlusion';
 import { useT } from '../i18n';
-import { TRANSFORM_ACTIONS, type TransformAction } from '../protocol/types';
+import { TRANSFORM_ACTIONS, type PreviewScale, type TransformAction } from '../protocol/types';
 import { Button } from './ui/Button';
 import { Icon } from './ui/Icon';
 import { IconButton } from './ui/IconButton';
-import { ContextMenu, type MenuItem } from './ui/Menu';
+import { ContextMenu, Menu, type MenuItem } from './ui/Menu';
 import { StudioControls, StudioStatus } from './StudioBar';
 import { Panel } from './ui/Panel';
 import { Tooltip } from './ui/Tooltip';
 
-type EditorOp = 'move' | 'resize' | 'crop' | 'rotate' | 'nudge' | 'transform' | 'group' | 'ungroup' | 'moveToGroup' | 'removeFromGroup' | 'blend' | 'order' | 'sourceAdd' | 'sourceRemove' | 'properties' | 'filter';
+type EditorOp = 'move' | 'resize' | 'crop' | 'rotate' | 'nudge' | 'transform' | 'group' | 'ungroup' | 'moveToGroup' | 'removeFromGroup' | 'blend' | 'order' | 'sourceAdd' | 'sourceRemove' | 'properties' | 'filter' | 'visibility' | 'itemExtras' | 'sceneRemove';
 
 /**
  * Reserves the rectangle where the native GPU preview window is placed.
@@ -125,6 +125,42 @@ export function PreviewArea() {
       ]
     : [];
 
+  const [guidesOpen, setGuidesOpen] = useState(false);
+  const [scale, setScale] = useState<PreviewScale>('window');
+  const applyScale = useCallback((mode: PreviewScale) => void run('preview.zoom', { mode }).then((ok) => ok && setScale(mode)), [run]);
+  // The saved scaling mode comes back once the engine can draw.
+  useEffect(() => {
+    if (!state.engineReady) return;
+    void bridge
+      .request<{ previewScale?: PreviewScale }>('workspace.get')
+      .then((w) => w.previewScale && w.previewScale !== 'window' && applyScale(w.previewScale))
+      .catch(() => undefined);
+  }, [state.engineReady, bridge, applyScale]);
+  const flag = (key: 'snapScreen' | 'snapCenter' | 'snapSources' | 'safeAreas' | 'spacing', separator = false): MenuItem => ({
+    label: t(`editor.${key}`),
+    checked: !!ed?.[key],
+    separator,
+    onSelect: () => void run('editor.set', { [key]: !ed?.[key] }),
+  });
+  const guideItems: MenuItem[] = [
+    flag('snapScreen'),
+    flag('snapCenter'),
+    flag('snapSources'),
+    ...[5, 10, 20].map((n, i) => ({ label: t('editor.snapDistance', { n }), checked: ed?.snapDistance === n, separator: i === 0, onSelect: () => void run('editor.set', { snapDistance: n }) })),
+    flag('safeAreas', true),
+    flag('spacing'),
+    ...(['window', 'canvas', 'output'] as const).map((mode, i) => ({
+      label: t(`preview.scale.${mode}`),
+      checked: scale === mode,
+      disabled: !!state.scenes?.studio?.enabled,
+      separator: i === 0,
+      onSelect: () => {
+        applyScale(mode);
+        void bridge.request('workspace.save', { previewScale: mode }).catch(() => undefined);
+      },
+    })),
+  ];
+
   const scenes = state.scenes;
   const items: MenuItem[] = [
     ...transformItems,
@@ -185,6 +221,7 @@ export function PreviewArea() {
       <Button small aria-pressed={!!ed?.snap} title={t('editor.snapHint')} disabled={!ready} onClick={() => void run('editor.set', { snap: !ed?.snap })}>
         {t('editor.snap')}
       </Button>
+      <Menu label={t('editor.guides')} title={t('editor.guidesHint')} items={guideItems} open={guidesOpen} onOpenChange={setGuidesOpen} />
       <IconButton
         icon="undo"
         small

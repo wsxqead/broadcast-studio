@@ -24,7 +24,7 @@ const tf: ItemTransform = {
   flipH: true,
   flipV: false,
   locked: false,
-  visible: true,
+  boundsAlignment: 0, cropToBounds: false, visible: true,
 };
 
 describe('transform panel values', () => {
@@ -46,7 +46,7 @@ describe('transform panel values', () => {
 
 describe('editor state', () => {
   it('follows editor.state events and the engine snapshot', () => {
-    const ed: EditorState = { mode: 'edit', snap: true, sceneId: 's', itemId: 3, canUndo: true, canRedo: false, undoLabel: 'move', redoLabel: '' };
+    const ed: EditorState = { mode: 'edit', snap: true, sceneId: 's', itemId: 3, canUndo: true, canRedo: false, undoLabel: 'move', snapDistance: 10, snapScreen: true, snapCenter: true, snapSources: true, safeAreas: false, spacing: false, also: [], redoLabel: '' };
     const s1 = reducer(initialState, { type: 'event', event: 'editor.state', data: ed });
     expect(s1.editor?.itemId).toBe(3);
     const s2 = reducer(s1, { type: 'hydrate', state: { ready: true, error: '', editor: { ...ed, itemId: 0 } } });

@@ -2,6 +2,8 @@
 
 #include "host_log.hpp"
 
+#include <obs.hpp>
+
 #include <algorithm>
 #include <filesystem>
 
@@ -329,7 +331,7 @@ void WebViewHost::configure()
 					return S_OK;
 				LPWSTR text = nullptr;
 				if (SUCCEEDED(args->TryGetWebMessageAsString(&text)) && text) {
-					on_message_(utf8(text));
+					on_message_(with_file_paths(args, utf8(text)));
 					CoTaskMemFree(text);
 				}
 				return S_OK;
@@ -411,6 +413,39 @@ void WebViewHost::configure()
 	webview_->Navigate(start.c_str());
 	controller_->put_Bounds(pending_bounds_);
 	controller_->put_IsVisible(TRUE);
+}
+
+// Files dropped on the page arrive as objects beside the message; only the host can read their paths.
+// They replace params.paths (whatever the page wrote there).
+std::string WebViewHost::with_file_paths(ICoreWebView2WebMessageReceivedEventArgs *args, std::string message)
+{
+	ComPtr<ICoreWebView2WebMessageReceivedEventArgs2> more;
+	ComPtr<ICoreWebView2ObjectCollectionView> objects;
+	UINT32 count = 0;
+	if (FAILED(args->QueryInterface(IID_PPV_ARGS(&more))) || FAILED(more->get_AdditionalObjects(&objects)) || !objects ||
+	    FAILED(objects->get_Count(&count)) || !count)
+		return message;
+	OBSDataAutoRelease root = obs_data_create_from_json(message.c_str());
+	OBSDataAutoRelease params = root ? obs_data_get_obj(root, "params") : nullptr;
+	if (!params)
+		return message;
+	OBSDataArrayAutoRelease paths = obs_data_array_create();
+	for (UINT32 i = 0; i < count && i < 64; ++i) {
+		ComPtr<IUnknown> object;
+		ComPtr<ICoreWebView2File> file;
+		LPWSTR path = nullptr;
+		if (SUCCEEDED(objects->GetValueAtIndex(i, &object)) && object && SUCCEEDED(object.As(&file)) &&
+		    SUCCEEDED(file->get_Path(&path)) && path) {
+			OBSDataAutoRelease one = obs_data_create();
+			obs_data_set_string(one, "path", utf8(path).c_str());
+			obs_data_array_push_back(paths, one);
+			CoTaskMemFree(path);
+		}
+	}
+	obs_data_set_array(params, "paths", paths);
+	obs_data_set_obj(root, "params", params);
+	const char *json = obs_data_get_json(root);
+	return json ? json : message;
 }
 
 void WebViewHost::set_bounds(const RECT &rc)

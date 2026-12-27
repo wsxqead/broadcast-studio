@@ -1825,3 +1825,15 @@ textarea.ui-input {
   width: auto;
   height: 96px;
 }
+
+/* scene list as a grid */
+.list--grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+}
+
+/* T-bar of studio mode */
+.studio__tbar {
+  width: 120px;
+  vertical-align: middle;
+}

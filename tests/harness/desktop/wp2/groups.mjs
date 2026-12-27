@@ -329,9 +329,9 @@ try {
   const va = await add(veil, 'v-red', 'red');
   const vb = await add(veil, 'v-green', 'green');
   await place(veil, vb, 960, 0);
-  const vg = await app.req('source.group', { sceneId: veil, itemIds: [{ itemId: va }, { itemId: vb }], name: 'vgroup' });
-  const hiddenKid = (await items(veil))[0].children.find((c) => c.name === 'v-red').itemId;
-  await app.req('source.setVisible', { sceneId: vg.groupId, itemId: hiddenKid, visible: false });
+  // Hidden before grouping: hiding is an undo step of its own, so the step taken back below is the grouping.
+  await app.req('source.setVisible', { sceneId: veil, itemId: va, visible: false });
+  await app.req('source.group', { sceneId: veil, itemIds: [{ itemId: va }, { itemId: vb }], name: 'vgroup' });
   await sleep(300);
   await undoStep();
   const flatItems = await items(veil);

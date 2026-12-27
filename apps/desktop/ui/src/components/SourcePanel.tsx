@@ -47,8 +47,18 @@ export function SourcePanel() {
   );
   const [dialog, setDialog] = useState<SourceDialog>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; item: SceneItem; group?: SceneItem } | null>(null);
-  // Ctrl+click adds items to the selection (for grouping); a plain click clears it.
-  const [extra, setExtra] = useState<number[]>([]);
+  // Ctrl+click adds items to the selection (grouping, moving, deleting). The editor holds it, so the
+  // preview outlines and drags the same items.
+  const also = state.editor && state.editor.sceneId === sceneId ? state.editor.also : undefined;
+  const extra = useMemo(() => (also ?? []).map((x) => x.itemId), [also]);
+  const setExtra = useCallback(
+    (next: number[] | ((now: number[]) => number[])) => {
+      const list = typeof next === 'function' ? next(extra) : next;
+      if (!list.length && !extra.length) return;
+      void bridge.request('editor.select', { sceneId, itemId: selectedId, also: list.map((itemId) => ({ itemId })) }).catch(() => undefined);
+    },
+    [bridge, sceneId, selectedId, extra],
+  );
   const ready = state.engineReady && !!src;
   const selected = items.find((i) => i.itemId === selectedId) ?? null; // gone after a scene change or removal
   const index = selected ? items.indexOf(selected) : -1;

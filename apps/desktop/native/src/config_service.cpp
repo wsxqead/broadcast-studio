@@ -1537,6 +1537,10 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 		}
 		bool_field(in, out, "previewEnabled");
 		bool_field(in, out, "previewSnap"); // Phase 5.3 editor options
+		for (const char *k : {"previewSnapScreen", "previewSnapCenter", "previewSnapSources", "previewSafeAreas", "previewSpacing"})
+			bool_field(in, out, k);
+		if (!int_field(in, out, "previewSnapDistance", 1, 100, false, e) || !str_one_of(in, out, "previewScale", {"window", "canvas", "output"}, e))
+			return false;
 		return str_one_of(in, out, "previewEditMode", {"edit", "interact"}, e);
 	}
 	if (kind == "sceneCollection") {

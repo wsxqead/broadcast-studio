@@ -39,6 +39,18 @@ export function FilterPanel({ sourceId, onClose }: { sourceId: string; onClose: 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const channel = state.audio.find((c) => c.id === sourceId);
+  // The preview shows this source alone while its filters are open (OBS's filter window preview).
+  const hasVideo = !channel && types.some((x) => x.kind === 'video' && x.available);
+  const [preview, setPreview] = useState(true);
+  useEffect(() => {
+    if (!hasVideo || !preview) return;
+    // How much of the preview lies under this floating panel.
+    const slot = document.querySelector('[data-testid=preview-slot]')?.getBoundingClientRect();
+    const panel = ref.current?.getBoundingClientRect();
+    const inset = slot && panel ? Math.max(0, Math.round(slot.right - panel.left)) : 0;
+    void bridge.request('filter.preview', { sourceId, inset }).catch(() => undefined);
+    return () => void bridge.request('filter.preview', { sourceId: '' }).catch(() => undefined);
+  }, [bridge, sourceId, hasVideo, preview]);
   const title = channel ? channelLabel(t, channel) : (list?.sourceName ?? '…');
 
   useEffect(() => {
@@ -90,6 +102,11 @@ export function FilterPanel({ sourceId, onClose }: { sourceId: string; onClose: 
     <div className="props-panel filter-panel" ref={ref} role="dialog" aria-label={t('filters.title', { name: title })} data-testid="filter-panel">
       <div className="props-panel__title">{t('filters.title', { name: title })}</div>
       <div className="props-panel__body">
+        {hasVideo && (
+          <label className="small">
+            <input type="checkbox" data-testid="filter-preview" checked={preview} onChange={(e) => setPreview(e.target.checked)} /> {t('filters.preview')}
+          </label>
+        )}
         <div className="filter-panel__add">
           <select className="ui-input grow" value={addType} aria-label={t('filters.type')} onChange={(e) => setAddType(e.target.value)} disabled={types.length === 0}>
             {(['video', 'audio'] as const).map((kind) => {

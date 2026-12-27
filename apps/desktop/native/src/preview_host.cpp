@@ -6,6 +6,8 @@
 
 #include <windowsx.h>
 
+#include <shellapi.h>
+
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -40,9 +42,25 @@ View fit(uint32_t cx, uint32_t cy, uint32_t base_w, uint32_t base_h)
 	return v;
 }
 
+// Scale of the fixed modes in window pixels per canvas pixel (OBS "Canvas" and "Output" preview scaling).
+float fixed_scale(int mode)
+{
+	obs_video_info ovi = {};
+	if (mode == 2 && obs_get_video_info(&ovi) && ovi.base_width)
+		return static_cast<float>(ovi.output_width) / ovi.base_width;
+	return 1.0f;
+}
+
 // The fitted picture, enlarged around the window centre and moved by the pan offset.
 View zoomed(View v, const PreviewHost::Zoom &z)
 {
+	if (z.mode && v.scale > 0) { // a fixed size, whatever the window
+		const float k = fixed_scale(z.mode) / v.scale;
+		PreviewHost::Zoom as = z;
+		as.mode = 0;
+		as.zoom = k;
+		return zoomed(v, as);
+	}
 	const int cx = static_cast<int>(v.cx * z.zoom), cy = static_cast<int>(v.cy * z.zoom);
 	v.x += (v.cx - cx) / 2 + static_cast<int>(z.x);
 	v.y += (v.cy - cy) / 2 + static_cast<int>(z.y);
@@ -56,8 +74,16 @@ View zoomed(View v, const PreviewHost::Zoom &z)
 // letterboxed in each (x already in window coordinates).
 constexpr int kStudioGap = 6;
 
-void studio_views(uint32_t cx, uint32_t cy, uint32_t base_w, uint32_t base_h, View &left, View &right)
+void studio_views(uint32_t cx, uint32_t cy, uint32_t base_w, uint32_t base_h, bool vertical, View &left, View &right)
 {
+	if (vertical) { // "left" is the Preview, above
+		const uint32_t half_h = cy / 2, gap_h = static_cast<uint32_t>(kStudioGap / 2);
+		const uint32_t h = half_h > gap_h ? half_h - gap_h : half_h;
+		left = fit(cx, h, base_w, base_h);
+		right = fit(cx, h, base_w, base_h);
+		right.y += static_cast<int>(half_h + gap_h);
+		return;
+	}
 	const uint32_t half = cx / 2;
 	const uint32_t gap = static_cast<uint32_t>(kStudioGap / 2);
 	const uint32_t lw = half > gap ? half - gap : half;
@@ -100,11 +126,19 @@ void PreviewHost::set_zoom(float zoom, float pan_x, float pan_y)
 	RECT rc{};
 	if (hwnd_)
 		GetClientRect(hwnd_, &rc);
+	obs_video_info ovi = {};
+	const bool video = obs_get_video_info(&ovi);
 	std::lock_guard<std::mutex> lock(zoom_mutex_);
 	zoom_.zoom = std::clamp(zoom, 1.0f, 8.0f);
 	// Never farther than the enlarged window edge; no offset when it fits.
-	const float mx = (zoom_.zoom - 1.0f) * static_cast<float>(rc.right) / 2.0f;
-	const float my = (zoom_.zoom - 1.0f) * static_cast<float>(rc.bottom) / 2.0f;
+	float mx = (zoom_.zoom - 1.0f) * static_cast<float>(rc.right) / 2.0f;
+	float my = (zoom_.zoom - 1.0f) * static_cast<float>(rc.bottom) / 2.0f;
+	if (zoom_.mode && video) { // the picture's own size against the window
+		zoom_.zoom = 1.0f;
+		const float s = fixed_scale(zoom_.mode);
+		mx = std::max(0.0f, (ovi.base_width * s - static_cast<float>(rc.right)) / 2.0f);
+		my = std::max(0.0f, (ovi.base_height * s - static_cast<float>(rc.bottom)) / 2.0f);
+	}
 	zoom_.x = std::clamp(pan_x, -mx, mx);
 	zoom_.y = std::clamp(pan_y, -my, my);
 }
@@ -114,10 +148,30 @@ void PreviewHost::zoom_at(float factor, int client_x, int client_y)
 	RECT rc{};
 	if (hwnd_)
 		GetClientRect(hwnd_, &rc);
-	const Zoom z = this->zoom();
+	Zoom z = this->zoom();
+	if (z.mode) { // wheel zoom goes on from a fixed size in "fit" terms
+		obs_video_info ovi = {};
+		if (obs_get_video_info(&ovi) && rc.right > 0 && rc.bottom > 0) {
+			const float fitted = std::min(static_cast<float>(rc.right) / ovi.base_width, static_cast<float>(rc.bottom) / ovi.base_height);
+			z.zoom = std::clamp(fixed_scale(z.mode) / fitted, 1.0f, 8.0f);
+		}
+		std::lock_guard<std::mutex> lock(zoom_mutex_);
+		zoom_.mode = 0;
+		zoom_.zoom = z.zoom;
+	}
 	const float next = std::clamp(z.zoom * factor, 1.0f, 8.0f), k = next / z.zoom;
 	const float px = static_cast<float>(client_x) - rc.right / 2.0f, py = static_cast<float>(client_y) - rc.bottom / 2.0f;
 	set_zoom(next, px - (px - z.x) * k, py - (py - z.y) * k);
+}
+
+void PreviewHost::set_scale_mode(int mode)
+{
+	{
+		std::lock_guard<std::mutex> lock(zoom_mutex_);
+		zoom_.mode = std::clamp(mode, 0, 2);
+		zoom_.zoom = 1.0f;
+	}
+	set_zoom(1.0f, 0.0f, 0.0f);
 }
 
 void PreviewHost::pan_by(float dx, float dy)
@@ -132,10 +186,11 @@ bool PreviewHost::edit_area(uint32_t cx, uint32_t cy, Area &out) const
 	if (!obs_get_video_info(&ovi))
 		return false;
 	if (OBSSourceAutoRelease solo = solo_scene(); solo) {
-		out.view = zoomed(fit(cx, cy, obs_source_get_width(solo), obs_source_get_height(solo)), zoom());
+		const uint32_t free_w = static_cast<uint32_t>(std::max(1, static_cast<int>(cx) - std::max(0, solo_inset_.load())));
+		out.view = zoomed(fit(free_w, cy, obs_source_get_width(solo), obs_source_get_height(solo)), zoom());
 	} else if (studio_.load()) {
 		View right;
-		studio_views(cx, cy, ovi.base_width, ovi.base_height, out.view, right);
+		studio_views(cx, cy, ovi.base_width, ovi.base_height, vertical_.load(), out.view, right);
 	} else {
 		out.view = zoomed(fit(cx, cy, ovi.base_width, ovi.base_height), zoom());
 	}
@@ -150,9 +205,11 @@ obs_source *PreviewHost::solo_scene() const
 	return preview_scene_ ? obs_weak_source_get_source(preview_scene_) : nullptr;
 }
 
-void PreviewHost::set_studio(bool enabled, obs_source *preview_scene, bool solo)
+void PreviewHost::set_studio(bool enabled, obs_source *preview_scene, bool solo, int solo_inset, bool vertical)
 {
+	vertical_.store(vertical);
 	solo_.store(solo);
+	solo_inset_.store(solo_inset);
 	std::lock_guard<std::mutex> lock(preview_mutex_);
 	if (preview_scene_) {
 		obs_weak_source_release(preview_scene_);
@@ -184,6 +241,8 @@ bool PreviewHost::create(HWND parent, PointerFn on_pointer, KeyFn on_key)
 	RegisterClassExW(&wc);
 	// Hidden until the UI reports where the preview area is.
 	hwnd_ = CreateWindowExW(0, kClassName, L"", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 16, 16, parent, nullptr, inst, this);
+	if (hwnd_)
+		DragAcceptFiles(hwnd_, TRUE);
 	return hwnd_ != nullptr;
 }
 
@@ -420,7 +479,12 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 	const float bw = static_cast<float>(ovi.base_width), bh = static_cast<float>(ovi.base_height);
 	if (OBSSourceAutoRelease solo = self->solo_scene(); solo) {
 		const uint32_t sw = obs_source_get_width(solo), sh = obs_source_get_height(solo);
-		const View v = zoomed(fit(cx, cy, sw, sh), self->zoom());
+		if (!sw || !sh) { // no picture yet (or an audio-only source)
+			self->frames_drawn_.fetch_add(1);
+			return;
+		}
+		const uint32_t free_w = static_cast<uint32_t>(std::max(1, static_cast<int>(cx) - std::max(0, self->solo_inset_.load())));
+		const View v = zoomed(fit(free_w, cy, sw, sh), self->zoom());
 		gs_viewport_push();
 		gs_projection_push();
 		gs_ortho(0.0f, static_cast<float>(sw), 0.0f, static_cast<float>(sh), -100.0f, 100.0f);
@@ -429,7 +493,8 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 		obs_source_video_render(solo);
 		gs_projection_pop();
 		gs_viewport_pop();
-		if (self->overlay_) {
+		// A source shown alone for its filters (inset >= 0) is only looked at: no editing handles.
+		if (self->overlay_ && self->solo_inset_.load() < 0) {
 			const OverlayView ov{cx, cy, v.x, v.y, v.cx, v.cy, v.scale, self->dpi_.load()};
 			self->overlay_(ov);
 		}
@@ -457,7 +522,7 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 	// Studio mode (Phase 6.1): Preview scene on the left, Program (the main texture the outputs
 	// are encoded from) on the right. Both are drawn into this window's swap chain only.
 	View left, right;
-	studio_views(cx, cy, ovi.base_width, ovi.base_height, left, right);
+	studio_views(cx, cy, ovi.base_width, ovi.base_height, self->vertical_.load(), left, right);
 	OBSSourceAutoRelease scene;
 	{
 		std::lock_guard<std::mutex> lock(self->preview_mutex_);
@@ -533,6 +598,26 @@ LRESULT CALLBACK PreviewHost::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
 		if (self && self->panning_) {
 			self->panning_ = false;
 			ReleaseCapture();
+			return 0;
+		}
+		break;
+	case WM_DROPFILES:
+		if (self && self->on_files_) {
+			const HDROP drop = reinterpret_cast<HDROP>(wparam);
+			std::vector<std::string> paths;
+			const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+			for (UINT i = 0; i < count && i < 64; ++i) {
+				wchar_t wide[2048];
+				if (!DragQueryFileW(drop, i, wide, static_cast<UINT>(std::size(wide))))
+					continue;
+				const int n = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+				std::string utf8(static_cast<size_t>(n > 0 ? n - 1 : 0), '\0');
+				if (n > 1)
+					WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8.data(), n, nullptr, nullptr);
+				paths.push_back(std::move(utf8));
+			}
+			DragFinish(drop);
+			self->on_files_(std::move(paths));
 			return 0;
 		}
 		break;
@@ -643,7 +728,8 @@ void PreviewHost::pointer(UINT msg, WPARAM wparam, LPARAM lparam)
 		if (edit_area(cx, cy, a)) {
 			const View &v = a.view;
 			// Studio mode: right of the Preview half (and no drag running) = Program, read only.
-			p.program_side = studio_.load() && GetCapture() != hwnd_ && p.view_x >= static_cast<int>(cx / 2);
+			p.program_side = studio_.load() && GetCapture() != hwnd_ &&
+					 (vertical_.load() ? p.view_y >= static_cast<int>(cy / 2) : p.view_x >= static_cast<int>(cx / 2));
 			if (v.scale > 0.0f) {
 				p.fx = (p.view_x - v.x) / static_cast<double>(v.scale);
 				p.fy = (p.view_y - v.y) / static_cast<double>(v.scale);

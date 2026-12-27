@@ -38,6 +38,7 @@ constexpr Rgba kLocked{1.0f, 0.62f, 0.20f, 1.0f};
 constexpr Rgba kHidden{0.62f, 0.62f, 0.62f, 0.9f};
 constexpr Rgba kHover{1.0f, 1.0f, 1.0f, 0.55f};
 constexpr Rgba kGuide{1.0f, 0.30f, 0.62f, 1.0f};
+constexpr Rgba kSafe{0.82f, 0.82f, 0.82f, 0.85f};
 constexpr Rgba kHandleFill{1.0f, 1.0f, 1.0f, 1.0f};
 
 double dist(Vec a, Vec b)
@@ -220,6 +221,9 @@ void SceneEditor::publish()
 	overlay_.hover = hover_;
 	overlay_.edit = mode_ == Mode::Edit;
 	overlay_.guides = guides_;
+	overlay_.also = also_;
+	overlay_.safe_areas = safe_areas_;
+	overlay_.spacing = spacing_;
 }
 
 obs_data_t *SceneEditor::state_json() const
@@ -227,6 +231,19 @@ obs_data_t *SceneEditor::state_json() const
 	obs_data_t *d = obs_data_create();
 	obs_data_set_string(d, "mode", mode_ == Mode::Edit ? "edit" : "interact");
 	obs_data_set_bool(d, "snap", snap_);
+	obs_data_set_int(d, "snapDistance", snap_distance_);
+	obs_data_set_bool(d, "snapScreen", snap_screen_);
+	obs_data_set_bool(d, "snapCenter", snap_center_);
+	obs_data_set_bool(d, "snapSources", snap_sources_);
+	obs_data_set_bool(d, "safeAreas", safe_areas_);
+	obs_data_set_bool(d, "spacing", spacing_);
+	OBSDataArrayAutoRelease also = obs_data_array_create();
+	for (int64_t id : also_) {
+		OBSDataAutoRelease one = obs_data_create();
+		obs_data_set_int(one, "itemId", id);
+		obs_data_array_push_back(also, one);
+	}
+	obs_data_set_array(d, "also", also);
 	obs_data_set_string(d, "sceneId", scene_.empty() ? scenes_.edit_scene_id().c_str() : target().c_str());
 	obs_data_set_int(d, "itemId", selected_);
 	obs_data_set_bool(d, "canUndo", !undo_.empty());
@@ -258,14 +275,42 @@ void SceneEditor::emit_transform(const std::string &scene, int64_t id)
 
 void SceneEditor::select(int64_t id, const std::string &group)
 {
-	if (id == selected_ && group == group_)
+	select_set(id, {}, group);
+}
+
+void SceneEditor::select_set(int64_t id, std::vector<int64_t> also, const std::string &group)
+{
+	std::erase_if(also, [&](int64_t one) { return one == id || !one; });
+	if (id == selected_ && group == group_ && also == also_)
 		return;
 	if (group != group_)
 		hover_ = 0;
 	group_ = group;
 	selected_ = id;
+	also_ = std::move(also);
 	publish();
 	emit_state();
+}
+
+std::vector<int64_t> SceneEditor::picked() const
+{
+	std::vector<int64_t> out;
+	if (selected_ && item(target(), selected_))
+		out.push_back(selected_);
+	for (int64_t id : also_)
+		if (item(target(), id))
+			out.push_back(id);
+	return out;
+}
+
+std::vector<SceneEditor::Placement> SceneEditor::capture_many(const std::string &scene, const std::vector<int64_t> &ids) const
+{
+	std::vector<Placement> out;
+	for (int64_t id : ids)
+		for (Placement &p : capture(scene, id))
+			if (std::none_of(out.begin(), out.end(), [&](const Placement &o) { return o.scene == p.scene && o.item == p.item; }))
+				out.push_back(std::move(p));
+	return out;
 }
 
 void SceneEditor::after_scene_change()
@@ -277,6 +322,7 @@ void SceneEditor::after_scene_change()
 		scene_ = cur;
 		group_.clear();
 		selected_ = hover_ = 0;
+		also_.clear();
 		guides_.clear();
 		publish();
 		emit_state();
@@ -292,6 +338,11 @@ void SceneEditor::after_scene_change()
 		hover_ = 0;
 	if (selected_ && !item(target(), selected_))
 		selected_ = 0;
+	std::erase_if(also_, [&](int64_t id) { return !item(target(), id); });
+	if (!selected_ && !also_.empty()) {
+		selected_ = also_.back();
+		also_.pop_back();
+	}
 	publish();
 	emit_state(); // only sent when something changed
 }
@@ -300,6 +351,7 @@ void SceneEditor::reset()
 {
 	drag_ = {};
 	selected_ = hover_ = 0;
+	also_.clear();
 	group_.clear();
 	scene_.clear();
 	guides_.clear();
@@ -309,6 +361,40 @@ void SceneEditor::reset()
 	std::lock_guard<std::mutex> lock(mutex_);
 	overlay_ = {};
 	overlay_.edit = mode_ == Mode::Edit;
+}
+
+std::vector<SceneEditor::SnapLine> SceneEditor::snap_lines(uint32_t cw, uint32_t ch) const
+{
+	std::vector<SnapLine> out;
+	if (snap_screen_)
+		for (const bool vertical : {true, false}) {
+			out.push_back({SnapLine::Screen, vertical, 0.0});
+			out.push_back({SnapLine::Screen, vertical, static_cast<double>(vertical ? cw : ch)});
+		}
+	if (snap_center_) {
+		out.push_back({SnapLine::Screen, true, cw / 2.0});
+		out.push_back({SnapLine::Screen, false, ch / 2.0});
+	}
+	obs_scene_t *scene = snap_sources_ ? items_of(scenes_.source(target())) : nullptr;
+	if (!scene)
+		return out;
+	for (obs_sceneitem_t *it : list_items(scene)) {
+		const int64_t id = obs_sceneitem_get_id(it);
+		if (!obs_sceneitem_visible(it) || id == drag_.item ||
+		    std::any_of(drag_.others.begin(), drag_.others.end(), [&](const auto &o) { return o.first == id; }))
+			continue;
+		Vec mn, mx;
+		item_transform::extent(item_transform::box(it), mn, mx);
+		if (mx.x - mn.x < 1 || mx.y - mn.y < 1)
+			continue; // no picture (an audio source)
+		for (const double x : {mn.x, mx.x})
+			out.push_back({SnapLine::Edge, true, x});
+		for (const double y : {mn.y, mx.y})
+			out.push_back({SnapLine::Edge, false, y});
+		out.push_back({SnapLine::Center, true, (mn.x + mx.x) / 2});
+		out.push_back({SnapLine::Center, false, (mn.y + mx.y) / 2});
+	}
+	return out;
 }
 
 // ---------------------------------------------------------------- mouse and keyboard
@@ -355,6 +441,9 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 				return r;
 			drag_.moved = true;
 			clear_animation(it);
+			for (const auto &[id, state] : drag_.others)
+				if (obs_sceneitem_t *other = item(drag_.scene, id))
+					clear_animation(other);
 		}
 		State s = drag_.start;
 		const size_t guides_before = guides_.size();
@@ -365,32 +454,81 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 			s.pos = {s.pos.x + d.x, s.pos.y + d.y};
 			uint32_t cw = 0, ch = 0;
 			if (snap_ && !in.ctrl && group_.empty() && canvas(cw, ch)) { // inside a group: no canvas edges to snap to
-				// Box edges and center snap to the canvas edges and center.
+				// The box around everything being moved snaps to the canvas and to the other sources.
 				Vec mn, mx;
 				item_transform::extent(item_transform::box(s, drag_.sw, drag_.sh), mn, mx);
-				const double reach = kSnapCss * css;
-				const auto snap_axis = [&](double lo, double hi, double size, bool vertical) {
+				for (const auto &[id, state] : drag_.others)
+					if (obs_sceneitem_t *other = item(drag_.scene, id)) {
+						obs_source_t *src = obs_sceneitem_get_source(other);
+						State moved = state;
+						moved.pos = {moved.pos.x + d.x, moved.pos.y + d.y};
+						Vec lo, hi;
+						item_transform::extent(item_transform::box(moved, obs_source_get_width(src), obs_source_get_height(src)), lo, hi);
+						mn = {std::min(mn.x, lo.x), std::min(mn.y, lo.y)};
+						mx = {std::max(mx.x, hi.x), std::max(mx.y, hi.y)};
+					}
+				const double reach = snap_distance_ * css;
+				std::vector<SnapLine> lines = snap_lines(cw, ch);
+				const auto snap_axis = [&](double lo, double hi, bool vertical) {
 					double best = reach + 1, target = 0;
-					for (double edge : {lo, (lo + hi) / 2, hi})
-						for (double t : {0.0, size / 2, size})
-							if (std::fabs(t - edge) < std::fabs(best)) {
-								best = t - edge;
-								target = t;
+					for (const SnapLine &l : lines) {
+						if (l.vertical != vertical)
+							continue;
+						const double mid = (lo + hi) / 2;
+						// Screen lines take any of the three; a source's center takes only our center.
+						for (double edge : {lo, mid, hi}) {
+							if (l.kind == SnapLine::Edge && edge == mid)
+								continue;
+							if (l.kind == SnapLine::Center && edge != mid)
+								continue;
+							if (std::fabs(l.pos - edge) < std::fabs(best)) {
+								best = l.pos - edge;
+								target = l.pos;
 							}
+						}
+					}
 					if (std::fabs(best) <= reach) {
 						guides_.push_back({vertical, target});
 						return best;
 					}
 					return 0.0;
 				};
-				s.pos.x += snap_axis(mn.x, mx.x, cw, true);
-				s.pos.y += snap_axis(mn.y, mx.y, ch, false);
+				s.pos.x += snap_axis(mn.x, mx.x, true);
+				s.pos.y += snap_axis(mn.y, mx.y, false);
 			}
+			for (const auto &[id, state] : drag_.others)
+				if (obs_sceneitem_t *other = item(drag_.scene, id)) {
+					State moved = state;
+					moved.pos = {moved.pos.x + s.pos.x - drag_.start.pos.x, moved.pos.y + s.pos.y - drag_.start.pos.y};
+					item_transform::write(other, moved);
+				}
 			break;
 		}
-		case DragKind::Resize:
-			s = item_transform::resize(drag_.start, drag_.sw, drag_.sh, drag_.hu, drag_.hv, local, !in.shift);
+		case DragKind::Resize: {
+			Vec to = local;
+			uint32_t cw = 0, ch = 0;
+			// An upright box: the dragged edge snaps like a moved one.
+			if (snap_ && !in.ctrl && group_.empty() && std::fabs(drag_.start.rot) < 0.01 && canvas(cw, ch)) {
+				const double reach = snap_distance_ * css;
+				double bx = reach + 1, by = reach + 1;
+				for (const SnapLine &l : snap_lines(cw, ch)) {
+					double &best = l.vertical ? bx : by;
+					const double delta = l.pos - (l.vertical ? local.x : local.y);
+					if ((l.vertical ? drag_.hu : drag_.hv) != 0.5 && std::fabs(delta) < std::fabs(best))
+						best = delta;
+				}
+				if (std::fabs(bx) <= reach) {
+					to.x += bx;
+					guides_.push_back({true, to.x});
+				}
+				if (std::fabs(by) <= reach) {
+					to.y += by;
+					guides_.push_back({false, to.y});
+				}
+			}
+			s = item_transform::resize(drag_.start, drag_.sw, drag_.sh, drag_.hu, drag_.hv, to, !in.shift);
 			break;
+		}
 		case DragKind::Crop:
 			r.cursor = Cursor::Crop;
 			s = item_transform::crop(drag_.start, drag_.sw, drag_.sh, drag_.hu, drag_.hv, local);
@@ -456,6 +594,17 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 			drag_.item = id;
 			drag_.start = item_transform::read(it);
 			drag_.before = capture(drag_.scene, id);
+			drag_.others.clear();
+			if (kind == DragKind::Move) {
+				std::vector<int64_t> moving{id};
+				for (int64_t one : picked())
+					if (one != id)
+						if (obs_sceneitem_t *other = item(drag_.scene, one); other && !obs_sceneitem_locked(other)) {
+							drag_.others.emplace_back(one, item_transform::read(other));
+							moving.push_back(one);
+						}
+				drag_.before = capture_many(drag_.scene, moving);
+			}
 			drag_.sw = obs_source_get_width(src);
 			drag_.sh = obs_source_get_height(src);
 			drag_.start_canvas = p;
@@ -510,7 +659,21 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 			if (f != hits.end())
 				pick = (f + 1 == hits.end()) ? hits.front() : *(f + 1);
 		}
-		select(pick, group_);
+		std::vector<int64_t> set = picked();
+		const bool in_set = std::find(set.begin(), set.end(), pick) != set.end();
+		if (in.shift && pick) { // Shift+click adds to the selection, or takes away from it
+			if (in_set) {
+				std::erase(set, pick);
+				const int64_t first = set.empty() ? 0 : set.front();
+				select_set(first, set, group_);
+				return r;
+			}
+			select_set(pick, set, group_);
+		} else if (in_set && !in.alt) {
+			select_set(pick, set, group_); // pressing one of the selected ones keeps them all (to drag them)
+		} else {
+			select(pick, group_);
+		}
 		if (begin(pick, DragKind::Move, -1, -1))
 			r.cursor = Cursor::Move;
 		return r;
@@ -522,7 +685,8 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 	if (k == "down" && in.button == 2 && drag_.kind == DragKind::None) {
 		// Right press selects what is under the pointer (the UI opens the menu for it).
 		auto hits = items_at(p.x, p.y);
-		if (std::find(hits.begin(), hits.end(), selected_) == hits.end()) {
+		const std::vector<int64_t> chosen = picked();
+		if (std::none_of(hits.begin(), hits.end(), [&](int64_t id) { return std::find(chosen.begin(), chosen.end(), id) != chosen.end(); })) {
 			if (!group_.empty()) {
 				select(0);
 				hits = items_at(p.x, p.y);
@@ -541,13 +705,19 @@ void SceneEditor::end_drag(bool cancel)
 	drag_ = {};
 	guides_.clear();
 	obs_sceneitem_t *it = item(d.scene, d.item);
-	if (it && d.moved && cancel)
+	if (it && d.moved && cancel) {
 		item_transform::write(it, d.start);
+		for (const auto &[id, state] : d.others)
+			if (obs_sceneitem_t *other = item(d.scene, id))
+				item_transform::write(other, state);
+	}
 	for (const OBSSceneItem &g : d.groups)
 		obs_sceneitem_defer_group_resize_end(g);
 	if (it && d.moved && !cancel && !item_transform::same(item_transform::read(it), d.start)) {
 		static const char *const kLabels[] = {"", "move", "resize", "crop", "rotate"};
 		changed(d.scene, d.item, d.before, kLabels[static_cast<int>(d.kind)]);
+		for (const auto &[id, state] : d.others)
+			emit_transform(d.scene, id);
 	}
 	publish();
 }
@@ -593,10 +763,21 @@ bool SceneEditor::key(int vk, bool shift, bool ctrl)
 	if (!it || obs_sceneitem_locked(it) || drag_.kind != DragKind::None)
 		return true;
 	const int step = shift ? 10 : 1;
-	const auto before = capture(target(), selected_);
-	State after = item_transform::read(it);
-	after.pos = {after.pos.x + dx * step, after.pos.y + dy * step};
-	item_transform::write(it, after);
+	std::vector<int64_t> moving;
+	for (int64_t id : picked())
+		if (!obs_sceneitem_locked(item(target(), id)))
+			moving.push_back(id);
+	const auto before = capture_many(target(), moving);
+	for (int64_t id : moving) {
+		obs_sceneitem_t *one = item(target(), id);
+		State after = item_transform::read(one);
+		after.pos = {after.pos.x + dx * step, after.pos.y + dy * step};
+		item_transform::write(one, after);
+		if (id != selected_) {
+			clear_animation(one);
+			emit_transform(target(), id);
+		}
+	}
 	changed(target(), selected_, before, "nudge");
 	return true;
 }
@@ -654,7 +835,11 @@ void SceneEditor::changed(const std::string &scene, int64_t id, const std::vecto
 	e.scene = scene;
 	e.item = id;
 	e.before = before;
-	e.after = capture(scene, id);
+	std::vector<int64_t> ids;
+	for (const Placement &p : before)
+		if (p.scene == scene)
+			ids.push_back(p.item);
+	e.after = capture_many(scene, ids.empty() ? std::vector<int64_t>{id} : ids);
 	e.label = label;
 	e.at_ms = now_ms();
 	push(std::move(e));
@@ -665,7 +850,8 @@ void SceneEditor::push(Entry e)
 {
 	Entry *last = undo_.empty() ? nullptr : &undo_.back();
 	if (e.label == "nudge" && last && redo_.empty() && last->label == "nudge" && last->scene == e.scene &&
-	    last->item == e.item && e.at_ms - last->at_ms < kNudgeMergeMs) {
+	    last->item == e.item && e.at_ms - last->at_ms < kNudgeMergeMs && last->before.size() == e.before.size() &&
+	    std::equal(e.before.begin(), e.before.end(), last->before.begin(), [](const Placement &a, const Placement &b) { return a.item == b.item && a.scene == b.scene; })) {
 		last->after = std::move(e.after); // one undo step for a burst of arrow presses
 		last->at_ms = e.at_ms;
 	} else {
@@ -749,6 +935,48 @@ void SceneEditor::record_blend(const std::string &scene, int64_t id, const Blend
 	push(std::move(e));
 }
 
+void SceneEditor::record_visible(const std::string &scene, int64_t id, bool before, bool after)
+{
+	if (before == after)
+		return;
+	Entry e;
+	e.kind = Entry::Kind::Visible;
+	e.scene = scene;
+	e.item = id;
+	e.label = "visibility";
+	e.visible_before = before;
+	e.visible_after = after;
+	e.at_ms = now_ms();
+	push(std::move(e));
+}
+
+void SceneEditor::record_extras(const std::string &scene, int64_t id, OBSData before, OBSData after)
+{
+	if (std::string(obs_data_get_json(before)) == obs_data_get_json(after))
+		return;
+	Entry e;
+	e.kind = Entry::Kind::Extras;
+	e.scene = scene;
+	e.item = id;
+	e.label = "itemExtras";
+	e.layout_before = std::move(before);
+	e.layout_after = std::move(after);
+	e.at_ms = now_ms();
+	push(std::move(e));
+}
+
+void SceneEditor::record_scene_remove(std::vector<std::pair<std::string, OBSData>> removed)
+{
+	if (removed.empty())
+		return;
+	Entry e;
+	e.kind = Entry::Kind::SceneRemove;
+	e.label = "sceneRemove";
+	e.scenes = std::move(removed);
+	e.at_ms = now_ms();
+	push(std::move(e));
+}
+
 bool SceneEditor::step(bool redo)
 {
 	end_drag(false);
@@ -760,7 +988,7 @@ bool SceneEditor::step(bool redo)
 		from.pop_back();
 		if ((applied = apply_entry(e, redo)))
 			to.push_back(e);
-		else if (e.kind == Entry::Kind::Layout || e.kind == Entry::Kind::Content)
+		else if (e.kind == Entry::Kind::Layout || e.kind == Entry::Kind::Content || e.kind == Entry::Kind::SceneRemove)
 			break; // do not silently take back something older than what the button names
 	}
 	emit_state();
@@ -812,6 +1040,46 @@ bool SceneEditor::apply_entry(const Entry &e, bool forward)
 			changed_();
 		return true;
 	}
+	if (e.kind == Entry::Kind::Visible || e.kind == Entry::Kind::Extras) {
+		CatalogError ce;
+		if (e.kind == Entry::Kind::Visible) {
+			if (!scenes_.set_item_visible(e.scene, e.item, forward ? e.visible_after : e.visible_before))
+				return false;
+		} else if (!scenes_.set_item_extras(e.scene, e.item, forward ? e.layout_after : e.layout_before, ce)) {
+			return false;
+		}
+		publish();
+		if (layout_changed_)
+			layout_changed_();
+		if (changed_)
+			changed_();
+		return true;
+	}
+	if (e.kind == Entry::Kind::SceneRemove) {
+		std::vector<std::string> gone;
+		CatalogError ce;
+		bool any = false;
+		if (forward) {
+			for (const auto &one : e.scenes) {
+				std::vector<std::string> here;
+				any = scenes_.remove_scene(one.first, here, ce) || any;
+				gone.insert(gone.end(), here.begin(), here.end());
+			}
+		} else { // the last removed first: a scene shown by another one is back before it
+			for (auto it = e.scenes.rbegin(); it != e.scenes.rend(); ++it)
+				any = scenes_.restore_scene(it->second) || any;
+		}
+		if (!any)
+			return false;
+		if (removed_)
+			removed_(gone);
+		if (layout_changed_)
+			layout_changed_();
+		after_scene_change();
+		if (changed_)
+			changed_();
+		return true;
+	}
 	if (e.kind == Entry::Kind::Blend) {
 		const Blend &b = forward ? e.blend_after : e.blend_before;
 		CatalogError ce;
@@ -826,8 +1094,11 @@ bool SceneEditor::apply_entry(const Entry &e, bool forward)
 	if (!restore(forward ? e.after : e.before))
 		return false; // an item was removed since: skip this step
 	const bool inside = scenes_.is_group_id(e.scene);
-	if (inside ? group_item(e.scene) != nullptr : e.scene == scene_)
-		select(e.item, inside ? e.scene : std::string());
+	if (inside ? group_item(e.scene) != nullptr : e.scene == scene_) {
+		const std::vector<int64_t> chosen = picked();
+		if ((inside ? e.scene : std::string()) != group_ || std::find(chosen.begin(), chosen.end(), e.item) == chosen.end())
+			select(e.item, inside ? e.scene : std::string()); // a multi-selection that already has it stays
+	}
 	publish();
 	emit_transform(e.scene, e.item);
 	if (changed_)
@@ -872,6 +1143,8 @@ obs_data_t *SceneEditor::transform_json(const std::string &scene, obs_sceneitem_
 	obs_data_set_int(d, "boundsType", s.bounds_type);
 	obs_data_set_double(d, "boundsWidth", s.bounds.x);
 	obs_data_set_double(d, "boundsHeight", s.bounds.y);
+	obs_data_set_int(d, "boundsAlignment", s.bounds_alignment);
+	obs_data_set_bool(d, "cropToBounds", s.crop_to_bounds);
 	obs_data_set_bool(d, "flipH", s.scale.x < 0);
 	obs_data_set_bool(d, "flipV", s.scale.y < 0);
 	obs_data_set_bool(d, "locked", obs_sceneitem_locked(it));
@@ -933,6 +1206,24 @@ bool SceneEditor::parse_transform(obs_data_t *p, obs_sceneitem_t *it, State &s, 
 		return false;
 	if (has)
 		s.scale.y = v;
+	// Bounding box (OBS "Edit Transform"): the picture is placed inside a box of this size.
+	if (!num("boundsType", OBS_BOUNDS_NONE, OBS_BOUNDS_MAX_ONLY, v, has))
+		return false;
+	if (has) {
+		const int type = static_cast<int>(v);
+		if (type != OBS_BOUNDS_NONE && s.bounds_type == OBS_BOUNDS_NONE && (s.bounds.x < 1 || s.bounds.y < 1)) {
+			// A new box starts as large as the item is now.
+			const Box now = item_transform::box(s, sw, sh);
+			s.bounds = {std::max(1.0, std::hypot(now.ux.x, now.ux.y)), std::max(1.0, std::hypot(now.uy.x, now.uy.y))};
+		}
+		s.bounds_type = type;
+	}
+	if (!num("boundsAlignment", 0, 15, v, has))
+		return false;
+	if (has)
+		s.bounds_alignment = static_cast<uint32_t>(v);
+	if (obs_data_has_user_value(p, "cropToBounds"))
+		s.crop_to_bounds = obs_data_get_bool(p, "cropToBounds");
 	// Size in canvas pixels: scale (or bounds) from the cropped source size.
 	if (!num("width", 1, 1e6, v, has))
 		return false;
@@ -989,7 +1280,21 @@ bool SceneEditor::handle(const protocol::Request &req, OBSDataAutoRelease &resul
 		after_scene_change();
 	if (c == "editor.set") {
 		const bool has_mode = obs_data_has_user_value(p, "mode"), has_snap = obs_data_has_user_value(p, "snap");
-		if (!has_mode && !has_snap) {
+		struct Flag {
+			const char *key;
+			bool *value;
+		};
+		const Flag flags[] = {{"snapScreen", &snap_screen_}, {"snapCenter", &snap_center_}, {"snapSources", &snap_sources_},
+				      {"safeAreas", &safe_areas_},   {"spacing", &spacing_}};
+		bool has_more = obs_data_has_user_value(p, "snapDistance");
+		for (const Flag &f : flags)
+			has_more = has_more || obs_data_has_user_value(p, f.key);
+		int64_t distance = snap_distance_;
+		if (obs_data_has_user_value(p, "snapDistance") && (!protocol::get_int(p, "snapDistance", distance, err) || distance < 1 || distance > 100)) {
+			err = {"invalid_params", "invalid_value|snapDistance"};
+			return false;
+		}
+		if (!has_mode && !has_snap && !has_more) {
 			err = {"invalid_params", "mode or snap required"};
 			return false;
 		}
@@ -1009,6 +1314,10 @@ bool SceneEditor::handle(const protocol::Request &req, OBSDataAutoRelease &resul
 			}
 		}
 		snap_ = snap;
+		snap_distance_ = static_cast<int>(distance);
+		for (const Flag &f : flags)
+			if (obs_data_has_user_value(p, f.key))
+				*f.value = obs_data_get_bool(p, f.key);
 		publish();
 		result = state_json();
 		emit_state();
@@ -1034,7 +1343,14 @@ bool SceneEditor::handle(const protocol::Request &req, OBSDataAutoRelease &resul
 			err = {"not_found", "not_found|item"};
 			return false;
 		}
-		select(id, inside && id ? scene : std::string());
+		std::vector<int64_t> also;
+		OBSDataArrayAutoRelease list = obs_data_get_array(p, "also");
+		for (size_t i = 0; i < obs_data_array_count(list) && i < 1000; ++i) {
+			OBSDataAutoRelease one = obs_data_array_item(list, i);
+			if (const int64_t other = obs_data_get_int(one, "itemId"); item(scene, other))
+				also.push_back(other);
+		}
+		select_set(id, id ? also : std::vector<int64_t>{}, inside && id ? scene : std::string());
 		result = state_json();
 		return true;
 	}
@@ -1124,6 +1440,24 @@ struct Painter {
 		const Vec n{-(q.y - p.y) / l * t / 2, (q.x - p.x) / l * t / 2};
 		quads.push_back({{p.x + n.x, p.y + n.y}, {q.x + n.x, q.y + n.y}, {p.x - n.x, p.y - n.y}, {q.x - n.x, q.y - n.y}});
 	}
+	// A small number drawn from seven strokes a digit (no text source in the preview's overlay).
+	void number(Vec at, int value, double dpi)
+	{
+		static const unsigned kDigits[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
+		const double w = 5 * dpi, h = 10 * dpi, t = std::max(1.0, std::round(1.5 * dpi));
+		for (const char ch : std::to_string(value)) {
+			if (ch < '0' || ch > '9')
+				continue;
+			const unsigned bits = kDigits[ch - '0'];
+			const Vec a{at.x, at.y}, b{at.x + w, at.y}, c{at.x + w, at.y + h / 2}, d{at.x + w, at.y + h}, e{at.x, at.y + h},
+				f{at.x, at.y + h / 2};
+			const std::pair<Vec, Vec> strokes[7] = {{a, b}, {b, c}, {c, d}, {e, d}, {f, e}, {a, f}, {f, c}};
+			for (int i = 0; i < 7; ++i)
+				if (bits & (1u << i))
+					line(strokes[i].first, strokes[i].second, t);
+			at.x += w + 3 * dpi;
+		}
+	}
 	void square(Vec c, double h)
 	{
 		quads.push_back({{c.x - h, c.y - h}, {c.x + h, c.y - h}, {c.x - h, c.y + h}, {c.x + h, c.y + h}});
@@ -1160,7 +1494,7 @@ void SceneEditor::draw(const View &view)
 		std::lock_guard<std::mutex> lock(mutex_);
 		o = overlay_;
 	}
-	if (!o.edit || !o.scene || (!o.selected && !o.hover && o.guides.empty()))
+	if (!o.safe_areas && (!o.edit || !o.scene || (!o.selected && !o.hover && o.guides.empty())))
 		return;
 	OBSSourceAutoRelease src = obs_weak_source_get_source(o.scene);
 	obs_scene_t *scene = src ? (obs_scene_from_source(src) ? obs_scene_from_source(src) : obs_group_from_source(src)) : nullptr;
@@ -1206,7 +1540,7 @@ void SceneEditor::draw(const View &view)
 		[](obs_scene_t *, obs_sceneitem_t *it, void *param) {
 			auto *c = static_cast<Ctx *>(param);
 			const int64_t id = obs_sceneitem_get_id(it);
-			if (id == c->o->selected || id == c->o->hover)
+			if (id == c->o->selected || id == c->o->hover || std::find(c->o->also.begin(), c->o->also.end(), id) != c->o->also.end())
 				c->found.push_back({id, item_transform::box(it), obs_sceneitem_locked(it), obs_sceneitem_visible(it)});
 			return true;
 		},
@@ -1238,10 +1572,35 @@ void SceneEditor::draw(const View &view)
 	Painter pt{obs_get_base_effect(OBS_EFFECT_SOLID), nullptr, {}};
 	pt.color = gs_effect_get_param_by_name(pt.solid, "color");
 
+	if (o.safe_areas) { // OBS frontend/utility/display-helpers.hpp: action 3.5%, graphics 5%, 4:3 16.25%
+		const auto frame = [&](double mx, double my) {
+			const double l = view.x + view.w * mx, r = view.x + view.w * (1 - mx), t = view.y + view.h * my, b = view.y + view.h * (1 - my);
+			pt.line({l, t}, {r, t}, thin);
+			pt.line({r, t}, {r, b}, thin);
+			pt.line({r, b}, {l, b}, thin);
+			pt.line({l, b}, {l, t}, thin);
+		};
+		frame(0.035, 0.035);
+		frame(0.05, 0.05);
+		frame(0.1625, 0.05);
+		const double cx = view.x + view.w * 0.5, cy = view.y + view.h * 0.5;
+		pt.line({static_cast<double>(view.x), cy}, {view.x + view.w * 0.035, cy}, thin);
+		pt.line({view.x + view.w * 0.965, cy}, {static_cast<double>(view.x + view.w), cy}, thin);
+		pt.line({cx, static_cast<double>(view.y)}, {cx, view.y + view.h * 0.035}, thin);
+		pt.flush(kSafe);
+	}
+	if (!o.edit)
+		ctx.found.clear();
+
 	for (const Found &f : ctx.found)
 		if (f.id == o.hover && f.id != o.selected && f.visible)
 			outline(pt, f.box, thin);
 	pt.flush(kHover);
+
+	for (const Found &f : ctx.found) // the further items of a multi-selection: outline only
+		if (f.id != o.selected && std::find(o.also.begin(), o.also.end(), f.id) != o.also.end())
+			outline(pt, f.box, thick);
+	pt.flush(kSelected);
 
 	for (const Found &f : ctx.found) {
 		if (f.id != o.selected)
@@ -1271,6 +1630,32 @@ void SceneEditor::draw(const View &view)
 		}
 		pt.flush(col);
 	}
+
+	// Spacing helpers: how far the selected item is from each canvas edge, in canvas pixels.
+	for (const Found &f : ctx.found) {
+		if (!o.spacing || f.id != o.selected || !f.visible || view.scale <= 0)
+			continue;
+		Vec mn, mx;
+		item_transform::extent(f.box, mn, mx);
+		const double cw = view.w / view.scale, ch = view.h / view.scale, midx = (mn.x + mx.x) / 2, midy = (mn.y + mx.y) / 2;
+		const auto measure = [&](Vec from, Vec to) {
+			const double length = std::fabs(to.x - from.x) + std::fabs(to.y - from.y);
+			if (length < 1)
+				return;
+			const Vec a = win(from), b = win(to);
+			pt.line(a, b, thin);
+			pt.number({(a.x + b.x) / 2 + 3 * dpi, (a.y + b.y) / 2 + 3 * dpi}, static_cast<int>(std::lround(length)), dpi);
+		};
+		if (mn.x > 0)
+			measure({0, midy}, {mn.x, midy});
+		if (mx.x < cw)
+			measure({mx.x, midy}, {cw, midy});
+		if (mn.y > 0)
+			measure({midx, 0}, {midx, mn.y});
+		if (mx.y < ch)
+			measure({midx, mx.y}, {midx, ch});
+	}
+	pt.flush(kGuide);
 
 	for (const Guide &g : o.guides) {
 		const Vec a = g.vertical ? win({g.pos, 0}) : Vec{static_cast<double>(view.x), view.y + g.pos * view.scale};
