@@ -16,6 +16,10 @@ using Props = std::unique_ptr<obs_properties_t, PropsDeleter>;
 // Buttons that may be pressed from the UI: {source type, button name}.
 constexpr const char *kButtons[][2] = {
 	{"browser_source", "refreshnocache"},
+	// Capture devices: the driver's own dialogs, and releasing / taking the device again (OBS's buttons).
+	{"dshow_input", "activate"},
+	{"dshow_input", "video_config"},
+	{"dshow_input", "xbar_config"},
 	{"vst_filter", "open_vst_settings"},
 	{"vst_filter", "close_vst_settings"},
 };

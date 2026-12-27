@@ -163,6 +163,8 @@ def main():
         run("wp2-groups", ["node", f"{H}\\wp2\\groups.mjs", f"{run_dir}/wp2-groups"], {"BS_DEV_URL": "http://127.0.0.1:5173"})
         run("wp2-preview-window", ["node", f"{H}\\wp2\\preview-window.mjs", f"{run_dir}/wp2-preview-window"], {"BS_DEV_URL": "http://127.0.0.1:5173"})
         run("wp2-edit-canvas", ["node", f"{H}\\wp2\\edit-canvas.mjs", f"{run_dir}/wp2-edit-canvas"], {"BS_DEV_URL": "http://127.0.0.1:5173"})
+        run("wp2-leftovers", ["node", f"{H}\\wp2\\leftovers.mjs", f"{run_dir}/wp2-leftovers"], {"BS_DEV_URL": "http://127.0.0.1:5173/"})
+        run("wp2-multiview-hotkeys", ["node", f"{H}\\wp2\\multiview-hotkeys.mjs", f"{run_dir}/wp2-multiview-hotkeys"], {"BS_DEV_URL": "http://127.0.0.1:5173/"})
     finally:
         subprocess.run(["taskkill", "/PID", str(vite.pid), "/T", "/F"], capture_output=True)  # our own dev server
         time.sleep(3)
@@ -171,7 +173,7 @@ def main():
     run("integration-1", ["py", "-I", f"{H}\\run-integration.py", "--mode", "1", "--work", work], work=(work, "*.log"))
     for name in ("effects", "encoders", "instances", "sources", "recording", "ui", "verify", "verify-update",
                  "stinger-cases", "stinger", "network", "transition-swap", "vst", "services", "scripts", "devices",
-                 "websocket", "frontend", "plugins", "vcam", "features", "vertical", "portrait-scene", "scene-filters", "item-extras", "edit-undo", "output-automation", "stream-codecs", "record-codecs", "stream-protocols", "custom-output", "environment", "audio-settings", "projectors", "record-formats", "video-settings", "remux-batch", "stream-more", "edit-scenes", "transitions"):
+                 "websocket", "frontend", "plugins", "vcam", "features", "vertical", "portrait-scene", "scene-filters", "item-extras", "edit-undo", "output-automation", "stream-codecs", "record-codecs", "stream-protocols", "custom-output", "environment", "audio-settings", "projectors", "record-formats", "video-settings", "remux-batch", "stream-more", "edit-scenes", "transitions", "browser-media", "browser-widgets"):
         extra = {}
         if name == "verify-update":
             if not os.environ.get("BS_INSTALLED"):

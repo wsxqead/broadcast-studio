@@ -123,6 +123,8 @@ public:
 	static constexpr size_t kMaxInstances = 20;
 	static std::string type_of(const std::string &key) { return key.substr(0, key.find('#')); }
 	const std::vector<TransitionInstance> &transition_instances() const { return instances_; }
+	// The name a transition goes by (what pages and scripts see): the instance's, or the type's.
+	std::string transition_name(const std::string &key) const;
 	bool add_transition(const std::string &type, const std::string &name, std::string &out_key, CatalogError &err);
 	bool rename_transition(const std::string &key, const std::string &name, CatalogError &err);
 	bool remove_transition(const std::string &key, CatalogError &err);
@@ -223,6 +225,9 @@ public:
 	// ---- scenes
 	std::vector<SceneInfo> scenes() const;
 	std::string current_scene_id() const;
+	// What the outputs mostly carry: while the T-bar is held between two scenes this is still the
+	// one it started from (current_scene_id() is already the destination).
+	std::string on_air_scene_id() const { return tbar_ ? tbar_from_ : current_scene_id(); }
 	// Starts the transition to the scene. While one is running the request is
 	// kept (pending, last one wins) and started when it ends; asking for the
 	// scene being transitioned to drops a pending request.

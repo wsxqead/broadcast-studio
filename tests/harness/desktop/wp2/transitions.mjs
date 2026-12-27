@@ -122,6 +122,33 @@ try {
   const showing = await during(true);
   check('showing fades in', showing[0] > 40 && showing[0] < 220, JSON.stringify(showing));
   check('and ends shown', isRed(await picture()));
+  // the other kinds cover or uncover only part of the picture half way
+  const redShare = (file, at = 0.25) => {
+    const raw = ffmpeg('-sseof', `-${at}`, '-i', file, '-frames:v', '1', '-vf', 'scale=96:54', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-');
+    let n = 0;
+    for (let i = 0; i < raw.length; i += 3) if (raw[i] > 120 && raw[i + 2] < 90) n++;
+    return n / (raw.length / 3);
+  };
+  for (const kind of ['slide_transition', 'swipe_transition', 'wipe_transition']) {
+    await app.req('source.setItemExtras', { ...at, showTransition: kind, hideTransition: kind, durationMs: 3000 });
+    const part = async (visible) => {
+      const file = await record(async () => {
+        await sleep(600);
+        await app.req('source.setVisible', { ...at, visible });
+        await sleep(1400);
+      });
+      await sleep(2500);
+      // wipe blends along its edge, so "partly red" also covers a soft middle value
+      return { share: redShare(file), mid: middle(file, 0.25) };
+    };
+    const partly = (v) => (v.share > 0.03 && v.share < 0.97) || (v.mid[0] > 40 && v.mid[0] < 220);
+    const out = await part(false);
+    check(`${kind}: hiding is under way half way`, partly(out), JSON.stringify(out));
+    check(`${kind}: ends hidden`, (await picture())[0] < 20);
+    const back = await part(true);
+    check(`${kind}: showing is under way half way`, partly(back), JSON.stringify(back));
+    check(`${kind}: ends shown`, isRed(await picture()));
+  }
   await app.req('source.setItemExtras', { ...at, showTransition: '', hideTransition: '' });
 
   // ---- T-bar
@@ -136,6 +163,12 @@ try {
   check('the bar holds in the middle', Math.abs(studio.tbar - 0.5) < 0.01, `${studio.tbar}`);
   const held = await picture();
   check('the recording shows the mix', isMix(held), JSON.stringify(held));
+  check('the program named while held is the one it started from', studio.programSceneId === red && studio.previewSceneId === blue && (await app.req('scene.list')).currentSceneId === red, JSON.stringify(studio));
+  const shown = await app.evaluate(`document.querySelector('[data-testid=studio-program-name]')?.textContent ?? ''`);
+  check('and the label shows the way between the two', shown.includes('빨강') && shown.includes('파랑') && shown.includes('50%'), shown);
+  // the program half of the window carries the same mix as the recording
+  const mainWin = () => win(app.proc.pid, 'list').find((w) => w.children.length > 0);
+  win(app.proc.pid, 'shot', mainWin().hwnd, `${work}/tbar-held.png`);
   await tbar(0.0, true);
   await sleep(500);
   check('taken back to the start', (await app.req('studio.get')).tbar === -1 && isRed(await picture()));
@@ -186,6 +219,13 @@ try {
   await sleep(500);
   win(app.proc.pid, 'shot', main().hwnd, `${work}/studio-menu.png`);
   await app.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+  // the filter preview in studio mode: the source beside Program
+  await app.req('studio.setPreview', { sceneId: red });
+  const studioSource = (await app.req('source.list', { sceneId: red })).items[0];
+  await app.req('filter.preview', { sourceId: studioSource.sourceId, inset: 380 });
+  await sleep(700);
+  win(app.proc.pid, 'shot', main().hwnd, `${work}/filter-preview-studio.png`);
+  await app.req('filter.preview', { sourceId: '' });
   await app.req('studio.set', { enabled: false });
   await app.req('scene.select', { sceneId: blue });
   await sleep(500);

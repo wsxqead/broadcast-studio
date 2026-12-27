@@ -229,6 +229,10 @@ private:
 	std::vector<int64_t> item_ids(obs_data_t *params) const;
 	void record_content(const std::string &scene, const char *label, obs_data_t *before);
 	void record_input(const std::string &source, const char *label, obs_data_t *before);
+	// One mixer channel's volume, mute and advanced settings, for undo.
+	obs_data_t *audio_state(const std::string &id) const; // caller releases; null: no such channel
+	bool apply_audio_state(const std::string &id, obs_data_t *state);
+	void record_audio(const std::string &id, const char *label, obs_data_t *before);
 	void record_layout(const std::string &scene, const char *label, obs_data_t *before); // undo step
 	void emit_source_changed(const std::string &scene_id, int64_t item_id);
 	void emit_audio_changed(const std::string &id);

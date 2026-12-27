@@ -127,6 +127,7 @@ export function SourcePanel() {
       { label: t('sources.properties'), onSelect: () => editSource(it.sourceId), disabled: it.isScene },
       { label: t('sources.filters'), onSelect: () => openFilters(it.sourceId) },
       { label: t('sources.screenshot'), onSelect: () => void run('screenshot.take', { source: it.name }) },
+      ...(it.type === 'browser_source' ? [{ label: t('sources.interact'), onSelect: () => void run('projector.open', { type: 'interact', id: it.sourceId }) }] : []),
       { label: t('transform.edit'), onSelect: () => editTransform(sceneId, it.itemId) },
       { label: t('sources.rename'), onSelect: () => setDialog({ kind: 'rename', item: it }) },
       { label: t('sources.duplicateRef'), onSelect: () => void run('source.duplicate', { sceneId, itemId: it.itemId, independent: false }), separator: true },

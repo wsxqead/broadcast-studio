@@ -12,7 +12,7 @@ import { StudioControls, StudioStatus } from './StudioBar';
 import { Panel } from './ui/Panel';
 import { Tooltip } from './ui/Tooltip';
 
-type EditorOp = 'move' | 'resize' | 'crop' | 'rotate' | 'nudge' | 'transform' | 'group' | 'ungroup' | 'moveToGroup' | 'removeFromGroup' | 'blend' | 'order' | 'sourceAdd' | 'sourceRemove' | 'properties' | 'filter' | 'visibility' | 'itemExtras' | 'sceneRemove';
+type EditorOp = 'move' | 'resize' | 'crop' | 'rotate' | 'nudge' | 'transform' | 'group' | 'ungroup' | 'moveToGroup' | 'removeFromGroup' | 'blend' | 'order' | 'sourceAdd' | 'sourceRemove' | 'properties' | 'filter' | 'visibility' | 'itemExtras' | 'sceneRemove' | 'sceneAdd' | 'rename' | 'audioVolume' | 'audioMute' | 'audioAdvanced';
 
 /**
  * Reserves the rectangle where the native GPU preview window is placed.
@@ -152,7 +152,6 @@ export function PreviewArea() {
     ...(['window', 'canvas', 'output'] as const).map((mode, i) => ({
       label: t(`preview.scale.${mode}`),
       checked: scale === mode,
-      disabled: !!state.scenes?.studio?.enabled,
       separator: i === 0,
       onSelect: () => {
         applyScale(mode);
@@ -179,7 +178,7 @@ export function PreviewArea() {
     },
     ...([1, 2, 4] as const).map((zoom, i) => ({
       label: zoom === 1 ? t('preview.zoomFit') : t('preview.zoomTo', { n: zoom * 100 }),
-      disabled: !state.engineReady || !!state.scenes?.studio?.enabled,
+      disabled: !state.engineReady,
       separator: i === 0,
       onSelect: () => void run('preview.zoom', zoom === 1 ? { zoom, panX: 0, panY: 0 } : { zoom }),
     })),

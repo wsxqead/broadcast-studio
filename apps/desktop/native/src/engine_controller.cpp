@@ -124,6 +124,7 @@ bool EngineController::start(const EngineConfig &config, const ContentSpec &cont
 		for (const auto &id : ids)
 			mixer_.remove(id);
 	});
+	editor_.set_audio_callback([this](const std::string &id, obs_data_t *state) { return apply_audio_state(id, state); });
 	std::vector<std::string> modules(std::begin(kModules), std::end(kModules));
 	if (config_.qt_app) // VST 2.x filter; its plugin windows are Qt windows
 		modules.push_back("obs-vst");
@@ -309,7 +310,7 @@ projector::State EngineController::projector_state() const
 	projector::State s;
 	if (!ready_)
 		return s;
-	s.program_id = scenes_.current_scene_id();
+	s.program_id = scenes_.on_air_scene_id();
 	s.preview_id = scenes_.edit_scene_id();
 	s.preview = scenes_.source(s.preview_id);
 	s.studio = scenes_.studio();
@@ -505,6 +506,13 @@ obs_data_t *EngineController::collection_json() const
 	return saved;
 }
 
+// Shortcuts and controllers pass "undo": false: what they toggle is not an editing step (OBS keeps
+// its undo list to what is changed in its windows).
+static bool undoable(obs_data_t *params)
+{
+	return !obs_data_has_user_value(params, "undo") || obs_data_get_bool(params, "undo");
+}
+
 bool EngineController::mutates_collection(const std::string &cmd)
 {
 	static const char *const kCmds[] = {"scene.select",     "source.setVisible", "audio.setVolume",   "audio.setMuted",
@@ -565,7 +573,7 @@ obs_data_t *EngineController::scenes_json() const
 	}
 	set_array(d, "scenes", list);
 	obs_data_set_string(d, "editPortraitSceneId", scenes_.portrait_edit_id().c_str());
-	obs_data_set_string(d, "currentSceneId", scenes_.current_scene_id().c_str());
+	obs_data_set_string(d, "currentSceneId", scenes_.on_air_scene_id().c_str());
 	OBSDataAutoRelease studio = studio_json();
 	obs_data_set_obj(d, "studio", studio);
 	// Phase 5.5: a running transition and the scene waiting for its end.
@@ -581,7 +589,7 @@ obs_data_t *EngineController::studio_json() const
 	obs_data_t *d = obs_data_create();
 	obs_data_set_bool(d, "enabled", scenes_.studio());
 	obs_data_set_string(d, "previewSceneId", scenes_.preview_scene_id().c_str());
-	obs_data_set_string(d, "programSceneId", scenes_.current_scene_id().c_str());
+	obs_data_set_string(d, "programSceneId", scenes_.on_air_scene_id().c_str());
 	obs_data_set_bool(d, "swap", scenes_.swap_after_transition());
 	// Edits of the Preview scene's items reach Program (Preview is Program or nested in it).
 	obs_data_set_bool(d, "live", scenes_.preview_is_live());
@@ -608,7 +616,8 @@ void EngineController::sync_studio_view()
 		return;
 	if (!filter_preview_.empty()) {
 		if (obs_source_t *solo = scenes_.source(filter_preview_)) {
-			view_fn_(false, solo, true, filter_preview_inset_, false);
+			// Studio mode keeps Program in view beside the source.
+			view_fn_(scenes_.studio(), solo, true, filter_preview_inset_, scenes_.vertical_layout());
 			return;
 		}
 		set_filter_preview({}, 0); // the source is gone
@@ -1105,7 +1114,7 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 			err = {"not_found", "no such scene item"};
 			return false;
 		}
-		if (had)
+		if (had && undoable(p))
 			editor_.record_visible(scene, item, was.visible, visible);
 		result = obs_data_create();
 		emit_source_changed(scene, item);
@@ -1120,6 +1129,7 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		if (!protocol::get_string(p, "id", id, err))
 			return false;
 		bool ok = false;
+		const OBSDataAutoRelease before = audio_state(id);
 		if (c == "audio.setVolume") {
 			double db = 0;
 			if (!protocol::get_number(p, "volumeDb", db, err))
@@ -1142,6 +1152,8 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 			err = {"not_found", "no such audio channel"};
 			return false;
 		}
+		if (undoable(p))
+			record_audio(id, c == "audio.setVolume" ? "audioVolume" : "audioMute", before);
 		result = obs_data_create();
 		emit_audio_changed(id);
 		return true;
@@ -1506,8 +1518,12 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 			err = {"not_found", "not_found|scene"};
 			return false;
 		}
+		obs_source_t *target = scenes_.source(source);
+		const std::string was = target ? obs_source_get_name(target) : "";
 		if (!scenes_.rename(source, name, ce))
 			return failed();
+		if ((target = scenes_.source(source)) != nullptr)
+			editor_.record_rename(source, was, obs_source_get_name(target));
 		return done();
 	}
 	if (c == "scene.createPortrait") {
@@ -1548,6 +1564,10 @@ bool EngineController::handle_scene_command(const protocol::Request &req, OBSDat
 		std::string id;
 		if (!scenes_.duplicate_scene(scene, name, id, ce))
 			return failed();
+		{
+			const OBSDataAutoRelease copy = scenes_.scene_snapshot(id);
+			editor_.record_scene_add(id, OBSData(copy.Get()));
+		}
 		obs_data_t *r = obs_data_create();
 		obs_data_set_string(r, "sceneId", id.c_str());
 		return done(r);
@@ -2099,7 +2119,9 @@ bool EngineController::handle_audio_command(const protocol::Request &req, OBSDat
 			err = {"invalid_params", "invalid|" + bad};
 			return false;
 		}
+		const OBSDataAutoRelease before = audio_state(id);
 		audio_source::apply(src, a);
+		record_audio(id, "audioAdvanced", before);
 		result = obs_data_create();
 		emit_audio_changed(id);
 		return true;
@@ -2725,6 +2747,45 @@ std::vector<int64_t> EngineController::item_ids(obs_data_t *params) const
 		ids.push_back(obs_data_get_int(one, "itemId"));
 	}
 	return ids;
+}
+
+obs_data_t *EngineController::audio_state(const std::string &id) const
+{
+	AudioChannelInfo info;
+	if (!mixer_.channel(id, info))
+		return nullptr;
+	obs_data_t *d = audio_source::to_json(info.advanced);
+	obs_data_set_double(d, "volumeDb", std::clamp(static_cast<double>(info.volume_db), -96.0, 26.0));
+	const auto pushed = push_.find(id); // a held push-to-talk key is not part of the setting
+	obs_data_set_bool(d, "muted", pushed != push_.end() ? pushed->second.user : info.muted);
+	return d;
+}
+
+bool EngineController::apply_audio_state(const std::string &id, obs_data_t *state)
+{
+	obs_source_t *src = audio_target(id);
+	if (!src || !mixer_.has(id))
+		return false;
+	audio_source::Advanced a = audio_source::read(src);
+	std::string bad;
+	if (!audio_source::from_json(state, a, bad))
+		return false;
+	audio_source::apply(src, a);
+	mixer_.set_volume_db(id, static_cast<float>(obs_data_get_double(state, "volumeDb")));
+	bool muted = obs_data_get_bool(state, "muted");
+	const auto pushed = push_.find(id);
+	if (pushed != push_.end())
+		pushed->second.user = muted, muted = muted || pushed->second.key;
+	mixer_.set_muted(id, muted);
+	emit_audio_changed(id);
+	return true;
+}
+
+void EngineController::record_audio(const std::string &id, const char *label, obs_data_t *before)
+{
+	const OBSDataAutoRelease after = audio_state(id);
+	if (before && after)
+		editor_.record_audio(id, label, OBSData(before), OBSData(after.Get()));
 }
 
 void EngineController::record_content(const std::string &scene, const char *label, obs_data_t *before)

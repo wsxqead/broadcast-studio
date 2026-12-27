@@ -11,7 +11,36 @@ interface ProjectorState {
   open: number;
 }
 
-const TYPES = ['program', 'preview', 'multiview', 'source'] as const;
+const TYPES = ['program', 'preview', 'multiview', 'source', 'interact'] as const;
+const SIDES = ['top', 'bottom', 'left', 'right', 'scenesOnly'] as const;
+// Cells offered: beside Preview and Program, or filling the window.
+const WITH_PICTURES = [8, 16, 18, 24];
+const SCENES_ONLY = [4, 9, 16, 25];
+const cellsOf = (side: string) => (side === 'scenesOnly' ? SCENES_ONLY : WITH_PICTURES);
+
+interface MultiviewLayout {
+  layout: (typeof SIDES)[number];
+  scenes: number;
+  names: boolean;
+  safeAreas: boolean;
+}
+
+/** The multiview's last layout, kept in this window's storage. */
+function savedLayout(): MultiviewLayout {
+  const d: MultiviewLayout = { layout: 'top', scenes: 8, names: true, safeAreas: false };
+  try {
+    const v = JSON.parse(window.localStorage.getItem('ui.multiview') ?? '{}') as Partial<MultiviewLayout>;
+    const layout = SIDES.find((s) => s === v.layout) ?? d.layout;
+    return {
+      layout,
+      scenes: cellsOf(layout).find((n) => n === v.scenes) ?? cellsOf(layout)[0],
+      names: v.names ?? d.names,
+      safeAreas: v.safeAreas ?? d.safeAreas,
+    };
+  } catch {
+    return d;
+  }
+}
 
 /** Opens a projector window (or full screen on a monitor) and closes them all. */
 export function ProjectorDialog({ onClose }: { onClose: () => void }) {
@@ -24,6 +53,12 @@ export function ProjectorDialog({ onClose }: { onClose: () => void }) {
   const [id, setId] = useState('');
   const [monitor, setMonitor] = useState(-1);
   const [error, setError] = useState('');
+  const [multi, setMulti] = useState<MultiviewLayout>(savedLayout);
+  const change = (patch: Partial<MultiviewLayout>) => {
+    const next = { ...multi, ...patch };
+    setMulti(next);
+    window.localStorage.setItem('ui.multiview', JSON.stringify(next));
+  };
 
   const call = (cmd: Command, params: Record<string, unknown> = {}) => {
     setError('');
@@ -41,7 +76,9 @@ export function ProjectorDialog({ onClose }: { onClose: () => void }) {
   }, [bridge]);
 
   const targets = [...(state.scenes?.scenes ?? []).map((s) => ({ id: s.id, name: s.name })), ...sources.map((s) => ({ id: s.id, name: s.name }))];
-  const target = id || targets[0]?.id || '';
+  const pages = sources.filter((s) => s.type === 'browser_source').map((s) => ({ id: s.id, name: s.name }));
+  const choices = type === 'interact' ? pages : targets;
+  const target = choices.find((c) => c.id === id)?.id ?? choices[0]?.id ?? '';
 
   return (
     <Dialog
@@ -54,7 +91,8 @@ export function ProjectorDialog({ onClose }: { onClose: () => void }) {
           <Button
             variant="primary"
             data-testid="projector-open"
-            onClick={() => call('projector.open', { type, ...(type === 'source' ? { id: target } : {}), ...(monitor >= 0 ? { monitor } : {}) })}
+            disabled={(type === 'interact' || type === 'source') && !target}
+            onClick={() => call('projector.open', { type, ...(type === 'source' || type === 'interact' ? { id: target } : {}), ...(type === 'multiview' ? multi : {}), ...(monitor >= 0 ? { monitor } : {}) })}
           >
             {t('projector.open')}
           </Button>
@@ -73,11 +111,44 @@ export function ProjectorDialog({ onClose }: { onClose: () => void }) {
             ))}
           </select>
         </label>
-        {type === 'source' && (
+        {type === 'multiview' && (
+          <>
+            <label className="cfg-field">
+              <span className="cfg-field__label small muted">{t('projector.layout')}</span>
+              <select data-testid="multiview-layout" value={multi.layout} onChange={(e) => {
+                  const layout = e.target.value as MultiviewLayout['layout'];
+                  change({ layout, scenes: cellsOf(layout).includes(multi.scenes) ? multi.scenes : cellsOf(layout)[0] });
+                }}>
+                {SIDES.map((v) => (
+                  <option key={v} value={v}>
+                    {t(`projector.side.${v}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="cfg-field">
+              <span className="cfg-field__label small muted">{t('projector.cells')}</span>
+              <select data-testid="multiview-cells" value={multi.scenes} onChange={(e) => change({ scenes: Number(e.target.value) })}>
+                {cellsOf(multi.layout).map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="prop--inline small">
+              <input type="checkbox" checked={multi.names} onChange={(e) => change({ names: e.target.checked })} /> {t('projector.names')}
+            </label>
+            <label className="prop--inline small">
+              <input type="checkbox" checked={multi.safeAreas} onChange={(e) => change({ safeAreas: e.target.checked })} /> {t('projector.safeAreas')}
+            </label>
+          </>
+        )}
+        {(type === 'source' || type === 'interact') && (
           <label className="cfg-field">
             <span className="cfg-field__label small muted">{t('projector.target')}</span>
             <select value={target} onChange={(e) => setId(e.target.value)}>
-              {targets.map((o) => (
+              {choices.map((o) => (
                 <option key={o.id} value={o.id}>
                   {o.name}
                 </option>
@@ -97,7 +168,7 @@ export function ProjectorDialog({ onClose }: { onClose: () => void }) {
             ))}
           </select>
         </label>
-        <p className="small muted">{t('projector.hint')}</p>
+        <p className="small muted">{t(type === 'interact' ? 'projector.interactHint' : 'projector.hint')}</p>
         {error && (
           <p className="small output__error" role="alert">
             {error}

@@ -1119,6 +1119,7 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 			return fail(300, "missing sceneItemEnabled");
 		obs_data_set_int(p, "itemId", item);
 		obs_data_set_bool(p, "visible", obs_data_get_bool(in, "sceneItemEnabled"));
+		obs_data_set_bool(p, "undo", false);
 		return call("source.setVisible", p, r);
 	}
 
@@ -1162,6 +1163,7 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 			const bool next = type == "ToggleInputMute" ? !muted : obs_data_get_bool(in, "inputMuted");
 			obs_data_set_bool(p, "muted", next);
 			obs_data_set_bool(out, "inputMuted", next);
+			obs_data_set_bool(p, "undo", false);
 			return call("audio.setMuted", p, r);
 		}
 		if (type == "GetInputVolume") {
@@ -1179,6 +1181,7 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 		if (next > 26.0 || next < -96.0)
 			return fail(402, "this program's volume range is -96 to 26 dB");
 		obs_data_set_double(p, "volumeDb", next);
+		obs_data_set_bool(p, "undo", false);
 		return call("audio.setVolume", p, r);
 	}
 

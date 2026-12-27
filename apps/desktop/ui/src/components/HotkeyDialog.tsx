@@ -7,9 +7,9 @@ import { HOTKEY_ACTIONS, type HotkeyAction, type HotkeyBinding, type HotkeyState
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
-import { filterArg } from '../app/toggles';
+import { filterArg, itemArg } from '../app/toggles';
 
-const NEEDS_ARG: readonly HotkeyAction[] = ['scene.select', 'audio.toggleMute', 'media.playPause', 'media.restart', 'audio.pushToTalk', 'audio.pushToMute', 'source.toggle', 'filter.toggle', 'screenshot.source'];
+const NEEDS_ARG: readonly HotkeyAction[] = ['scene.select', 'audio.toggleMute', 'media.playPause', 'media.restart', 'audio.pushToTalk', 'audio.pushToMute', 'source.toggle', 'filter.toggle', 'screenshot.source', 'transition.quick', 'audio.mute', 'audio.unmute', 'media.stop', 'media.next', 'media.previous', 'source.show', 'source.hide', 'item.toggle'];
 
 /**
  * Keyboard shortcuts (Phase 5.5). Each row: action (+ scene / audio channel),
@@ -84,8 +84,26 @@ export function HotkeyDialog({ onClose, onSaved }: { onClose: () => void; onSave
       setFilters(all.flat());
     })().catch(() => undefined);
   }, [bridge, state.audio]);
+  // Items of every scene, for the shortcut of one item.
+  const [items, setItems] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    void (async () => {
+      const all = await Promise.all(
+        (state.scenes?.scenes ?? []).map(async (s) => {
+          const r = await bridge.request<{ items: { itemId: number; name: string }[] }>('source.list', { sceneId: s.id }).catch(() => ({ items: [] }));
+          return r.items.map((i) => ({ id: itemArg(s.id, i.itemId), name: `${s.name} › ${i.name}` }));
+        }),
+      );
+      setItems(all.flat());
+    })().catch(() => undefined);
+  }, [bridge, state.scenes?.scenes]);
+  const quick = (state.transition?.quick ?? []).map((q, i) => ({ id: String(i + 1), name: `${i + 1}. ${[...(state.transition?.types ?? []), ...(state.transition?.instances ?? [])].find((x) => x.id === q.type)?.name ?? q.type} ${q.durationMs} ms` }));
   const argOptions = (a: HotkeyAction) =>
-    a === 'source.toggle'
+    a === 'item.toggle'
+      ? items
+      : a === 'transition.quick'
+        ? quick
+        : a.startsWith('source.')
       ? inputs.map((s) => ({ id: s.id, name: s.name }))
       : a === 'filter.toggle'
         ? filters

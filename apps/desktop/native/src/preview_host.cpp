@@ -74,23 +74,42 @@ View zoomed(View v, const PreviewHost::Zoom &z)
 // letterboxed in each (x already in window coordinates).
 constexpr int kStudioGap = 6;
 
-void studio_views(uint32_t cx, uint32_t cy, uint32_t base_w, uint32_t base_h, bool vertical, View &left, View &right)
+// The two parts of the window in studio mode: Preview ("left", above when vertical) and Program.
+void studio_halves(uint32_t cx, uint32_t cy, bool vertical, RECT &left, RECT &right)
 {
-	if (vertical) { // "left" is the Preview, above
-		const uint32_t half_h = cy / 2, gap_h = static_cast<uint32_t>(kStudioGap / 2);
-		const uint32_t h = half_h > gap_h ? half_h - gap_h : half_h;
-		left = fit(cx, h, base_w, base_h);
-		right = fit(cx, h, base_w, base_h);
-		right.y += static_cast<int>(half_h + gap_h);
+	const LONG w = static_cast<LONG>(cx), h = static_cast<LONG>(cy), gap = kStudioGap / 2;
+	if (vertical) {
+		const LONG half = h / 2;
+		left = {0, 0, w, half > gap ? half - gap : half};
+		right = {0, half + gap, w, half + gap + left.bottom};
 		return;
 	}
-	const uint32_t half = cx / 2;
-	const uint32_t gap = static_cast<uint32_t>(kStudioGap / 2);
-	const uint32_t lw = half > gap ? half - gap : half;
-	const uint32_t rx = half + gap;
-	left = fit(lw, cy, base_w, base_h);
-	right = fit(cx > rx ? cx - rx : 1, cy, base_w, base_h);
-	right.x += static_cast<int>(rx);
+	const LONG half = w / 2;
+	left = {0, 0, half > gap ? half - gap : half, h};
+	right = {half + gap, 0, std::max<LONG>(w, half + gap + 1), h};
+}
+
+View fit_in(const RECT &area, uint32_t base_w, uint32_t base_h)
+{
+	View v = fit(static_cast<uint32_t>(std::max<LONG>(1, area.right - area.left)),
+		     static_cast<uint32_t>(std::max<LONG>(1, area.bottom - area.top)), base_w, base_h);
+	v.x += area.left;
+	v.y += area.top;
+	return v;
+}
+
+// Draws the part of a picture (base_w x base_h, placed at `v`) that lies inside `area`: a zoomed
+// Preview half never paints over the Program half.
+template<typename Render> void draw_clipped(const View &v, const RECT &area, uint32_t base_w, uint32_t base_h, Render render)
+{
+	const int x0 = std::max<int>(v.x, area.left), y0 = std::max<int>(v.y, area.top);
+	const int x1 = std::min<int>(v.x + v.cx, area.right), y1 = std::min<int>(v.y + v.cy, area.bottom);
+	if (x1 <= x0 || y1 <= y0 || v.cx <= 0 || v.cy <= 0)
+		return;
+	const float kx = static_cast<float>(base_w) / v.cx, ky = static_cast<float>(base_h) / v.cy;
+	gs_ortho((x0 - v.x) * kx, (x1 - v.x) * kx, (y0 - v.y) * ky, (y1 - v.y) * ky, -100.0f, 100.0f);
+	gs_set_viewport(x0, y0, x1 - x0, y1 - y0);
+	render();
 }
 
 void draw_black(uint32_t w, uint32_t h)
@@ -124,8 +143,11 @@ PreviewHost::Zoom PreviewHost::zoom() const
 void PreviewHost::set_zoom(float zoom, float pan_x, float pan_y)
 {
 	RECT rc{};
-	if (hwnd_)
+	if (hwnd_) {
 		GetClientRect(hwnd_, &rc);
+		const RECT part = edit_rect(static_cast<uint32_t>(rc.right), static_cast<uint32_t>(rc.bottom));
+		rc = {0, 0, part.right - part.left, part.bottom - part.top};
+	}
 	obs_video_info ovi = {};
 	const bool video = obs_get_video_info(&ovi);
 	std::lock_guard<std::mutex> lock(zoom_mutex_);
@@ -146,8 +168,13 @@ void PreviewHost::set_zoom(float zoom, float pan_x, float pan_y)
 void PreviewHost::zoom_at(float factor, int client_x, int client_y)
 {
 	RECT rc{};
-	if (hwnd_)
+	if (hwnd_) {
 		GetClientRect(hwnd_, &rc);
+		const RECT part = edit_rect(static_cast<uint32_t>(rc.right), static_cast<uint32_t>(rc.bottom));
+		client_x -= part.left;
+		client_y -= part.top;
+		rc = {0, 0, part.right - part.left, part.bottom - part.top};
+	}
 	Zoom z = this->zoom();
 	if (z.mode) { // wheel zoom goes on from a fixed size in "fit" terms
 		obs_video_info ovi = {};
@@ -189,12 +216,20 @@ bool PreviewHost::edit_area(uint32_t cx, uint32_t cy, Area &out) const
 		const uint32_t free_w = static_cast<uint32_t>(std::max(1, static_cast<int>(cx) - std::max(0, solo_inset_.load())));
 		out.view = zoomed(fit(free_w, cy, obs_source_get_width(solo), obs_source_get_height(solo)), zoom());
 	} else if (studio_.load()) {
-		View right;
-		studio_views(cx, cy, ovi.base_width, ovi.base_height, vertical_.load(), out.view, right);
+		out.view = zoomed(fit_in(edit_rect(cx, cy), ovi.base_width, ovi.base_height), zoom());
 	} else {
 		out.view = zoomed(fit(cx, cy, ovi.base_width, ovi.base_height), zoom());
 	}
 	return true;
+}
+
+RECT PreviewHost::edit_rect(uint32_t cx, uint32_t cy) const
+{
+	if (!studio_.load() || solo_.load())
+		return {0, 0, static_cast<LONG>(cx), static_cast<LONG>(cy)};
+	RECT left, right;
+	studio_halves(cx, cy, vertical_.load(), left, right);
+	return left;
 }
 
 obs_source *PreviewHost::solo_scene() const
@@ -477,7 +512,8 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 	if (!obs_get_video_info(&ovi))
 		return;
 	const float bw = static_cast<float>(ovi.base_width), bh = static_cast<float>(ovi.base_height);
-	if (OBSSourceAutoRelease solo = self->solo_scene(); solo) {
+	// In studio mode a source shown for its filters takes the Preview half; Program stays in view.
+	if (OBSSourceAutoRelease solo = self->solo_scene(); solo && !self->studio_.load()) {
 		const uint32_t sw = obs_source_get_width(solo), sh = obs_source_get_height(solo);
 		if (!sw || !sh) { // no picture yet (or an audio-only source)
 			self->frames_drawn_.fetch_add(1);
@@ -521,28 +557,39 @@ void PreviewHost::draw(void *param, uint32_t cx, uint32_t cy)
 	}
 	// Studio mode (Phase 6.1): Preview scene on the left, Program (the main texture the outputs
 	// are encoded from) on the right. Both are drawn into this window's swap chain only.
-	View left, right;
-	studio_views(cx, cy, ovi.base_width, ovi.base_height, self->vertical_.load(), left, right);
+	const bool look_only = self->look_only();
+	// A floating filter panel covers the right edge: both halves stay left of it.
+	const uint32_t free_w = look_only ? static_cast<uint32_t>(std::max(1, static_cast<int>(cx) - self->solo_inset_.load())) : cx;
+	RECT left_area, right_area;
+	studio_halves(free_w, cy, self->vertical_.load(), left_area, right_area);
 	OBSSourceAutoRelease scene;
 	{
 		std::lock_guard<std::mutex> lock(self->preview_mutex_);
 		if (self->preview_scene_)
 			scene = obs_weak_source_get_source(self->preview_scene_);
 	}
+	const uint32_t lw = look_only && scene ? obs_source_get_width(scene) : ovi.base_width;
+	const uint32_t lh = look_only && scene ? obs_source_get_height(scene) : ovi.base_height;
+	View left = fit_in(left_area, std::max(1u, lw), std::max(1u, lh));
+	if (!look_only)
+		left = zoomed(left, self->zoom());
+	const View right = fit_in(right_area, ovi.base_width, ovi.base_height);
 	gs_viewport_push();
 	gs_projection_push();
-	gs_ortho(0.0f, bw, 0.0f, bh, -100.0f, 100.0f);
-	gs_set_viewport(left.x, left.y, left.cx, left.cy);
-	draw_black(ovi.base_width, ovi.base_height);
-	if (scene)
-		obs_source_video_render(scene);
-	gs_set_viewport(right.x, right.y, right.cx, right.cy);
-	obs_render_main_texture();
+	draw_clipped(left, left_area, lw, lh, [&]() {
+		draw_black(lw, lh);
+		if (scene)
+			obs_source_video_render(scene);
+	});
+	draw_clipped(right, right_area, ovi.base_width, ovi.base_height, []() { obs_render_main_texture(); });
 	gs_projection_pop();
 	gs_viewport_pop();
-	if (self->overlay_) {
+	if (self->overlay_ && !look_only) {
+		const gs_rect clip{left_area.left, left_area.top, left_area.right - left_area.left, left_area.bottom - left_area.top};
+		gs_set_scissor_rect(&clip);
 		const OverlayView ov{cx, cy, left.x, left.y, left.cx, left.cy, left.scale, self->dpi_.load()};
 		self->overlay_(ov);
+		gs_set_scissor_rect(nullptr);
 	}
 	self->frames_drawn_.fetch_add(1);
 }
@@ -573,10 +620,15 @@ LRESULT CALLBACK PreviewHost::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
 	auto *self = reinterpret_cast<PreviewHost *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 	switch (msg) {
 	case WM_MOUSEWHEEL:
-		if (self && !self->studio_.load()) {
+		if (self && !self->look_only()) {
 			const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
 			POINT at{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
 			ScreenToClient(hwnd, &at);
+			RECT rc{};
+			GetClientRect(hwnd, &rc);
+			const RECT part = self->edit_rect(static_cast<uint32_t>(rc.right), static_cast<uint32_t>(rc.bottom));
+			if (self->studio_.load() && !PtInRect(&part, at))
+				break; // over Program: it always fits
 			if (GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL)
 				self->zoom_at(std::pow(1.25f, notches), at.x, at.y);
 			else if (GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT)
@@ -647,6 +699,8 @@ LRESULT CALLBACK PreviewHost::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
 		}
 		return DefWindowProcW(hwnd, msg, wparam, lparam);
 	case WM_KEYDOWN:
+		if (self)
+			self->key_repeat_ = !self->injecting_key_ && (lparam & (1 << 30)) != 0;
 		if (self && self->on_key_ &&
 		    self->on_key_(static_cast<int>(wparam), self->injecting_key_ ? self->test_shift_ : (GetKeyState(VK_SHIFT) < 0 || self->test_shift_),
 				  self->injecting_key_ ? self->test_ctrl_ : (GetKeyState(VK_CONTROL) < 0 || self->test_ctrl_), false))
@@ -654,6 +708,8 @@ LRESULT CALLBACK PreviewHost::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
 		return DefWindowProcW(hwnd, msg, wparam, lparam);
 	case WM_SYSKEYDOWN:
 		// Alt + key (or F10): keyboard shortcuts (Phase 5.5).
+		if (self)
+			self->key_repeat_ = (lparam & (1 << 30)) != 0;
 		if (wparam != VK_MENU && self && self->on_key_ &&
 		    self->on_key_(static_cast<int>(wparam), GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_CONTROL) < 0,
 				  GetKeyState(VK_MENU) < 0))
@@ -665,8 +721,9 @@ LRESULT CALLBACK PreviewHost::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
 			return 0;
 		return DefWindowProcW(hwnd, msg, wparam, lparam);
 	default:
-		return DefWindowProcW(hwnd, msg, wparam, lparam);
+		break;
 	}
+	return DefWindowProcW(hwnd, msg, wparam, lparam); // every "break" above lands here
 }
 
 void PreviewHost::pointer(UINT msg, WPARAM wparam, LPARAM lparam)

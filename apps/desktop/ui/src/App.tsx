@@ -10,7 +10,7 @@ import { ScreenshotDialog } from './components/ScreenshotDialog';
 import { CustomOutputDialog } from './components/CustomOutputDialog';
 import { LogDialog } from './components/LogDialog';
 import { ProjectorDialog } from './components/ProjectorDialog';
-import { toggleFilter, toggleSource } from './app/toggles';
+import { toggleFilter, toggleSource, toggleItem } from './app/toggles';
 import { FeatureGuide } from './components/FeatureGuide';
 import { SetupWizard, type ChannelDefaults } from './components/SetupWizard';
 import { WelcomeDialog, type WelcomeChoice } from './components/WelcomeDialog';
@@ -598,7 +598,34 @@ export function App() {
           break;
         case 'audio.toggleMute': {
           const ch = s.audio.find((c) => c.id === arg);
-          if (ch) void run('audio.setMuted', { id: ch.id, muted: !ch.muted });
+          if (ch) void run('audio.setMuted', { id: ch.id, muted: !ch.muted, undo: false });
+          break;
+        }
+        case 'audio.mute':
+        case 'audio.unmute':
+          if (arg) void run('audio.setMuted', { id: arg, muted: action === 'audio.mute', undo: false });
+          break;
+        case 'media.stop':
+        case 'media.next':
+        case 'media.previous':
+          if (arg) void run('source.mediaControl', { sourceId: arg, action: action.slice('media.'.length) });
+          break;
+        case 'source.show':
+        case 'source.hide':
+          if (arg) void toggleSource(bridge, run, arg, action === 'source.show');
+          break;
+        case 'item.toggle':
+          if (arg) void toggleItem(bridge, run, arg);
+          break;
+        case 'virtualcam.start':
+          void run('virtualcam.start');
+          break;
+        case 'virtualcam.stop':
+          void run('virtualcam.stop');
+          break;
+        case 'transition.quick': {
+          const q = s.transition?.quick?.[Number(arg) - 1];
+          if (q) void run('studio.transition', { type: q.type, durationMs: q.durationMs });
           break;
         }
         case 'media.playPause':

@@ -18,6 +18,7 @@ public:
 
 	struct State {
 		std::vector<std::pair<std::string, std::string>> scenes; // id, name
+		std::vector<std::pair<std::string, std::string>> transitions; // key, name
 		std::string current, preview;
 		bool studio = false, streaming = false, stream_busy = false, recording = false, paused = false, replay = false;
 		bool camera = false;
@@ -70,6 +71,8 @@ public:
 		}
 		if (now.scenes != was.scenes)
 			fire(OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED);
+		if (now.transitions != was.transitions)
+			fire(OBS_FRONTEND_EVENT_TRANSITION_LIST_CHANGED);
 		if (now.studio != was.studio)
 			fire(now.studio ? OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED : OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED);
 		if (now.current != was.current)
@@ -86,11 +89,18 @@ public:
 			}
 		}
 		if (now.recording != was.recording)
+		{
+			// OBS announces both halves; pages listen for either.
+			fire(now.recording ? OBS_FRONTEND_EVENT_RECORDING_STARTING : OBS_FRONTEND_EVENT_RECORDING_STOPPING);
 			fire(now.recording ? OBS_FRONTEND_EVENT_RECORDING_STARTED : OBS_FRONTEND_EVENT_RECORDING_STOPPED);
+		}
 		else if (now.paused != was.paused)
 			fire(now.paused ? OBS_FRONTEND_EVENT_RECORDING_PAUSED : OBS_FRONTEND_EVENT_RECORDING_UNPAUSED);
 		if (now.replay != was.replay)
+		{
+			fire(now.replay ? OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTING : OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPING);
 			fire(now.replay ? OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED : OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED);
+		}
 		if (saved_.exchange(false))
 			fire(OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED);
 		if (now.camera != was.camera)
@@ -109,10 +119,10 @@ public:
 	// ---- scenes and transitions ----
 	void obs_frontend_get_scenes(obs_frontend_source_list *sources) override
 	{
-		if (!on_main())
-			return; // listing sources belongs to the main thread
+		// Pages ask from the browser's thread: there the scenes of the last change are looked up by name
+		// (the catalog belongs to the main thread; libobs' own lookup is thread safe).
 		for (const auto &s : current_state().scenes)
-			if (obs_source_t *ref = host_.source_ref(s.first))
+			if (obs_source_t *ref = scene_ref(s.first))
 				da_push_back(sources->sources, &ref);
 	}
 	obs_source_t *obs_frontend_get_current_scene() override { return scene_ref(snapshot().current); }
@@ -123,20 +133,38 @@ public:
 		return s.studio ? scene_ref(s.preview) : nullptr;
 	}
 	void obs_frontend_set_current_preview_scene(obs_source_t *scene) override { select(scene, "studio.setPreview"); }
+	// Callers only read the names (OBS lists every configured transition): one stand-in per entry.
 	void obs_frontend_get_transitions(obs_frontend_source_list *sources) override
 	{
-		if (on_main())
-			if (obs_source_t *ref = host_.transition_ref())
-				da_push_back(sources->sources, &ref);
+		for (const auto &[key, name] : current_state().transitions) {
+			obs_source_t *stand_in = obs_source_create_private("fade_transition", name.c_str(), nullptr);
+			if (stand_in)
+				da_push_back(sources->sources, &stand_in);
+		}
 	}
-	obs_source_t *obs_frontend_get_current_transition() override { return on_main() ? host_.transition_ref() : nullptr; }
+	// Never null: callers take its name at once (obs-browser crashes on a null one).
+	obs_source_t *obs_frontend_get_current_transition() override
+	{
+		if (on_main())
+			return host_.transition_ref();
+		const State s = snapshot_copy();
+		std::string name;
+		for (const auto &[key, listed] : s.transitions)
+			if (key == s.transition)
+				name = listed;
+		return obs_source_create_private("fade_transition", name.c_str(), nullptr); // a stand-in with the name
+	}
 	void obs_frontend_set_current_transition(obs_source_t *transition) override
 	{
-		const char *type = transition ? obs_source_get_id(transition) : nullptr;
-		if (!type)
+		const char *name = transition ? obs_source_get_name(transition) : nullptr;
+		if (!name)
 			return;
-		const std::string id = type;
-		act("transition.set", [id](obs_data_t *p) { obs_data_set_string(p, "type", id.c_str()); });
+		for (const auto &[key, listed] : current_state().transitions)
+			if (listed == name) {
+				const std::string id = key;
+				act("transition.set", [id](obs_data_t *p) { obs_data_set_string(p, "type", id.c_str()); });
+				return;
+			}
 	}
 	int obs_frontend_get_transition_duration() override { return snapshot().duration; }
 	void obs_frontend_set_transition_duration(int ms) override
@@ -343,8 +371,18 @@ private:
 		OBSDataAutoRelease camera;
 		if (host_.call("virtualcam.get", none, camera, err))
 			s.camera = obs_data_get_bool(camera, "active");
-		if (host_.call("transition.list", none, transition, err))
+		if (host_.call("transition.list", none, transition, err)) {
 			s.transition = obs_data_get_string(transition, "type");
+			// The types and the further instances of them, by the names shown.
+			for (const char *key : {"types", "instances"}) {
+				OBSDataArrayAutoRelease arr = obs_data_get_array(transition, key);
+				for (size_t i = 0; arr && i < obs_data_array_count(arr); ++i) {
+					OBSDataAutoRelease d = obs_data_array_item(arr, i);
+					if (std::strcmp(key, "types") != 0 || obs_data_get_bool(d, "available"))
+						s.transitions.emplace_back(obs_data_get_string(d, "id"), obs_data_get_string(d, "name"));
+				}
+			}
+		}
 		out = std::move(s);
 		return true;
 	}

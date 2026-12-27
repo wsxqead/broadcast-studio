@@ -1147,7 +1147,7 @@ export interface DockList {
 
 // ---- keyboard shortcuts (Phase 5.5) ----
 
-export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle', 'studio.toggle', 'studio.transition', 'record.pause', 'record.unpause', 'record.split', 'replay.start', 'replay.stop', 'replay.save', 'media.playPause', 'media.restart', 'audio.pushToTalk', 'audio.pushToMute', 'source.toggle', 'filter.toggle', 'record.chapter', 'screenshot.program', 'screenshot.source'] as const;
+export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle', 'studio.toggle', 'studio.transition', 'record.pause', 'record.unpause', 'record.split', 'replay.start', 'replay.stop', 'replay.save', 'media.playPause', 'media.restart', 'audio.pushToTalk', 'audio.pushToMute', 'source.toggle', 'filter.toggle', 'record.chapter', 'screenshot.program', 'screenshot.source', 'virtualcam.start', 'virtualcam.stop', 'transition.quick', 'audio.mute', 'audio.unmute', 'media.stop', 'media.next', 'media.previous', 'source.show', 'source.hide', 'item.toggle'] as const;
 export type HotkeyAction = (typeof HOTKEY_ACTIONS)[number];
 export interface HotkeyBinding {
   action: HotkeyAction;

@@ -90,6 +90,12 @@ public:
 	void record_visible(const std::string &scene, int64_t item, bool before, bool after);
 	void record_extras(const std::string &scene, int64_t item, OBSData before, OBSData after);
 	void record_scene_remove(std::vector<std::pair<std::string, OBSData>> removed); // id + SceneCatalog::scene_snapshot, in removal order
+	void record_scene_add(const std::string &id, OBSData snapshot); // a duplicated scene
+	void record_rename(const std::string &source, const std::string &before, const std::string &after);
+	// Volume, mute or advanced audio settings of one mixer channel. A burst (a dragged slider) is one step.
+	void record_audio(const std::string &channel, const std::string &label, OBSData before, OBSData after);
+	using AudioFn = std::function<bool(const std::string &channel, obs_data_t *state)>;
+	void set_audio_callback(AudioFn fn) { audio_ = std::move(fn); }
 	Blend blend_of(const std::string &scene, int64_t item) const;
 	// Called after undo/redo rebuilt the items of a scene (the source list must be read again).
 	void set_layout_callback(std::function<void()> fn) { layout_changed_ = std::move(fn); }
@@ -128,7 +134,7 @@ private:
 		bool moved = false;
 	};
 	struct Entry {
-		enum class Kind { Transform, Blend, Layout, Content, Input, Visible, Extras, SceneRemove } kind = Kind::Transform;
+		enum class Kind { Transform, Blend, Layout, Content, Input, Visible, Extras, SceneRemove, SceneAdd, Rename, Audio } kind = Kind::Transform;
 		std::string scene;
 		int64_t item = 0;
 		std::vector<Placement> before, after;
@@ -192,6 +198,7 @@ private:
 	SceneCatalog &scenes_;
 	EmitFn emit_;
 	std::function<void()> changed_, layout_changed_;
+	AudioFn audio_;
 	std::function<void(const std::vector<std::string> &)> removed_;
 	Mode mode_ = Mode::Edit;
 	bool snap_ = true;

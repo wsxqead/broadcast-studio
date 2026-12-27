@@ -384,7 +384,7 @@ std::vector<SceneEditor::SnapLine> SceneEditor::snap_lines(uint32_t cw, uint32_t
 		    std::any_of(drag_.others.begin(), drag_.others.end(), [&](const auto &o) { return o.first == id; }))
 			continue;
 		Vec mn, mx;
-		item_transform::extent(item_transform::box(it), mn, mx);
+		item_transform::extent(on_canvas(item_transform::box(it)), mn, mx); // inside a group too
 		if (mx.x - mn.x < 1 || mx.y - mn.y < 1)
 			continue; // no picture (an audio source)
 		for (const double x : {mn.x, mx.x})
@@ -453,17 +453,17 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 			r.cursor = Cursor::Move;
 			s.pos = {s.pos.x + d.x, s.pos.y + d.y};
 			uint32_t cw = 0, ch = 0;
-			if (snap_ && !in.ctrl && group_.empty() && canvas(cw, ch)) { // inside a group: no canvas edges to snap to
+			if (snap_ && !in.ctrl && canvas(cw, ch)) { // compared on the canvas, inside a group too
 				// The box around everything being moved snaps to the canvas and to the other sources.
 				Vec mn, mx;
-				item_transform::extent(item_transform::box(s, drag_.sw, drag_.sh), mn, mx);
+				item_transform::extent(on_canvas(item_transform::box(s, drag_.sw, drag_.sh)), mn, mx);
 				for (const auto &[id, state] : drag_.others)
 					if (obs_sceneitem_t *other = item(drag_.scene, id)) {
 						obs_source_t *src = obs_sceneitem_get_source(other);
 						State moved = state;
 						moved.pos = {moved.pos.x + d.x, moved.pos.y + d.y};
 						Vec lo, hi;
-						item_transform::extent(item_transform::box(moved, obs_source_get_width(src), obs_source_get_height(src)), lo, hi);
+						item_transform::extent(on_canvas(item_transform::box(moved, obs_source_get_width(src), obs_source_get_height(src))), lo, hi);
 						mn = {std::min(mn.x, lo.x), std::min(mn.y, lo.y)};
 						mx = {std::max(mx.x, hi.x), std::max(mx.y, hi.y)};
 					}
@@ -493,8 +493,12 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 					}
 					return 0.0;
 				};
-				s.pos.x += snap_axis(mn.x, mx.x, true);
-				s.pos.y += snap_axis(mn.y, mx.y, false);
+				const double sx = snap_axis(mn.x, mx.x, true), sy = snap_axis(mn.y, mx.y, false);
+				if (sx != 0.0 || sy != 0.0) { // a canvas offset, as the item's own space sees it
+					const Vec from = to_item_space({0, 0}), to = to_item_space({sx, sy});
+					s.pos.x += to.x - from.x;
+					s.pos.y += to.y - from.y;
+				}
 			}
 			for (const auto &[id, state] : drag_.others)
 				if (obs_sceneitem_t *other = item(drag_.scene, id)) {
@@ -507,24 +511,29 @@ SceneEditor::Result SceneEditor::pointer(const Input &in)
 		case DragKind::Resize: {
 			Vec to = local;
 			uint32_t cw = 0, ch = 0;
-			// An upright box: the dragged edge snaps like a moved one.
-			if (snap_ && !in.ctrl && group_.empty() && std::fabs(drag_.start.rot) < 0.01 && canvas(cw, ch)) {
+			// An upright box (in an upright group): the dragged edge snaps like a moved one.
+			obs_sceneitem_t *holder = group_item(group_);
+			const bool upright = !holder || std::fabs(obs_sceneitem_get_rot(holder)) < 0.01f;
+			if (snap_ && !in.ctrl && upright && std::fabs(drag_.start.rot) < 0.01 && canvas(cw, ch)) {
 				const double reach = snap_distance_ * css;
 				double bx = reach + 1, by = reach + 1;
 				for (const SnapLine &l : snap_lines(cw, ch)) {
 					double &best = l.vertical ? bx : by;
-					const double delta = l.pos - (l.vertical ? local.x : local.y);
+					const double delta = l.pos - (l.vertical ? p.x : p.y);
 					if ((l.vertical ? drag_.hu : drag_.hv) != 0.5 && std::fabs(delta) < std::fabs(best))
 						best = delta;
 				}
+				Vec snapped = p;
 				if (std::fabs(bx) <= reach) {
-					to.x += bx;
-					guides_.push_back({true, to.x});
+					snapped.x += bx;
+					guides_.push_back({true, snapped.x});
 				}
 				if (std::fabs(by) <= reach) {
-					to.y += by;
-					guides_.push_back({false, to.y});
+					snapped.y += by;
+					guides_.push_back({false, snapped.y});
 				}
+				if (std::fabs(bx) <= reach || std::fabs(by) <= reach)
+					to = to_item_space(snapped);
 			}
 			s = item_transform::resize(drag_.start, drag_.sw, drag_.sh, drag_.hu, drag_.hv, to, !in.shift);
 			break;
@@ -977,6 +986,61 @@ void SceneEditor::record_scene_remove(std::vector<std::pair<std::string, OBSData
 	push(std::move(e));
 }
 
+void SceneEditor::record_scene_add(const std::string &id, OBSData snapshot)
+{
+	if (!snapshot)
+		return;
+	Entry e;
+	e.kind = Entry::Kind::SceneAdd;
+	e.label = "sceneAdd";
+	e.scenes.emplace_back(id, std::move(snapshot));
+	e.at_ms = now_ms();
+	push(std::move(e));
+}
+
+void SceneEditor::record_rename(const std::string &source, const std::string &before, const std::string &after)
+{
+	if (before == after)
+		return;
+	Entry e;
+	e.kind = Entry::Kind::Rename;
+	e.scene = source;
+	e.label = "rename";
+	e.layout_before = obs_data_create();
+	e.layout_after = obs_data_create();
+	obs_data_release(e.layout_before);
+	obs_data_release(e.layout_after);
+	obs_data_set_string(e.layout_before, "name", before.c_str());
+	obs_data_set_string(e.layout_after, "name", after.c_str());
+	e.at_ms = now_ms();
+	push(std::move(e));
+}
+
+void SceneEditor::record_audio(const std::string &channel, const std::string &label, OBSData before, OBSData after)
+{
+	if (!before || !after || std::string(obs_data_get_json(before)) == obs_data_get_json(after))
+		return;
+	const uint64_t now = now_ms();
+	Entry *last = undo_.empty() ? nullptr : &undo_.back();
+	// Two mute clicks stay two steps; a dragged slider is one.
+	if (label != "audioMute" && last && redo_.empty() && last->kind == Entry::Kind::Audio && last->scene == channel &&
+	    last->label == label && now - last->at_ms < kNudgeMergeMs) {
+		last->layout_after = std::move(after);
+		last->at_ms = now;
+		if (changed_)
+			changed_();
+		return;
+	}
+	Entry e;
+	e.kind = Entry::Kind::Audio;
+	e.scene = channel;
+	e.label = label;
+	e.layout_before = std::move(before);
+	e.layout_after = std::move(after);
+	e.at_ms = now;
+	push(std::move(e));
+}
+
 bool SceneEditor::step(bool redo)
 {
 	end_drag(false);
@@ -988,7 +1052,8 @@ bool SceneEditor::step(bool redo)
 		from.pop_back();
 		if ((applied = apply_entry(e, redo)))
 			to.push_back(e);
-		else if (e.kind == Entry::Kind::Layout || e.kind == Entry::Kind::Content || e.kind == Entry::Kind::SceneRemove)
+		else if (e.kind == Entry::Kind::Layout || e.kind == Entry::Kind::Content || e.kind == Entry::Kind::SceneRemove ||
+			 e.kind == Entry::Kind::SceneAdd)
 			break; // do not silently take back something older than what the button names
 	}
 	emit_state();
@@ -1055,7 +1120,26 @@ bool SceneEditor::apply_entry(const Entry &e, bool forward)
 			changed_();
 		return true;
 	}
-	if (e.kind == Entry::Kind::SceneRemove) {
+	if (e.kind == Entry::Kind::Rename) {
+		CatalogError ce;
+		if (!scenes_.rename(e.scene, obs_data_get_string(forward ? e.layout_after : e.layout_before, "name"), ce))
+			return false; // the source is gone, or the name has been taken since
+		if (layout_changed_)
+			layout_changed_();
+		if (changed_)
+			changed_();
+		return true;
+	}
+	if (e.kind == Entry::Kind::Audio) {
+		if (!audio_ || !audio_(e.scene, forward ? e.layout_after : e.layout_before))
+			return false;
+		if (changed_)
+			changed_();
+		return true;
+	}
+	if (e.kind == Entry::Kind::SceneRemove || e.kind == Entry::Kind::SceneAdd) {
+		if (e.kind == Entry::Kind::SceneAdd)
+			forward = !forward; // redoing an addition is undoing a removal
 		std::vector<std::string> gone;
 		CatalogError ce;
 		bool any = false;

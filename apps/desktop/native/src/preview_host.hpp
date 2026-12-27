@@ -79,8 +79,11 @@ public:
 	// solo: the whole window shows and edits `preview_scene` at its own size (a portrait scene).
 	void set_studio(bool enabled, obs_source *preview_scene, bool solo = false, int solo_inset = 0, bool vertical = false);
 	bool studio() const { return studio_.load(); }
+	// A source is shown for its filters only (nothing on it can be edited).
+	bool key_repeat() const { return key_repeat_; } // the key being handled is held down, not pressed anew
+	bool look_only() const { return solo_.load() && solo_inset_.load() >= 0; }
 	// Preview zoom (1 = fit the window, up to 8x) and the offset of the picture from the centre in
-	// window pixels. Not used in studio mode, where the two halves always fit.
+	// window pixels. In studio mode it applies to the Preview half; Program always fits its half.
 	struct Zoom {
 		float zoom = 1.0f, x = 0.0f, y = 0.0f;
 		int mode = 0; // 0 fit the window (times zoom), 1 canvas pixels 1:1, 2 output pixels 1:1
@@ -128,6 +131,7 @@ private:
 	static LRESULT CALLBACK container_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 	struct Area;
 	bool edit_area(uint32_t cx, uint32_t cy, Area &out) const;
+	RECT edit_rect(uint32_t cx, uint32_t cy) const; // the part of the window zoom and pan work in
 	void pointer(UINT msg, WPARAM wparam, LPARAM lparam);
 
 	HWND hwnd_ = nullptr;
@@ -146,6 +150,7 @@ private:
 		std::vector<RECT> holes;
 	} wanted_; // what the UI asked for last
 	std::atomic<uint64_t> frames_drawn_{0};
+	bool key_repeat_ = false;
 	std::atomic<float> dpi_{1.0f};
 	std::atomic<bool> studio_{false};
 	mutable std::mutex preview_mutex_;

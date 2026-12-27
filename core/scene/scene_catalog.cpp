@@ -893,7 +893,7 @@ obs_data_t *SceneCatalog::save(const PathFn &unresolve) const
 		obs_data_array_push_back(grps, s);
 	}
 	obs_data_set_array(d, "groups", grps);
-	obs_data_set_string(d, "currentSceneId", current_scene_id().c_str());
+	obs_data_set_string(d, "currentSceneId", on_air_scene_id().c_str());
 	OBSDataAutoRelease tr = obs_data_create();
 	obs_data_set_string(tr, "type", default_type_.c_str());
 	obs_data_set_int(tr, "durationMs", default_ms_);
@@ -943,10 +943,10 @@ bool SceneCatalog::attach_output()
 	if (scenes_.empty())
 		return false;
 	const auto stored = transition_settings_.find(loaded_transition_type_);
-	OBSSourceAutoRelease t = obs_source_create_private(type_of(loaded_transition_type_).c_str(), "bs_transition",
+	OBSSourceAutoRelease t = obs_source_create_private(type_of(loaded_transition_type_).c_str(), transition_name(loaded_transition_type_).c_str(),
 							   stored != transition_settings_.end() ? stored->second.Get() : nullptr);
 	if (!t && loaded_transition_type_ != "fade_transition")
-		t = obs_source_create_private("fade_transition", "bs_transition", nullptr);
+		t = obs_source_create_private("fade_transition", transition_name("fade_transition").c_str(), nullptr);
 	if (!t)
 		return false;
 	transition_ = t.Get();
@@ -1019,6 +1019,15 @@ void SceneCatalog::settle_transition()
 	wait_for_stinger(transition_);
 }
 
+std::string SceneCatalog::transition_name(const std::string &key) const
+{
+	for (const auto &i : instances_)
+		if (i.key == key)
+			return i.name;
+	const char *name = obs_source_get_display_name(type_of(key).c_str());
+	return name ? name : key;
+}
+
 bool SceneCatalog::known_transition(const std::string &key) const
 {
 	const std::string type = type_of(key);
@@ -1066,6 +1075,8 @@ bool SceneCatalog::rename_transition(const std::string &key, const std::string &
 	for (auto &i : instances_)
 		if (i.key == key) {
 			i.name = clean;
+			if (key == transition_type_ && transition_)
+				obs_source_set_name(transition_, clean.c_str());
 			return true;
 		}
 	err = make_error("not_found", "not_found", "transition");
@@ -1230,7 +1241,7 @@ bool SceneCatalog::use_transition(const std::string &type)
 		transition_settings_[transition_type_] = OBSData(now.Get()); // kept when switching back
 	}
 	const auto stored = transition_settings_.find(type);
-	OBSSourceAutoRelease t = obs_source_create_private(type_of(type).c_str(), "bs_transition",
+	OBSSourceAutoRelease t = obs_source_create_private(type_of(type).c_str(), transition_name(type).c_str(),
 							   stored != transition_settings_.end() ? stored->second.Get() : nullptr);
 	if (!t)
 		return false;
@@ -1990,7 +2001,7 @@ bool SceneCatalog::edit_portrait(const std::string &id, CatalogError &err)
 
 obs_source_t *SceneCatalog::portrait_for_program() const
 {
-	const std::string program = current_scene_id();
+	const std::string program = on_air_scene_id(); // the vertical picture moves when the T-bar reaches the end
 	for (const auto &e : scenes_)
 		if (e.id == program && !e.portrait_id.empty())
 			if (obs_scene_t *scene = find(e.portrait_id))

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { broadcastSummary } from '../state/store';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
 import { useOcclusion } from '../app/occlusion';
@@ -41,7 +42,12 @@ export function FilterPanel({ sourceId, onClose }: { sourceId: string; onClose: 
   const channel = state.audio.find((c) => c.id === sourceId);
   // The preview shows this source alone while its filters are open (OBS's filter window preview).
   const hasVideo = !channel && types.some((x) => x.kind === 'video' && x.available);
-  const [preview, setPreview] = useState(true);
+  // Outside studio mode the preview is the only view of the program: it is not covered by default
+  // while something is on air. In studio mode Program stays beside the source.
+  const recording = state.recording?.state;
+  const covering = !state.scenes?.studio?.enabled && (broadcastSummary(state).active > 0 || (!!recording && recording !== 'Idle' && recording !== 'Failed'));
+  const [wanted, setPreview] = useState<boolean | null>(null);
+  const preview = wanted ?? !covering;
   useEffect(() => {
     if (!hasVideo || !preview) return;
     // How much of the preview lies under this floating panel.
@@ -104,7 +110,7 @@ export function FilterPanel({ sourceId, onClose }: { sourceId: string; onClose: 
       <div className="props-panel__body">
         {hasVideo && (
           <label className="small">
-            <input type="checkbox" data-testid="filter-preview" checked={preview} onChange={(e) => setPreview(e.target.checked)} /> {t('filters.preview')}
+            <input type="checkbox" data-testid="filter-preview" checked={preview} onChange={(e) => setPreview(e.target.checked)} /> {t(covering ? 'filters.previewOnAir' : 'filters.preview')}
           </label>
         )}
         <div className="filter-panel__add">

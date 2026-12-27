@@ -524,6 +524,11 @@ export function PropertiesPanel({
         ) : (
           desc.properties.map((p) => field(p, false))
         )}
+        {desc?.type === 'browser_source' && desc.properties.some((p) => p.name === 'webpage_control_level' && Number(value(p)) >= 4) && (
+          <p className="small output__error" data-testid="browser-control-warning">
+            {t('props.browserControl')}
+          </p>
+        )}
       </div>
       {error && <p className="props-panel__error small output__error">{error}</p>}
       <div className="props-panel__actions">

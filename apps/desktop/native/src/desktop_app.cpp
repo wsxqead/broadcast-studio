@@ -137,10 +137,11 @@ bool DesktopApp::create()
 	preview_.create(
 		hwnd_, [this](const PreviewHost::Pointer &p) { return on_preview_pointer(p); },
 		[this](int vk, bool shift, bool ctrl, bool alt) {
-			if (!alt && engine_ && engine_->ready() && engine_->editor().key(vk, shift, ctrl))
+			if (!alt && engine_ && engine_->ready() && !engine_->filter_preview_active() && engine_->editor().key(vk, shift, ctrl))
 				return true;
 			// Phase 5.5: a key the editor did not use may be a keyboard shortcut.
-			return hotkeys_.on_preview_key(static_cast<UINT>(vk), shift, ctrl, alt);
+			// A held key edits again and again (nudging) but runs a shortcut once.
+			return !preview_.key_repeat() && hotkeys_.on_preview_key(static_cast<UINT>(vk), shift, ctrl, alt);
 		});
 
 	// Phase 5.5: keyboard shortcuts (global ones only when the user turned them on).
@@ -396,6 +397,9 @@ void DesktopApp::emit(const char *event, obs_data_t *data)
 		remote_->on_app_event(event);
 	if (frontend_)
 		frontend_->on_app_event(event);
+	// The multiview marks Preview and Program: told at once, not at the next tick.
+	if (projectors_.count() && engine_ && engine_->ready() && std::strcmp(event, "scene.changed") == 0)
+		projectors_.set_state(engine_->projector_state());
 	// A window that is not ready asks for engine.getState when its UI loads (initial sync).
 	if (!web_ready_ && panels_.count() == 0)
 		return;
@@ -1899,16 +1903,40 @@ bool DesktopApp::projector_command(const protocol::Request &req, OBSDataAutoRele
 			kind = projector::Type::Multiview;
 		else if (type == "source")
 			kind = projector::Type::Source;
+		else if (type == "interact")
+			kind = projector::Type::Interact;
 		else {
 			err = {"invalid_params", "invalid|type"};
 			return false;
 		}
-		obs_source_t *source = kind == projector::Type::Source ? engine_->projector_source(id) : nullptr;
-		if (kind == projector::Type::Source && !source) {
+		const bool wants_source = kind == projector::Type::Source || kind == projector::Type::Interact;
+		obs_source_t *source = wants_source ? engine_->projector_source(id) : nullptr;
+		if (wants_source && !source) {
 			err = {"not_found", "not_found|source"};
 			return false;
 		}
-		const std::wstring title = std::wstring(product::kNameW) + L" — " +
+		if (kind == projector::Type::Interact && !(obs_source_get_output_flags(source) & OBS_SOURCE_INTERACTION)) {
+			err = {"rejected", "not_applicable|"};
+			return false;
+		}
+		projector::Layout layout;
+		{
+			const std::string side = obs_data_get_string(req.params, "layout");
+			layout.side = side == "bottom"  ? projector::Layout::Side::Bottom
+				      : side == "left"  ? projector::Layout::Side::Left
+				      : side == "right" ? projector::Layout::Side::Right
+				      : side == "scenesOnly" ? projector::Layout::Side::None
+							: projector::Layout::Side::Top;
+			const long long cells = obs_data_get_int(req.params, "scenes");
+			if (layout.side == projector::Layout::Side::None)
+				layout.scenes = cells == 4 || cells == 16 || cells == 25 ? static_cast<int>(cells) : 9;
+			else
+				layout.scenes = cells == 16 || cells == 18 || cells == 24 ? static_cast<int>(cells) : 8;
+			if (obs_data_has_user_value(req.params, "names"))
+				layout.names = obs_data_get_bool(req.params, "names");
+			layout.safe_areas = obs_data_get_bool(req.params, "safeAreas");
+		}
+		const std::wstring title = std::wstring(product::kDisplayNameW) + L" — " +
 					   (source ? widen(obs_source_get_name(source)) : widen(type.c_str()));
 		// A click in the multiview runs as the scene shortcut does (studio mode and all).
 		const auto picked = [this](const std::string &scene, bool twice) {
@@ -1921,7 +1949,7 @@ bool DesktopApp::projector_command(const protocol::Request &req, OBSDataAutoRele
 			obs_data_set_string(e, "source", "multiview");
 			emit("hotkey.triggered", e);
 		};
-		if (!projectors_.open(kind, source, title, monitor, picked)) {
+		if (!projectors_.open(kind, source, title, monitor, picked, layout)) {
 			err = {"rejected", "projector_failed"};
 			return false;
 		}

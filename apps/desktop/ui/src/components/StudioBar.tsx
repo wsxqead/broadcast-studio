@@ -157,6 +157,12 @@ export function StudioStatus() {
         </span>
         <span className="studio__label studio__label--program" data-testid="studio-program-name">
           <span className="studio__tag studio__tag--program">{t('studio.programTag')}</span> <strong>{names(studio.programSceneId)}</strong>
+          {(studio.tbar ?? -1) >= 0 && (
+            <span data-testid="studio-mix">
+              {' '}
+              → {names(studio.previewSceneId)} {Math.round((studio.tbar ?? 0) * 100)}%
+            </span>
+          )}
         </span>
       </div>
       {studio.live && (

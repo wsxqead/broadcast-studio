@@ -18,7 +18,10 @@ const std::vector<std::string> kActions = {"stream.start", "stream.stop",      "
 					   "media.playPause", "media.restart",
 					   "audio.pushToTalk", "audio.pushToMute",
 					   "source.toggle", "filter.toggle", "record.chapter",
-					   "screenshot.program", "screenshot.source"};
+					   "screenshot.program", "screenshot.source",
+					   "virtualcam.start", "virtualcam.stop", "transition.quick",
+					   "audio.mute", "audio.unmute", "media.stop", "media.next", "media.previous",
+					   "source.show", "source.hide", "item.toggle"};
 
 bool is_push(const std::string &action)
 {
@@ -27,8 +30,9 @@ bool is_push(const std::string &action)
 
 bool needs_arg(const std::string &action)
 {
-	return action == "scene.select" || action == "audio.toggleMute" || action.rfind("media.", 0) == 0 || is_push(action) || action == "source.toggle" ||
-	       action == "filter.toggle" || action == "screenshot.source";
+	return action == "scene.select" || action == "audio.toggleMute" || action == "audio.mute" || action == "audio.unmute" ||
+	       action.rfind("media.", 0) == 0 || is_push(action) || action.rfind("source.", 0) == 0 || action == "item.toggle" ||
+	       action == "transition.quick" || action == "filter.toggle" || action == "screenshot.source";
 }
 
 // KeyboardEvent.code -> virtual key. Arrows, Escape, Tab, Enter, Backspace and

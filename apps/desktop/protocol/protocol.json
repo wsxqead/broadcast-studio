@@ -278,19 +278,24 @@
       "params": {
         "sceneId": "string",
         "itemId": "int",
-        "visible": "bool"
+        "visible": "bool",
+        "undo": "bool?"
       },
       "result": "{}",
-      "notes": "engine_controller.cpp:811"
+      "notes": "engine_controller.cpp:811; undo false: not an undo step (shortcuts, controllers)"
     },
     "projector.open": {
       "params": {
         "type": "string",
         "id": "string?",
-        "monitor": "int?"
+        "monitor": "int?",
+        "layout": "string?",
+        "scenes": "int?",
+        "names": "bool?",
+        "safeAreas": "bool?"
       },
       "result": "{monitors:[{width,height,primary}],open}",
-      "notes": "desktop_app.cpp projector_command; type program|preview|multiview|source; monitor omitted = window"
+      "notes": "desktop_app.cpp projector_command; type program|preview|multiview|source|interact (browser source, input forwarded to the page); monitor omitted = window; layout top|bottom|left|right|scenesOnly, scenes 8|16|18|24 (scenesOnly: 4|9|16|25), names, safeAreas: multiview only"
     },
     "projector.close": {
       "params": {},
@@ -318,10 +323,11 @@
     "audio.setMuted": {
       "params": {
         "id": "string",
-        "muted": "bool"
+        "muted": "bool",
+        "undo": "bool?"
       },
       "result": "{}",
-      "notes": "engine_controller.cpp:830"
+      "notes": "engine_controller.cpp:830; undo false: not an undo step (shortcuts, controllers)"
     },
     "recording.start": {
       "params": {},

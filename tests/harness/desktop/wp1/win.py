@@ -73,6 +73,20 @@ def main():
     elif cmd == "keys":  # virtual keys to the window's thread (a popup menu reads them there)
         for vk in args[1:]:
             u.PostMessageW(h, 0x0100, int(vk), 0)
+    elif cmd == "client":  # size of the drawing area
+        r = wt.RECT()
+        u.GetClientRect(h, ctypes.byref(r))
+        print(json.dumps([r.right, r.bottom]))
+        return
+    elif cmd == "post":  # window messages to our own window: msg wparam x y [screen] (x, y: client pixels)
+        msg, wparam, x, y = (int(v) for v in args[1:5])
+        if len(args) > 5:  # wheel messages carry screen coordinates
+            p = wt.POINT(x, y)
+            u.ClientToScreen(h, ctypes.byref(p))
+            x, y = p.x, p.y
+        u.PostMessageW(h, msg, wparam, ((y & 0xFFFF) << 16) | (x & 0xFFFF))
+    elif cmd == "close":
+        u.PostMessageW(h, 0x0010, 0, 0)
     elif cmd == "restore":
         u.ShowWindow(h, 9)
     elif cmd == "shot":
