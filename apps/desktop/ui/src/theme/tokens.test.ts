@@ -63,6 +63,22 @@ describe('design tokens', () => {
     const colours = (t: Record<string, string>) => Object.keys(t).filter((k) => k.startsWith('--color-')).sort();
     expect(colours(theme('light'))).toEqual(colours(theme('dark')));
   });
+  // The accessibility overrides keep the same text / fill pairs readable.
+  const access = read('./accessibility.css');
+  const block = (selector: string) => {
+    const vars: Record<string, string> = {};
+    const at = access.indexOf(`${selector} {`);
+    for (const v of access.slice(at, access.indexOf('}', at)).matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)) vars[v[1]] = v[2].trim();
+    return vars;
+  };
+  for (const name of ['dark', 'light'] as const) {
+    for (const extra of ["[data-contrast='high']", "[data-cvd='on']"]) {
+      it(`${name} ${extra}: pairs stay readable`, () => {
+        const v = { ...theme(name), ...block(`[data-theme='${name}']${extra}`) };
+        for (const [fg, bg, min] of PAIRS) expect(ratio(v[fg], v[bg]), `${fg} on ${bg}`).toBeGreaterThanOrEqual(min);
+      });
+    }
+  }
   it('component CSS has no raw colours and no shadow/blur/gradient', () => {
     for (const [f, source] of [['ui.css', uiCss], ['layout.css', layoutCss]]) {
       const text = source.replace(/\/\*[\s\S]*?\*\//g, '');

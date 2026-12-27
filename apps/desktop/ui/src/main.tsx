@@ -4,6 +4,7 @@ import { App } from './App';
 import { PRODUCT_VERSION } from './app/product';
 import { BRAND_NAME_EN } from './brand/brand';
 import './theme/tokens.css';
+import './theme/accessibility.css';
 import './theme/base.css';
 import './components/ui/ui.css';
 import './layout.css';

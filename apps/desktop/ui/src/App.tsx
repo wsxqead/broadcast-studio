@@ -26,6 +26,8 @@ import { TransformPanel } from './components/TransformPanel';
 import { DockBoundsSync } from './components/DockColumn';
 import { DockWorkspace, WindowPanel } from './components/DockWorkspace';
 import { DockManager } from './components/DockManager';
+import { StatsView } from './components/StatsView';
+import { applyAppearance, cleanAppearance, saveAppearance, storedAppearance, APPEARANCE_KEY } from './app/appearance';
 import { HotkeyDialog } from './components/HotkeyDialog';
 import { InstanceDialog } from './components/InstanceDialog';
 import { VirtualCameraDialog } from './components/VirtualCameraDialog';
@@ -88,7 +90,20 @@ const pingTestCount = Number(query.get('pingTest') ?? 0);
 const configTest = Number(query.get('configTest') ?? 0);
 // Phase 15: ?panel=<id> = a detached panel window of the host (one panel, same engine, same protocol).
 const panelParam = new URLSearchParams(window.location.search).get('panel');
-const WINDOW_PANEL: PanelId | null = panelParam && (DETACHABLE as readonly string[]).includes(panelParam) ? (panelParam as PanelId) : null;
+// 'stats' is a window of its own, not a panel of the layout (WP2 bundle 4).
+const WINDOW_PANEL: PanelId | 'stats' | null =
+  panelParam === 'stats' ? 'stats' : panelParam && (DETACHABLE as readonly string[]).includes(panelParam) ? (panelParam as PanelId) : null;
+const STATS_RECT_KEY = 'ui.statsRect';
+applyAppearance(storedAppearance());
+
+function storedStatsRect(): { x: number; y: number; width: number; height: number } | undefined {
+  try {
+    const r = JSON.parse(window.localStorage.getItem(STATS_RECT_KEY) ?? 'null');
+    return r && [r.x, r.y, r.width, r.height].every((v) => Number.isInteger(v)) ? r : undefined;
+  } catch {
+    return undefined;
+  }
+}
 const platformTest = Number(query.get('platformTest') ?? 0);
 // Written inline (not via TEST_BUNDLE) so the bundler can drop the dynamic import in the product build.
 const TestLayer = import.meta.env.DEV || import.meta.env.MODE === 'test-bundle' ? lazy(() => import('./testing/TestLayer')) : null;
@@ -183,6 +198,7 @@ export function App() {
     const on = (e: StorageEvent) => {
       if (e.key === 'ui.theme' && (e.newValue === 'dark' || e.newValue === 'light')) setTheme(e.newValue);
       if (e.key === 'ui.lang' && (e.newValue === 'ko' || e.newValue === 'en')) setLang(e.newValue);
+      if (e.key === APPEARANCE_KEY) applyAppearance(storedAppearance());
     };
     window.addEventListener('storage', on);
     return () => window.removeEventListener('storage', on);
@@ -259,6 +275,7 @@ export function App() {
       bridge.request<AppSettings>('settings.get').then((s) => {
         if (s.theme === 'dark' || s.theme === 'light') setTheme(s.theme);
         if (s.language === 'ko' || s.language === 'en') setLang(s.language);
+        saveAppearance(cleanAppearance(s));
         settingsLoaded.current = true;
         guideSeen.current = !!s.guideSeen;
         setOnboarding(s.onboarding ?? '');
@@ -426,6 +443,10 @@ export function App() {
 
   // ---- Phase 15: detached panel windows -------------------------------------
   const onPanelWindow = (d: { panel: string; state: string; x: number; y: number; width: number; height: number }) => {
+    if (!WINDOW_PANEL && d.panel === 'stats' && d.state !== 'closed') {
+      window.localStorage.setItem(STATS_RECT_KEY, JSON.stringify({ x: d.x, y: d.y, width: d.width, height: d.height }));
+      return;
+    }
     if (WINDOW_PANEL || !(DETACHABLE as readonly string[]).includes(d.panel)) return;
     const p = d.panel as PanelId;
     if (d.state === 'closed') {
@@ -555,8 +576,9 @@ export function App() {
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
+  const stopPressed = useRef(0);
   const runHotkey = useCallback(
-    (action: HotkeyAction, arg: string | undefined) => {
+    (action: HotkeyAction, arg: string | undefined, source = 'local') => {
       const s = stateRef.current;
       if (!s.engineReady || s.shutdown) return;
       if (action.startsWith('audio.pushTo')) return; // held keys: the host does them
@@ -564,10 +586,28 @@ export function App() {
       dispatch({ type: 'notice', level: 'info', text: translate(lang, 'hotkeys.ran', { action: label }), at: Date.now() });
       switch (action) {
         case 'stream.start':
-          void run('output.startAll');
+          // A tray menu entry is a click: it asks when the setting says so.
+          void (source === 'tray' ? actions.outputStartAll() : run('output.startAll'));
           break;
         case 'stream.stop':
-          void run('output.stopAll');
+          if (source === 'tray') {
+            void actions.outputStopAll();
+            break;
+          }
+          // A key can be hit by accident: two presses within 2 s unless the user chose one.
+          void bridge
+            .request<AppSettings>('settings.get')
+            .catch(() => undefined)
+            .then((cfg) => {
+              const now = Date.now();
+              if (!cfg?.hotkeyStopSingle && activeOutputCount(stateRef.current) > 0 && now - stopPressed.current > 2000) {
+                stopPressed.current = now;
+                dispatch({ type: 'notice', level: 'info', text: translate(lang, 'b4.hotkey.again'), at: now });
+                return;
+              }
+              stopPressed.current = 0;
+              void run('output.stopAll');
+            });
           break;
         case 'record.start':
           void run('recording.start');
@@ -658,20 +698,27 @@ export function App() {
           break;
       }
     },
-    [lang, run],
+    [lang, run, actions],
   );
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || overlayOpen || isEditableTarget(e.target)) return;
       const chord = chordOf(e);
       const b = chord && findBinding(hotkeyBindings, chord);
-      if (!b) return;
+      if (!b) {
+        // F11: fullscreen interface, unless the user gave the key to a shortcut.
+        if (e.key === 'F11' && !WINDOW_PANEL && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          void bridge.request('window.fullscreen').catch(() => undefined);
+        }
+        return;
+      }
       e.preventDefault();
       runHotkey(b.action, b.arg);
     };
     window.addEventListener('keydown', onKey);
     // Global shortcuts and keys on the native preview belong to the main window; a panel window would run them twice.
-    const off = WINDOW_PANEL ? () => undefined : bridge.on('hotkey.triggered', (d) => runHotkey(d.action, d.arg || undefined));
+    const off = WINDOW_PANEL ? () => undefined : bridge.on('hotkey.triggered', (d) => runHotkey(d.action, d.arg || undefined, d.source));
     return () => {
       window.removeEventListener('keydown', onKey);
       off();
@@ -758,6 +805,10 @@ export function App() {
               }}
               onDocks={() => openDocks()}
               onHotkeys={openHotkeys}
+              onStats={() => {
+                void run('panel.open', { panel: 'stats', title: `${translate(lang, 'b4.stats.title')} — Onframe`, ...storedStatsRect() });
+              }}
+              onDockBack={(id) => void run('dock.update', { id, floating: false })}
               onInstances={() => setDialog('instances')}
               onScripts={() => setDialog('scripts')}
               onMissingFiles={() => setDialog('missing')}
@@ -794,9 +845,9 @@ export function App() {
           {state.host === 'no_host' ? (
             <div className="nohost">{translate(lang, 'host.none')}</div>
           ) : (
-            <div className="app-body">{WINDOW_PANEL ? <WindowPanel panel={WINDOW_PANEL} /> : <DockWorkspace />}</div>
+            <div className="app-body">{WINDOW_PANEL === 'stats' ? <StatsView /> : WINDOW_PANEL ? <WindowPanel panel={WINDOW_PANEL} /> : <DockWorkspace />}</div>
           )}
-          <StatusBar />
+          {WINDOW_PANEL !== 'stats' && <StatusBar />}
           {dialog === 'settings' && (
             <SettingsDialog onClose={() => setDialog(null)} theme={theme} onTheme={setTheme} lang={lang} onLang={setLang} onObsImport={() => setDialog('obsImport')} />
           )}
@@ -862,7 +913,7 @@ export function App() {
             </Suspense>
           )}
           {guideVisible && !WINDOW_PANEL && <FeatureGuide onClose={closeGuide} />}
-          {TestLayer && WINDOW_PANEL && (
+          {TestLayer && WINDOW_PANEL && WINDOW_PANEL !== 'stats' && (
             <Suspense fallback={null}>
               <TestLayer slot="window" panel={WINDOW_PANEL} onHotkeys={setHotkeyBindings} />
             </Suspense>

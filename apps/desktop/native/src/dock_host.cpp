@@ -374,8 +374,14 @@ void DockHost::create_container(Dock &d)
 	HINSTANCE inst = GetModuleHandleW(nullptr);
 	if (d.floating) {
 		RECT r = d.float_rect;
-		// A saved position on a monitor that is gone: next to the main window instead.
-		if (r.right <= r.left || !MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) {
+		// A saved position whose title bar no monitor shows any more (monitor gone, resolution
+		// changed): next to the main window instead.
+		const RECT strip{r.left, r.top, r.right, r.top + 32};
+		MONITORINFO mi = {sizeof(mi)};
+		RECT seen{};
+		const HMONITOR mon = MonitorFromRect(&strip, MONITOR_DEFAULTTONULL);
+		if (r.right <= r.left || !mon || !GetMonitorInfoW(mon, &mi) || !IntersectRect(&seen, &strip, &mi.rcWork) ||
+		    seen.right - seen.left < 120 || seen.bottom - seen.top < 16) {
 			RECT m{};
 			GetWindowRect(main_, &m);
 			const UINT dpi = GetDpiForWindow(main_);

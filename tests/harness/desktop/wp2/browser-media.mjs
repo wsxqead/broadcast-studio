@@ -1,12 +1,12 @@
 // Browser sources, media playback and capture device buttons (WP2 bundle 3): the window.obsstudio API and its
 // events at each permission level, mouse / wheel / keyboard / form input in the interaction window, media
-// controls and what a scene switch does to a playing file. The page and its log are served by this script on
-// 127.0.0.1. Input is sent as window messages to our own window only.
-// Usage: node browser-media.mjs <new workdir>  Env: BS_PREVIEW, BS_FFMPEG_BIN
+// controls and what a scene switch does to a playing file, plus streaming / replay buffer / virtual camera from
+// the page (local MediaMTX). The page and its log are served by this script on 127.0.0.1. Input is sent as window messages to our own window only.
+// Usage: node browser-media.mjs <new workdir>  Env: BS_PREVIEW, BS_FFMPEG_BIN, BS_MEDIAMTX_EXE
 import { createServer } from 'node:http';
 import { mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { launch, sleep, purgeKeys, win } from '../wp1/app.mjs';
+import { launch, sleep, purgeKeys, startServer, win } from '../wp1/app.mjs';
 
 const work = process.argv[2].replaceAll('\\', '/');
 const data = `${work}/data`;
@@ -29,7 +29,8 @@ const o = window.obsstudio;
 log('ready', { api: !!o, version: o && o.pluginVersion, host: !!(window.chrome && window.chrome.webview) });
 if (o) {
   for (const n of ['obsSceneChanged','obsSceneListChanged','obsTransitionChanged','obsTransitionListChanged','obsSourceVisibleChanged','obsSourceActiveChanged',
-    'obsRecordingStarting','obsRecordingStarted','obsRecordingStopping','obsRecordingStopped','obsStreamingStarted','obsReplaybufferStarting','obsReplaybufferStarted','obsStudioModeEnabled'])
+    'obsRecordingStarting','obsRecordingStarted','obsRecordingStopping','obsRecordingStopped','obsStreamingStarting','obsStreamingStarted','obsStreamingStopping','obsStreamingStopped',
+    'obsReplaybufferStarting','obsReplaybufferStarted','obsReplaybufferSaved','obsReplaybufferStopping','obsReplaybufferStopped','obsVirtualcamStarted','obsVirtualcamStopped','obsStudioModeEnabled'])
     window.addEventListener(n, (e) => log('event:' + n, e.detail));
   o.getControlLevel((l) => {
     log('level', l);
@@ -86,7 +87,9 @@ const until = async (f, ms = 8000) => {
 spawnSync(`${process.env.BS_FFMPEG_BIN}/ffmpeg.exe`, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=s=640x360:r=30:d=8', '-c:v', 'libx264', '-g', '30', '-pix_fmt', 'yuv420p', `${media}/clip.mp4`]);
 
 let app;
+let server0;
 try {
+  server0 = startServer(0); // the Local test receivers of the development template
   app = await launch(data, { args: ['--dev-template'] });
   for (const c of (await app.req('audio.list')).channels) await app.req('audio.setMuted', { id: c.id, muted: true });
   await sleep(1500);
@@ -136,6 +139,25 @@ try {
   await app.req('scene.select', { sceneId: scene });
   check('and that it is back', await until(() => of('all', 'event:obsSourceActiveChanged').some((e) => e?.active === true)));
 
+  // ---- streaming, replay buffer and virtual camera from the page (the events OBS pages listen for)
+  const heard = (name, ms = 20000) => until(() => of('all', `event:${name}`).length > 0, ms);
+  queue.all = [{ name: 'startStreaming' }];
+  check('it can start streaming (local server)', (await heard('obsStreamingStarted')) && of('all', 'event:obsStreamingStarting').length > 0);
+  queue.all = [{ name: 'startReplayBuffer' }];
+  check('start the replay buffer', (await heard('obsReplaybufferStarted')) && of('all', 'event:obsReplaybufferStarting').length > 0);
+  await sleep(2500);
+  queue.all = [{ name: 'saveReplayBuffer' }];
+  check('save a replay', await heard('obsReplaybufferSaved'));
+  queue.all = [{ name: 'stopReplayBuffer' }];
+  check('stop the replay buffer', (await heard('obsReplaybufferStopped')) && of('all', 'event:obsReplaybufferStopping').length > 0);
+  queue.all = [{ name: 'stopStreaming' }];
+  check('and stop streaming', (await heard('obsStreamingStopped')) && of('all', 'event:obsStreamingStopping').length > 0);
+  queue.all = [{ name: 'startVirtualcam' }];
+  check('start the virtual camera', await heard('obsVirtualcamStarted'));
+  queue.all = [{ name: 'stopVirtualcam' }];
+  check('and stop it', await heard('obsVirtualcamStopped'));
+  queue.all = [{ name: 'getStatus' }];
+
   // ---- the interaction window: mouse, wheel, keyboard, form
   await app.req('projector.open', { type: 'interact', id: low.sourceId });
   await sleep(1200);
@@ -165,6 +187,11 @@ try {
   check('typed text arrives, Korean too', await until(() => of('low', 'input').at(-1) === 'ab 한글'), JSON.stringify(of('low', 'input').at(-1)));
   post(0x100, 8, 0, 0); // Backspace
   check('Backspace deletes', await until(() => of('low', 'input').at(-1) === 'ab 한'), JSON.stringify(of('low', 'input').at(-1)));
+  for (const c of '조합') post(0x286, c.codePointAt(0), 0, 0); // WM_IME_CHAR: what an input method sends for a finished syllable
+  check('characters handed over by an input method arrive', await until(() => of('low', 'input').at(-1) === 'ab 한조합'), JSON.stringify(of('low', 'input').at(-1)));
+  post(0x100, 8, 0, 0);
+  post(0x100, 8, 0, 0);
+  await until(() => of('low', 'input').at(-1) === 'ab 한');
   post(0x100, 13, 0, 0); // Enter
   check('Enter submits the form', await until(() => of('low', 'submit')[0] === 'ab 한'), JSON.stringify(of('low', 'submit')));
   post(0x20a, ((-240 << 16) >>> 0), 200, 380, true); // wheel two notches down
@@ -234,6 +261,7 @@ try {
 } finally {
   if (app && app.exit === null) await app.quit();
   server.close();
+  server0?.kill(); // our own test receiver
   purgeKeys(data);
   console.log(`BROWSER_MEDIA passed=${pass}/${pass + fail}`);
   process.exit(fail ? 1 : 0);

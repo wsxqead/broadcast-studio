@@ -161,7 +161,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		const bool has_value = i + 1 < args.size();
 		if ((a == L"--ui-dir" || a == L"--assets" || a == L"--data-dir" || a == L"--settings-dir" || a == L"--recordings") && has_value)
 			forward_args.insert(forward_args.end(), {a, args[i + 1]});
-		else if (a == L"--qt" || a == L"--no-browser" || a == L"--safe-mode")
+		else if (a == L"--qt" || a == L"--no-browser" || a == L"--safe-mode" || a == L"--portable")
 			forward_args.push_back(a);
 		else if (a == L"--obs-config-dir" && has_value)
 			forward_args.insert(forward_args.end(), {a, args[i + 1]});
@@ -209,6 +209,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 			opt.qt_app = true;
 		else if (a == L"--safe-mode")
 			opt.safe_mode = true;
+		// Start-up requests for shortcuts (OBS names).
+		else if (a == L"--startstreaming")
+			opt.startup.stream = true;
+		else if (a == L"--startrecording")
+			opt.startup.record = true;
+		else if (a == L"--startreplaybuffer")
+			opt.startup.replay = true;
+		else if (a == L"--startvirtualcam")
+			opt.startup.virtual_camera = true;
+		else if (a == L"--studio-mode")
+			opt.startup.studio = true;
+		else if (a == L"--minimize-to-tray")
+			opt.startup.minimize_to_tray = true;
+		else if (a == L"--always-on-top")
+			opt.startup.always_on_top = true;
+		else if (a == L"--scene" && has_value)
+			opt.startup.scene = utf8(args[++i]);
+		else if (a == L"--profile" && has_value)
+			opt.startup.profile = utf8(args[++i]);
+		else if (a == L"--portable")
+			opt.portable = true;
 		else if (a == L"--first-run")
 			opt.first_run = true;
 		else if (a == L"--dev-template")
@@ -227,6 +248,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 			credentials = L"purge";
 		else if (a == L"--scope" && has_value)
 			purge_scope = utf8(args[++i]); // purge one scope whose settings folder is gone (owner's decision)
+	}
+	// Portable: everything (settings included) stays beside the program, asked for by --portable or a
+	// portable.txt next to it. Stream keys stay in the Windows Credential Manager and do not travel with the folder.
+	std::error_code portable_ec;
+	if (separate_data.empty() && (opt.portable || fs::exists(root / "portable.txt", portable_ec))) {
+		opt.portable = true;
+		const fs::path probe = root / L".portable-write-test";
+		HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+		if (h == INVALID_HANDLE_VALUE) {
+			MessageBoxW(nullptr, L"Portable mode needs a folder that can be written to. Move the program to such a folder.",
+				    product::kDisplayNameW, MB_ICONERROR);
+			return 2;
+		}
+		CloseHandle(h);
+		data_root = root;
+		apply_data_root(data_root);
+		opt.settings_dir = (root / "settings").wstring();
+		opt.recordings_dir = utf8((root / "recordings").generic_wstring());
 	}
 	// --dev-url makes the UI page an arbitrary origin that is trusted by the message bridge, so it is a
 	// development-only option: ignored in a release build, and only a loopback address otherwise (Phase 8).

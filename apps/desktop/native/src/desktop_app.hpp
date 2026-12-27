@@ -1,6 +1,8 @@
 #pragma once
 
 #include "tray.hpp"
+#include "window_options.hpp"
+#include "encoder_test.hpp"
 #include "projector.hpp"
 
 // Main window of the desktop app: hosts the UI WebView and the native
@@ -26,11 +28,26 @@
 
 #include <memory>
 #include <string>
+
+#include <util/platform.h>
 #include <vector>
 
 #include <windows.h>
 
+// What the command line asks for after start-up (OBS: --startstreaming, --scene ...).
+struct StartupRequest {
+	bool stream = false, record = false, replay = false, virtual_camera = false, studio = false;
+	bool minimize_to_tray = false, always_on_top = false;
+	std::string scene, profile; // names
+	bool any_action() const
+	{
+		return stream || record || replay || virtual_camera || studio || !scene.empty() || !profile.empty();
+	}
+};
+
 struct AppOptions {
+	StartupRequest startup;
+	bool portable = false; // data beside the program (--portable or portable.txt)
 	std::wstring ui_dir;
 	std::wstring dev_url;
 	std::wstring webview_data_dir;
@@ -96,6 +113,19 @@ private:
 	void tray_menu();
 	void tray_action(const char *action);
 	Tray tray_;
+	// Window and process options (WP2 bundle 4).
+	void apply_window_options();
+	bool handle_window_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
+	OBSDataAutoRelease window_state();
+	void set_fullscreen(bool on);
+	window_options::Fullscreen fullscreen_;
+	bool topmost_ = false;
+	OBSDataAutoRelease process_stats();
+	os_cpu_usage_info_t *cpu_info_ = nullptr;
+	void run_startup_request();
+	bool startup_done_ = false;
+	EncoderTest encoder_test_; // setup wizard
+	bool handle_encoder_test(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	bool tray_start_done_ = false;
 	UINT taskbar_created_ = 0;
 	void update_sleep_block(); // WP1: no sleep while streaming/recording

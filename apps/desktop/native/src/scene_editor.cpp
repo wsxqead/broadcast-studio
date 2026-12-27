@@ -40,6 +40,10 @@ constexpr Rgba kHover{1.0f, 1.0f, 1.0f, 0.55f};
 constexpr Rgba kGuide{1.0f, 0.30f, 0.62f, 1.0f};
 constexpr Rgba kSafe{0.82f, 0.82f, 0.82f, 0.85f};
 constexpr Rgba kHandleFill{1.0f, 1.0f, 1.0f, 1.0f};
+// Colour assist: selection stays blue; locked turns yellow, guides white-yellow (no red/green/pink pairs).
+constexpr Rgba kSelectedAssist{0.0f, 0.45f, 1.0f, 1.0f};
+constexpr Rgba kLockedAssist{1.0f, 0.85f, 0.0f, 1.0f};
+constexpr Rgba kGuideAssist{1.0f, 0.95f, 0.45f, 1.0f};
 
 double dist(Vec a, Vec b)
 {
@@ -1684,14 +1688,14 @@ void SceneEditor::draw(const View &view)
 	for (const Found &f : ctx.found) // the further items of a multi-selection: outline only
 		if (f.id != o.selected && std::find(o.also.begin(), o.also.end(), f.id) != o.also.end())
 			outline(pt, f.box, thick);
-	pt.flush(kSelected);
+	pt.flush(color_assist_ ? kSelectedAssist : kSelected);
 
 	for (const Found &f : ctx.found) {
 		if (f.id != o.selected)
 			continue;
 		overlay_draws_.fetch_add(1);
 		outline(pt, f.box, thick);
-		const Rgba &col = f.locked ? kLocked : f.visible ? kSelected : kHidden;
+		const Rgba &col = f.locked ? (color_assist_ ? kLockedAssist : kLocked) : f.visible ? (color_assist_ ? kSelectedAssist : kSelected) : kHidden;
 		if (!f.locked && f.visible) {
 			const double uy = std::hypot(f.box.uy.x, f.box.uy.y);
 			const Vec top = win(item_transform::at(f.box, 0.5, 0));
@@ -1739,7 +1743,7 @@ void SceneEditor::draw(const View &view)
 		if (mx.y < ch)
 			measure({midx, mx.y}, {midx, ch});
 	}
-	pt.flush(kGuide);
+	pt.flush(color_assist_ ? kGuideAssist : kGuide);
 
 	for (const Guide &g : o.guides) {
 		const Vec a = g.vertical ? win({g.pos, 0}) : Vec{static_cast<double>(view.x), view.y + g.pos * view.scale};
@@ -1747,7 +1751,7 @@ void SceneEditor::draw(const View &view)
 					 : Vec{static_cast<double>(view.x + view.w), view.y + g.pos * view.scale};
 		pt.line(a, b, thin);
 	}
-	pt.flush(kGuide);
+	pt.flush(color_assist_ ? kGuideAssist : kGuide);
 
 	gs_matrix_pop();
 	gs_projection_pop();

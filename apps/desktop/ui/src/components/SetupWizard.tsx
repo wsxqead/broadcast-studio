@@ -24,6 +24,7 @@ import { usePlatforms } from './PlatformFields';
 import { deviceOptions } from './AudioDeviceSettings';
 import { effectiveFps, formatFps } from '../app/videoFormat';
 import { FpsField, ResolutionFields } from './VideoSettings';
+import { EncoderTrial } from './EncoderTrial';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 
@@ -236,6 +237,7 @@ export function SetupWizard({
             </dl>
             <p data-testid="wiz-encoder-rec">{hw.hardware ? t('p14.hw.recHw') : t('p14.hw.recCpu')}</p>
             <p className="small muted">{t('p14.hw.note')}</p>
+            <EncoderTrial width={w} height={h} bitrateKbps={kbps} live={live} />
           </>
         );
       case 'quality':

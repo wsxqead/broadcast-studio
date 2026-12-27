@@ -2063,6 +2063,16 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 			obs_data_set_bool(result, key, obs_data_get_bool(store_.app(), key));
 		const std::string decay = str(store_.app(), "meterDecay");
 		obs_data_set_string(result, "meterDecay", decay.empty() ? "fast" : decay.c_str());
+		// Window, appearance and safety options (WP2 bundle 4); absent = the default.
+		const auto text = [&](const char *key, const char *fallback) {
+			const std::string v = str(store_.app(), key);
+			obs_data_set_string(result, key, v.empty() ? fallback : v.c_str());
+		};
+		text("processPriority", "Normal");
+		text("textScale", "100");
+		text("density", "normal");
+		for (const char *key : {"hideFromCapture", "alwaysOnTop", "highContrast", "colorAssist", "hotkeyStopSingle"})
+			obs_data_set_bool(result, key, obs_data_get_bool(store_.app(), key));
 		OBSDataArrayAutoRelease channels = obs_data_get_array(store_.app(), "mixerChannels");
 		OBSDataArrayAutoRelease none = obs_data_array_create();
 		obs_data_set_array(result, "mixerChannels", channels ? channels.Get() : none.Get());
@@ -2080,6 +2090,12 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 		    !str_one_of(p, app, "audioSpeakers", {"mono", "stereo", "2.1", "4.0", "4.1", "5.1", "7.1"}, err) ||
 		    !str_one_of(p, app, "meterDecay", {"fast", "medium", "slow"}, err))
 			return false;
+		if (!str_one_of(p, app, "processPriority", {"High", "AboveNormal", "Normal", "BelowNormal", "Idle"}, err) ||
+		    !str_one_of(p, app, "textScale", {"90", "100", "115", "130"}, err) ||
+		    !str_one_of(p, app, "density", {"compact", "normal", "comfortable"}, err))
+			return false;
+		for (const char *key : {"hideFromCapture", "alwaysOnTop", "highContrast", "colorAssist", "hotkeyStopSingle"})
+			bool_field(p, app, key);
 		if (has(p, "mixerChannels")) { // [{id, name?, hidden}] — how the mixer shows a channel
 			OBSDataArrayAutoRelease in = obs_data_get_array(p, "mixerChannels");
 			OBSDataArrayAutoRelease clean = obs_data_array_create();

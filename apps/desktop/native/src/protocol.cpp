@@ -57,7 +57,8 @@ const std::vector<std::string> &commands()
 		// Phase 7: updates and crash diagnostics
 		"update.getState", "update.check", "update.download", "update.cancel", "update.apply", "diag.crashInfo", "diag.openCrashFolder", "diag.ackCrash",
 		// Phase 15: detached panel windows
-		"panel.open", "panel.close", "panel.dock", "panel.list"};
+		"panel.open", "panel.close", "panel.dock", "panel.list",
+		"window.get", "window.fullscreen", "stats.get", "encoderTest.start"};
 	return list;
 }
 
@@ -70,7 +71,7 @@ const std::vector<std::string> &events()
 		"output.stats",   "output.error",           "preview.pointer",     "preview.detached", "preview.menu", "app.closeRequested",
 		"app.shutdown", "config.changed",         "editor.state",        "source.transformChanged",
 		"audio.devicesChanged", "filter.changed", "dock.changed",  "transition.changed", "hotkey.triggered",
-		"update.state", "panel.window"};
+		"update.state", "panel.window", "window.changed", "encoderTest.result"};
 	return list;
 }
 

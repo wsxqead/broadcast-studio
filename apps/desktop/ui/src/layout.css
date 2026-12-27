@@ -1837,3 +1837,33 @@ textarea.ui-input {
   width: 120px;
   vertical-align: middle;
 }
+
+/* Statistics window (WP2 bundle 4). */
+.stats {
+  height: 100%;
+  overflow: auto;
+  padding: var(--space-3);
+}
+.stats__table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: var(--space-3);
+}
+.stats__table caption {
+  text-align: left;
+  font-weight: var(--font-weight-strong);
+  padding-bottom: var(--space-1);
+}
+.stats__table th,
+.stats__table td {
+  text-align: left;
+  padding: var(--space-0) var(--space-2) var(--space-0) 0;
+  border-bottom: var(--border-width) solid var(--color-border);
+  font-weight: var(--font-weight-regular);
+}
+.stats__table th {
+  color: var(--color-text-muted);
+}
+.stats__table td {
+  text-align: right;
+}

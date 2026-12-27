@@ -102,6 +102,8 @@ public:
 
 	// libobs graphics thread (preview display callback).
 	void draw(const View &view);
+	// Accessibility: overlay colours that stay apart with red-green colour vision deficiencies.
+	void set_color_assist(bool on) { color_assist_ = on; }
 
 	// Diagnostics: largest distance between our box corners and libobs' box
 	// transform over the items of the program scene (canvas px).
@@ -204,6 +206,7 @@ private:
 	bool snap_ = true;
 	// What snapping goes to (OBS: screen edges, center, other sources) and how near (CSS px).
 	bool snap_screen_ = true, snap_center_ = true, snap_sources_ = true;
+	std::atomic<bool> color_assist_{false}; // read on the graphics thread
 	int snap_distance_ = 10;
 	bool safe_areas_ = false, spacing_ = false; // drawn in the preview only
 	// Multi-selection: items of the same scene or group besides selected_ (they move together).

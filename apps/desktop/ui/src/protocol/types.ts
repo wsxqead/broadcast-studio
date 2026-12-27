@@ -203,6 +203,11 @@ export const COMMANDS = [
   'panel.close',
   'panel.dock',
   'panel.list',
+  // WP2 bundle 4: window options, statistics, encoder trial
+  'window.get',
+  'window.fullscreen',
+  'stats.get',
+  'encoderTest.start',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -236,6 +241,8 @@ export const EVENTS = [
   'hotkey.triggered',
   'update.state',
   'panel.window',
+  'window.changed',
+  'encoderTest.result',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
@@ -772,6 +779,8 @@ export interface EventPayloads {
   'update.state': UpdateState;
   /** A panel window opened, was moved/resized by the user, or was closed by its close button (docks the panel back). Physical screen pixels. */
   'panel.window': { panel: string; state: 'opened' | 'moved' | 'closed'; x: number; y: number; width: number; height: number };
+  'window.changed': WindowState;
+  'encoderTest.result': EncoderTestResult;
 }
 
 // ---- envelopes ----
@@ -976,7 +985,41 @@ export interface WorkspaceData {
   /** True until the UI saved the workspace once (then localStorage values are migrated). */
   fresh: boolean;
 }
+/** stats.get: what the event stream does not carry. */
+export interface ProcessStats {
+  cpuPercent: number;
+  cpuReady: boolean;
+  memoryMB: number;
+  diskFreeMB: number;
+  recordingFolder: string;
+  encodedFrames: number;
+  targetFps: number;
+}
+export interface WindowState {
+  fullscreen: boolean;
+  alwaysOnTop: boolean;
+  hideFromCapture: boolean;
+  captureExclusionSupported: boolean;
+}
+export interface EncoderTestResult {
+  aborted?: boolean;
+  width: number;
+  height: number;
+  fps: number;
+  bitrateKbps: number;
+  seconds: number;
+  results: { id: string; ok: boolean; error: string; frames: number; skippedFrames: number; laggedFrames: number; cpuPercent: number }[];
+}
 export interface AppSettings {
+  processPriority?: string;
+  textScale?: string;
+  density?: string;
+  highContrast?: boolean;
+  colorAssist?: boolean;
+  alwaysOnTop?: boolean;
+  hideFromCapture?: boolean;
+  /** Off (default): the stop-streaming shortcut needs two presses. */
+  hotkeyStopSingle?: boolean;
   language: string;
   theme: string;
   /** '' = default folder (Phase 5.4). */

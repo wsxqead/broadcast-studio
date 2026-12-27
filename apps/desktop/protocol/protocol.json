@@ -193,7 +193,11 @@
     "panel.open",
     "panel.close",
     "panel.dock",
-    "panel.list"
+    "panel.list",
+    "window.get",
+    "window.fullscreen",
+    "stats.get",
+    "encoderTest.start"
   ],
   "events": [
     "engine.ready",
@@ -224,7 +228,9 @@
     "transition.changed",
     "hotkey.triggered",
     "update.state",
-    "panel.window"
+    "panel.window",
+    "window.changed",
+    "encoderTest.result"
   ],
   "errorCodes": [
     "bad_request",
@@ -457,7 +463,15 @@
         "meterTruePeak": "bool?",
         "meterDecay": "string?",
         "mixerVertical": "bool?",
-        "mixerChannels": "array?"
+        "mixerChannels": "array?",
+        "processPriority": "string?",
+        "textScale": "string?",
+        "density": "string?",
+        "highContrast": "bool?",
+        "colorAssist": "bool?",
+        "alwaysOnTop": "bool?",
+        "hideFromCapture": "bool?",
+        "hotkeyStopSingle": "bool?"
       },
       "result": "{}",
       "notes": "config_service.cpp:1318; language in {ko,en}, theme in {dark,light}, onboarding in {pending,later,done} (Phase 14 first-run state), guideSeen bool, recordingFolder ''=default else absolute path; all optional, none required (absent keys ignored)"
@@ -1599,6 +1613,33 @@
       "params": {},
       "result": "{panels:[{panel,x,y,width,height}]}",
       "notes": "open panel windows (tests and diagnostics)"
+    },
+    "window.get": {
+      "params": {},
+      "result": "{fullscreen,alwaysOnTop,hideFromCapture,captureExclusionSupported}",
+      "notes": "window options of the main window"
+    },
+    "window.fullscreen": {
+      "params": {
+        "on": "bool?"
+      },
+      "result": "{fullscreen,alwaysOnTop,hideFromCapture,captureExclusionSupported}",
+      "notes": "toggles when \"on\" is absent; emits window.changed"
+    },
+    "stats.get": {
+      "params": {},
+      "result": "{cpuPercent,cpuReady,memoryMB,diskFreeMB,recordingFolder,encodedFrames,targetFps}",
+      "notes": "asked only while the statistics window is open; the first call has no CPU value"
+    },
+    "encoderTest.start": {
+      "params": {
+        "encoders": "array",
+        "width": "int",
+        "height": "int",
+        "bitrateKbps": "int"
+      },
+      "result": "{}",
+      "notes": "H.264 encoders only, one after another into the null output; refused on air; result in encoderTest.result"
     }
   }
 }

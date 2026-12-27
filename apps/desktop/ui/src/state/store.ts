@@ -219,6 +219,9 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
       return state; // UpdateDialog listens itself
     case 'hotkey.triggered':
       return state; // App runs the action
+    case 'window.changed':
+    case 'encoderTest.result':
+      return state; // read where shown (menu, setup wizard)
     case 'panel.window':
       return state; // App keeps the layout of detached panel windows
     case 'audio.changed':

@@ -20,7 +20,7 @@ const wchar_t *PanelWindows::kClassName = L"BroadcastStudioPanelWindow";
 
 bool PanelWindows::allowed(const std::string &panel)
 {
-	for (const char *p : {"channels", "scenes", "sources", "mixer", "controls"})
+	for (const char *p : {"channels", "scenes", "sources", "mixer", "controls", "stats"})
 		if (panel == p)
 			return true;
 	return false;

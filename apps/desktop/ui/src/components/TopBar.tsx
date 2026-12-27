@@ -1,4 +1,6 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useApp } from '../app/context';
+import type { WindowState } from '../protocol/types';
 import { PRODUCT_VERSION } from '../app/product';
 import { BrandLockup } from '../brand/BrandMark';
 import { PANEL_IDS } from '../app/dockLayout';
@@ -40,6 +42,8 @@ export function TopBar(props: {
   onDock: (id: string, visible: boolean) => void;
   onDocks: () => void;
   onHotkeys: () => void;
+  onStats: () => void;
+  onDockBack: (id: string) => void;
   onProjector: () => void;
   onCustomOutput: () => void;
   onInstances: () => void;
@@ -67,6 +71,13 @@ export function TopBar(props: {
   const panelShown = (p: (typeof PANEL_IDS)[number]) => !layout.hidden.includes(p);
   const [open, setOpen] = useState<string | null>(null);
   const setter = (name: string) => (o: boolean) => setOpen(o ? name : null);
+  const { bridge } = useApp();
+  const [win, setWin] = useState<WindowState | null>(null);
+  useEffect(() => bridge.on('window.changed', setWin), [bridge]);
+  // Read when the menu opens: the settings dialog can change these too.
+  useEffect(() => {
+    if (open === 'view') void bridge.request<WindowState>('window.get').then(setWin).catch(() => undefined);
+  }, [open, bridge]);
   return (
     <header className="topbar">
       <span className="topbar__brand">
@@ -122,7 +133,15 @@ export function TopBar(props: {
               onSelect: () => w.id !== props.activeWorkspaceId && props.onWorkspace(w.id),
             })),
             { label: t('dock.workspaces.manage'), onSelect: props.onWorkspaces, separator: props.workspaces.length === 0 },
+            { label: t('b4.menu.stats'), separator: true, onSelect: props.onStats },
+            { label: t('b4.menu.fullscreen'), checked: !!win?.fullscreen, onSelect: () => void bridge.request('window.fullscreen').catch(() => undefined) },
+            {
+              label: t('b4.menu.onTop'),
+              checked: !!win?.alwaysOnTop,
+              onSelect: () => void bridge.request('settings.set', { alwaysOnTop: !win?.alwaysOnTop }).catch(() => undefined),
+            },
             { label: t('menu.docks'), separator: true, onSelect: props.onDocks },
+            ...props.docks.filter((d) => d.floating && d.visible).map((d) => ({ label: t('b4.menu.dockBack', { name: d.name }), onSelect: () => props.onDockBack(d.id) })),
             ...props.docks.map((d) => ({ label: d.name, checked: d.visible, onSelect: () => props.onDock(d.id, !d.visible) })),
             { label: t('menu.theme.dark'), checked: props.theme === 'dark', separator: true, onSelect: () => props.onTheme('dark') },
             { label: t('menu.theme.light'), checked: props.theme === 'light', onSelect: () => props.onTheme('light') },

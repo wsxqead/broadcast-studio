@@ -49,7 +49,10 @@ std::string narrow(const std::wstring &w)
 
 DesktopApp::DesktopApp(AppOptions options) : options_(std::move(options)), queue_(GetCurrentThreadId()) {}
 
-DesktopApp::~DesktopApp() = default;
+DesktopApp::~DesktopApp()
+{
+	os_cpu_usage_info_destroy(cpu_info_);
+}
 
 bool DesktopApp::create()
 {
@@ -97,7 +100,7 @@ bool DesktopApp::create()
 	env.dev_build = dev_build;
 	// Phase 14: the development template (Local A/B/C) only for automated/own-folder runs or when asked for.
 	// A named instance is a normal user's instance although it has its own settings folder.
-	env.dev_template = !options_.first_run &&
+	env.dev_template = !options_.first_run && !options_.portable &&
 			   ((options_.instance_name.empty() && !options_.settings_dir.empty()) || options_.dev_template);
 	settings_root_ = env.root;
 	config_ = std::make_unique<ConfigService>(env, [this](const char *event, obs_data_t *data) { emit(event, data); });
@@ -141,7 +144,14 @@ bool DesktopApp::create()
 				return true;
 			// Phase 5.5: a key the editor did not use may be a keyboard shortcut.
 			// A held key edits again and again (nudging) but runs a shortcut once.
-			return !preview_.key_repeat() && hotkeys_.on_preview_key(static_cast<UINT>(vk), shift, ctrl, alt);
+			if (preview_.key_repeat())
+				return false;
+			if (hotkeys_.on_preview_key(static_cast<UINT>(vk), shift, ctrl, alt))
+				return true;
+			if (vk != VK_F11 || shift || ctrl || alt)
+				return false;
+			set_fullscreen(!fullscreen_.active());
+			return true;
 		});
 
 	// Phase 5.5: keyboard shortcuts (global ones only when the user turned them on).
@@ -208,6 +218,7 @@ bool DesktopApp::create()
 
 	ShowWindow(hwnd_, restore_window_placement() ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
 	UpdateWindow(hwnd_);
+	apply_window_options();
 	layout();
 	SetTimer(hwnd_, kTimerTick, 100, nullptr);
 	SetTimer(hwnd_, kTimerLevels, 50, nullptr);
@@ -708,12 +719,21 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		ok = true;
 	} else if (req.cmd.rfind("panel.", 0) == 0) {
 		ok = handle_panel_command(req, result, err, panel);
+	} else if (req.cmd.rfind("window.", 0) == 0) {
+		ok = handle_window_command(req, result, err);
+	} else if (req.cmd == "stats.get") {
+		result = process_stats();
+		ok = true;
+	} else if (req.cmd == "encoderTest.start") {
+		ok = handle_encoder_test(req, result, err);
 	} else if (DockHost::owns(req.cmd)) {
 		ok = docks_.handle(req, result, err, web_.rasterization_scale());
 	} else if (req.cmd == "hotkey.get" || req.cmd == "hotkey.set") {
 		ok = handle_hotkey_command(req, result, err);
 	} else if (ConfigService::is_config_command(req.cmd) && config_) {
 		ok = config_->handle(req, result, err);
+		if (ok && req.cmd == "settings.set")
+			apply_window_options();
 		if (ok && req.cmd == "workspace.switch") {
 			OBSDataArrayAutoRelease defs = config_->workspace_docks();
 			docks_.load(defs); // the other workspace's docks
@@ -1293,7 +1313,7 @@ void DesktopApp::request_close(bool forced)
 
 void DesktopApp::update_tray()
 {
-	const bool wanted = config_ && config_->app_flag("trayEnabled") && !shutting_down_;
+	const bool wanted = config_ && (config_->app_flag("trayEnabled") || options_.startup.minimize_to_tray) && !shutting_down_;
 	if (wanted == tray_.added()) {
 		// nothing to change
 	} else if (wanted) {
@@ -1314,7 +1334,7 @@ void DesktopApp::update_tray()
 	}
 	if (!tray_start_done_ && web_ready_ && config_) {
 		tray_start_done_ = true;
-		if (tray_.added() && config_->app_flag("trayStart"))
+		if (tray_.added() && (config_->app_flag("trayStart") || options_.startup.minimize_to_tray))
 			show_main_window(false);
 	}
 }
@@ -1462,6 +1482,8 @@ void DesktopApp::save_window_placement()
 	WINDOWPLACEMENT wp = {sizeof(wp)};
 	if (!config_ || !GetWindowPlacement(hwnd_, &wp))
 		return;
+	if (fullscreen_.active()) // remember the window, not the covered monitor
+		wp = fullscreen_.restore_placement();
 	const bool maximized = wp.showCmd == SW_SHOWMAXIMIZED || (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED));
 	config_->set_window_placement(wp.rcNormalPosition, maximized);
 }
@@ -1518,6 +1540,7 @@ void DesktopApp::finish_shutdown()
 		config_.reset();
 	}
 	long leaks = 0;
+	encoder_test_.abort(); // its encoders must be gone before libobs shuts down
 	if (engine_) {
 		if (frontend_)
 			frontend_->closing();
@@ -1604,6 +1627,17 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 			return 0;
 		if (wparam == kTimerTick) {
 			engine_->tick_100ms();
+			if (encoder_test_.active()) {
+				// A broadcast or recording that starts meanwhile has priority over the trial.
+				if (shutting_down_ || !engine_->active_outputs().empty() || engine_->recording_active()) {
+					encoder_test_.abort();
+					OBSDataAutoRelease d = obs_data_create();
+					obs_data_set_bool(d, "aborted", true);
+					emit("encoderTest.result", d);
+				} else {
+					encoder_test_.tick();
+				}
+			}
 			if (!options_.update_e2e.empty())
 				update_e2e_tick();
 			if (options_.exit_after_ms > 0 && ready_at_ms_ &&
@@ -1617,6 +1651,7 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 			engine_->tick_1s();
 			update_sleep_block();
 			update_tray();
+			run_startup_request();
 			if (config_)
 				config_->tick_1s();
 			if (shutting_down_ && !finished_)
@@ -1625,7 +1660,8 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		return 0;
 	case WM_SIZE:
 		layout();
-		if (wparam == SIZE_MINIMIZED && tray_.added() && config_ && config_->app_flag("trayMinimize"))
+		if (wparam == SIZE_MINIMIZED && tray_.added() && config_ &&
+		    (config_->app_flag("trayMinimize") || options_.startup.minimize_to_tray))
 			ShowWindow(hwnd_, SW_HIDE);
 		return 0;
 	case kTrayMessage:
@@ -1968,5 +2004,194 @@ bool DesktopApp::projector_command(const protocol::Request &req, OBSDataAutoRele
 	}
 	obs_data_set_array(result, "monitors", list);
 	obs_data_set_int(result, "open", static_cast<long long>(projectors_.count()));
+	return true;
+}
+
+// ---- WP2 bundle 4: window options, statistics, start-up requests ----
+
+void DesktopApp::apply_window_options()
+{
+	if (!config_ || !hwnd_)
+		return;
+	const std::string priority = config_->app_text("processPriority");
+	window_options::set_priority(priority.empty() ? "Normal" : priority);
+	window_options::set_hidden_from_capture(config_->app_flag("hideFromCapture"));
+	const bool topmost = config_->app_flag("alwaysOnTop") || options_.startup.always_on_top;
+	if (topmost != topmost_) {
+		topmost_ = topmost;
+		window_options::set_topmost(hwnd_, topmost);
+	}
+	if (engine_ && engine_->ready())
+		engine_->editor().set_color_assist(config_->app_flag("colorAssist"));
+}
+
+OBSDataAutoRelease DesktopApp::window_state()
+{
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_bool(d, "fullscreen", fullscreen_.active());
+	obs_data_set_bool(d, "alwaysOnTop", topmost_);
+	obs_data_set_bool(d, "hideFromCapture", window_options::hidden_from_capture());
+	obs_data_set_bool(d, "captureExclusionSupported", window_options::capture_exclusion_supported());
+	return d;
+}
+
+void DesktopApp::set_fullscreen(bool on)
+{
+	if (shutting_down_ || on == fullscreen_.active())
+		return;
+	fullscreen_.set(hwnd_, on);
+	host_log::info("fullscreen interface: %s", fullscreen_.active() ? "on" : "off");
+	OBSDataAutoRelease d = window_state();
+	emit("window.changed", d);
+}
+
+bool DesktopApp::handle_window_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (req.cmd == "window.fullscreen") {
+		bool on = !fullscreen_.active();
+		if (obs_data_has_user_value(req.params, "on") && !protocol::get_bool(req.params, "on", on, err))
+			return false;
+		set_fullscreen(on);
+	}
+	result = window_state();
+	return true;
+}
+
+// Only what the event stream does not already carry, and only while somebody asks (the statistics window).
+OBSDataAutoRelease DesktopApp::process_stats()
+{
+	OBSDataAutoRelease d = obs_data_create();
+	const bool first = !cpu_info_;
+	if (first)
+		cpu_info_ = os_cpu_usage_info_start();
+	// The first query has no interval behind it: reported as not ready.
+	obs_data_set_double(d, "cpuPercent", first ? 0.0 : os_cpu_usage_info_query(cpu_info_));
+	obs_data_set_bool(d, "cpuReady", !first);
+	obs_data_set_double(d, "memoryMB", static_cast<double>(os_get_proc_resident_size()) / (1024.0 * 1024.0));
+	const std::string folder = engine_ && engine_->ready() ? engine_->recording_folder() : options_.recordings_dir;
+	const uint64_t free = os_get_free_disk_space(folder.c_str());
+	obs_data_set_double(d, "diskFreeMB", static_cast<double>(free) / (1024.0 * 1024.0));
+	obs_data_set_string(d, "recordingFolder", folder.c_str());
+	video_t *video = engine_ && engine_->ready() ? obs_get_video() : nullptr;
+	obs_data_set_int(d, "encodedFrames", video ? video_output_get_total_frames(video) : 0);
+	obs_video_info ovi = {};
+	obs_data_set_double(d, "targetFps",
+			    video && obs_get_video_info(&ovi) && ovi.fps_den ? static_cast<double>(ovi.fps_num) / ovi.fps_den : 0.0);
+	return d;
+}
+
+// Command-line requests run once, after the engine is ready and the UI had time to load.
+void DesktopApp::run_startup_request()
+{
+	if (startup_done_ || shutting_down_ || !engine_ || !engine_->ready() || !config_ || !ready_at_ms_ ||
+	    GetTickCount64() - ready_at_ms_ < 1500)
+		return;
+	startup_done_ = true;
+	engine_->editor().set_color_assist(config_->app_flag("colorAssist"));
+	const StartupRequest &s = options_.startup;
+	if (!s.any_action())
+		return;
+	const auto run = [this](const char *cmd, obs_data_t *params, OBSDataAutoRelease &result) {
+		protocol::Error err;
+		const bool ok = outside_command(cmd, params, result, err);
+		host_log::info("startup: %s %s%s%s", cmd, ok ? "ok" : "failed", ok ? "" : ": ", ok ? "" : err.message.c_str());
+		return ok;
+	};
+	const auto act = [&run](const char *cmd) {
+		OBSDataAutoRelease params = obs_data_create(), result;
+		run(cmd, params, result);
+	};
+	if (!s.profile.empty()) {
+		protocol::Request req;
+		req.cmd = "config.list";
+		req.params = obs_data_create();
+		OBSDataAutoRelease result;
+		protocol::Error err;
+		std::string id;
+		if (config_->handle(req, result, err)) {
+			OBSDataAutoRelease items = obs_data_get_obj(result, "items");
+			OBSDataArrayAutoRelease profiles = obs_data_get_array(items, "profile");
+			for (size_t i = 0; profiles && i < obs_data_array_count(profiles); ++i) {
+				OBSDataAutoRelease one = obs_data_array_item(profiles, i);
+				if (s.profile == obs_data_get_string(one, "name"))
+					id = obs_data_get_string(one, "id");
+			}
+		}
+		if (id.empty()) {
+			host_log::error("startup: no profile with the requested name");
+		} else {
+			protocol::Request apply;
+			apply.cmd = "profile.apply";
+			apply.params = obs_data_create();
+			obs_data_set_string(apply.params, "id", id.c_str());
+			OBSDataAutoRelease applied;
+			protocol::Error e;
+			const bool ok = config_->handle(apply, applied, e);
+			host_log::info("startup: profile.apply %s", ok ? "ok" : e.message.c_str());
+		}
+	}
+	if (s.studio) {
+		OBSDataAutoRelease params = obs_data_create(), result;
+		obs_data_set_bool(params, "enabled", true);
+		run("studio.set", params, result);
+	}
+	if (!s.scene.empty()) {
+		OBSDataAutoRelease none = obs_data_create(), state;
+		std::string id;
+		if (run("engine.getState", none, state)) {
+			OBSDataAutoRelease scenes = obs_data_get_obj(state, "scenes");
+			OBSDataArrayAutoRelease list = obs_data_get_array(scenes, "scenes");
+			for (size_t i = 0; list && i < obs_data_array_count(list); ++i) {
+				OBSDataAutoRelease one = obs_data_array_item(list, i);
+				if (s.scene == obs_data_get_string(one, "name"))
+					id = obs_data_get_string(one, "id");
+			}
+		}
+		if (id.empty()) {
+			host_log::error("startup: no scene with the requested name");
+		} else {
+			OBSDataAutoRelease params = obs_data_create(), result;
+			obs_data_set_string(params, "sceneId", id.c_str());
+			run("scene.select", params, result);
+		}
+	}
+	// Outputs last, on the chosen profile and scene. Asked for on the command line: no confirmation (as OBS).
+	if (s.replay)
+		act("replay.start");
+	if (s.record)
+		act("recording.start");
+	if (s.stream)
+		act("output.startAll");
+	if (s.virtual_camera)
+		act("virtualcam.start");
+}
+
+bool DesktopApp::handle_encoder_test(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (!engine_ || !engine_->ready()) {
+		err = {"not_ready", "engine is starting"};
+		return false;
+	}
+	if (!engine_->active_outputs().empty() || engine_->recording_active()) {
+		err = {"rejected", "on_air|"};
+		return false;
+	}
+	int64_t width = 0, height = 0, bitrate = 0;
+	if (!protocol::get_int(req.params, "width", width, err) || !protocol::get_int(req.params, "height", height, err) ||
+	    !protocol::get_int(req.params, "bitrateKbps", bitrate, err))
+		return false;
+	OBSDataArrayAutoRelease list = obs_data_get_array(req.params, "encoders");
+	std::vector<std::string> ids;
+	for (size_t i = 0; list && i < obs_data_array_count(list) && i < 16; ++i) {
+		OBSDataAutoRelease one = obs_data_array_item(list, i);
+		ids.emplace_back(obs_data_get_string(one, "id"));
+	}
+	std::string error;
+	const auto done = [this](obs_data_t *data) { emit("encoderTest.result", data); };
+	if (!encoder_test_.start(ids, static_cast<int>(width), static_cast<int>(height), static_cast<int>(bitrate), done, error)) {
+		err = {"rejected", error};
+		return false;
+	}
+	result = obs_data_create();
 	return true;
 }

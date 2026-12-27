@@ -1,0 +1,99 @@
+/* Text size, density, contrast and colour assist (WP2 bundle 4). Only token
+   overrides; loaded after tokens.css. Set by app/appearance.ts on <html>. */
+
+[data-density='compact'] {
+  --space-1: 3px;
+  --space-2: 6px;
+  --space-3: 9px;
+  --space-4: 12px;
+  --size-control: 24px;
+  --size-row: 25px;
+}
+[data-density='comfortable'] {
+  --space-1: 6px;
+  --space-2: 10px;
+  --space-3: 15px;
+  --space-4: 20px;
+  --size-control: 34px;
+  --size-row: 36px;
+}
+
+[data-text='90'] {
+  --font-size-xs: 10px;
+  --font-size-sm: 11px;
+  --font-size-md: 12px;
+  --font-size-lg: 13px;
+}
+[data-text='115'] {
+  --font-size-xs: 13px;
+  --font-size-sm: 14px;
+  --font-size-md: 15px;
+  --font-size-lg: 16px;
+  --size-topbar: 40px;
+  --size-statusbar: 30px;
+  --size-control-sm: 26px;
+  --size-dock-header: 34px;
+}
+[data-text='130'] {
+  --font-size-xs: 14px;
+  --font-size-sm: 16px;
+  --font-size-md: 17px;
+  --font-size-lg: 18px;
+  --size-topbar: 46px;
+  --size-statusbar: 34px;
+  --size-control-sm: 30px;
+  --size-dock-header: 38px;
+}
+
+[data-theme='dark'][data-contrast='high'] {
+  --color-bg: #000000;
+  --color-surface: #07090d;
+  --color-surface-2: #10141b;
+  --color-surface-3: #1c232e;
+  --color-border: #6b778c;
+  --color-border-strong: #aab4c6;
+  --color-text: #ffffff;
+  --color-text-muted: #d3dae6;
+  --color-text-disabled: #98a3b6;
+  --color-focus: #ffe14d;
+}
+[data-theme='light'][data-contrast='high'] {
+  --color-bg: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-2: #f0f2f6;
+  --color-surface-3: #e0e4ec;
+  --color-border: #5b667a;
+  --color-border-strong: #2b3240;
+  --color-text: #000000;
+  --color-text-muted: #222a37;
+  --color-text-disabled: #5b667a;
+  --color-focus: #000000;
+}
+
+/* Colour assist: blue / yellow / orange instead of green / amber / red. */
+[data-theme='dark'][data-cvd='on'] {
+  --color-success: #56b4ff;
+  --color-success-fill: #1c5fb8;
+  --color-warning: #ffe14d;
+  --color-danger: #ff9a42;
+  --color-danger-fill: #b04d00;
+  --color-live: #ff9a42;
+  --color-live-fill: #b04d00;
+  --color-reconnect: #e8a5ff;
+  --color-meter-low: #56b4ff;
+  --color-meter-mid: #ffe14d;
+  --color-meter-high: #ff7a1a;
+}
+[data-theme='light'][data-cvd='on'] {
+  --color-success: #1257b0;
+  --color-success-fill: #1257b0;
+  --color-warning: #765c00;
+  --color-danger: #a34700;
+  --color-danger-fill: #a34700;
+  --color-live: #a34700;
+  --color-live-fill: #a34700;
+  --color-reconnect: #7a2fa0;
+  --color-meter-low: #1257b0;
+  --color-meter-mid: #b89300;
+  --color-meter-high: #d35c00;
+}

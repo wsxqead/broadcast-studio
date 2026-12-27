@@ -53,6 +53,38 @@ def children(h):
     return [c for c in out if c["class"].startswith("BroadcastStudio")]
 
 
+def on_screen_difference(h):
+    """Compares screen pixels in the middle of the window with the window's own picture. Nothing is stored."""
+    g = ctypes.windll.gdi32
+    for fn in (u.GetDC, u.GetWindowDC):
+        fn.restype = wt.HANDLE
+    g.CreateCompatibleDC.restype = g.CreateCompatibleBitmap.restype = g.SelectObject.restype = wt.HANDLE
+    g.GetPixel.restype = wt.DWORD
+    g.GetPixel.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_int]
+    g.CreateCompatibleDC.argtypes = [wt.HANDLE]
+    g.CreateCompatibleBitmap.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_int]
+    g.SelectObject.argtypes = [wt.HANDLE, wt.HANDLE]
+    g.DeleteObject.argtypes = g.DeleteDC.argtypes = [wt.HANDLE]
+    u.PrintWindow.argtypes = [wt.HWND, wt.HANDLE, wt.UINT]
+    u.ReleaseDC.argtypes = [wt.HWND, wt.HANDLE]
+    x, y, w, hh = rect(h)
+    screen = u.GetDC(None)
+    mdc = g.CreateCompatibleDC(screen)
+    bmp = g.CreateCompatibleBitmap(screen, w, hh)
+    old = g.SelectObject(mdc, bmp)
+    u.PrintWindow(h, mdc, 2)
+    points = [(w * i // 20, hh * j // 20) for i in range(3, 18) for j in range(3, 18)]
+    differ = 0
+    for px, py in points:
+        a, b = g.GetPixel(mdc, px, py), g.GetPixel(screen, x + px, y + py)
+        differ += any(abs(((a >> s) & 255) - ((b >> s) & 255)) > 24 for s in (0, 8, 16))
+    g.SelectObject(mdc, old)
+    g.DeleteObject(bmp)
+    g.DeleteDC(mdc)
+    u.ReleaseDC(None, screen)
+    return differ / len(points)
+
+
 def main():
     pid, cmd, args = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
     if cmd == "list":
@@ -91,6 +123,28 @@ def main():
         u.ShowWindow(h, 9)
     elif cmd == "shot":
         capture(h, args[1])
+    elif cmd == "state":  # topmost, frame, capture affinity, process priority, monitor rectangle
+        affinity = wt.DWORD(0)
+        u.GetWindowDisplayAffinity(h, ctypes.byref(affinity))
+        k = ctypes.windll.kernel32
+        k.OpenProcess.restype = wt.HANDLE
+        process = k.OpenProcess(0x1000, False, pid)
+        priority = k.GetPriorityClass(wt.HANDLE(process))
+        k.CloseHandle(wt.HANDLE(process))
+
+        class MI(ctypes.Structure):
+            _fields_ = [("size", wt.DWORD), ("monitor", wt.RECT), ("work", wt.RECT), ("flags", wt.DWORD)]
+        mi = MI(ctypes.sizeof(MI))
+        u.MonitorFromWindow.restype = wt.HANDLE
+        u.GetMonitorInfoW(wt.HANDLE(u.MonitorFromWindow(h, 2)), ctypes.byref(mi))
+        m = mi.monitor
+        print(json.dumps({"topmost": bool(u.GetWindowLongW(h, -20) & 0x8), "caption": (u.GetWindowLongW(h, -16) & 0xC00000) == 0xC00000,
+                          "affinity": affinity.value, "priority": priority, "rect": rect(h), "visible": bool(u.IsWindowVisible(h)),
+                          "monitor": [m.left, m.top, m.right - m.left, m.bottom - m.top]}))
+        return
+    elif cmd == "oncapture":  # does the screen show this window? Share of sampled points that differ from the window itself
+        print(json.dumps(on_screen_difference(h)))
+        return
     else:
         sys.exit("unknown command")
     print(json.dumps(rect(h)))
