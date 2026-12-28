@@ -58,7 +58,7 @@ try {
   const scenes = (await b.req('scene.list')).scenes.map((s) => s.name);
   check('the copy has the scenes of the default', scenes.includes('from-default'), scenes.join(','));
   check('its own key scope', json(`${bDir}/app.json`).credentialScope !== json(`${data}/settings/app.json`).credentialScope);
-  check('the installer can see a named instance', mutexExists('Local\\BroadcastStudioDesktopDev-Running'));
+  check('the installer can see a named instance', mutexExists('Local\\OnframeDesktopDev-Running'));
   const hk = await b.req('hotkey.get');
   check('a global shortcut in use is reported', hk.results[0]?.status === 'taken', JSON.stringify(hk.results));
   await b.req('scene.create', { name: 'only-b' });
@@ -94,7 +94,7 @@ try {
   check('the second instance exits while live', (await b.quit()) === 0);
   check('the first keeps streaming', await growing(9997));
   check('the first keeps recording', (await outputs(a)).recording.state === 'Streaming');
-  check('the installer mutex of named instances is gone', !mutexExists('Local\\BroadcastStudioDesktopDev-Running'));
+  check('the installer mutex of named instances is gone', !mutexExists('Local\\OnframeDesktopDev-Running'));
   await a.req('output.stop', { id: aOut.id });
   await a.req('recording.stop');
 

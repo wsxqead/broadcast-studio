@@ -2,9 +2,13 @@
 // Generated from apps/desktop/product.json by CMake. Do not edit.
 namespace product {
 inline constexpr wchar_t kNameW[] = L"@BS_PRODUCT_NAME@";
-// User-visible product name (window title, message boxes). kNameW stays the internal development name
-// (data folders, credential names, logs) until a separate decision (D-87, D-92).
+// kNameW names data folders, credentials and logs; kDisplayNameW is what the user reads (D-127).
 inline constexpr wchar_t kDisplayNameW[] = L"@BS_DISPLAY_NAME@";
+// The development name, for the one-time copy of its settings (name_migration.hpp).
+inline constexpr wchar_t kPreviousNameW[] = L"@BS_PREVIOUS_NAME@";
+// Single-instance mutex; the installer is given the same name. Development and release builds do not share it.
+inline constexpr wchar_t kMutexW[] = L"Local\\@BS_MUTEX_BASE@";
+inline constexpr wchar_t kRunningMutexW[] = L"Local\\@BS_MUTEX_BASE@-Running";
 inline constexpr wchar_t kVersionW[] = L"@BS_PRODUCT_VERSION@";
 inline constexpr char kId[] = "@BS_PRODUCT_ID@";
 inline constexpr char kChannel[] = "@BS_PRODUCT_CHANNEL@";

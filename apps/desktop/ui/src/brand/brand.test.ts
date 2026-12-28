@@ -10,9 +10,9 @@ describe('brand (D-92)', () => {
   it('brand colours are the confirmed ones', () => {
     expect(BRAND_COLOR).toEqual({ dark: '#4A67FF', light: '#2845F5' });
   });
-  it('internal identifiers are unchanged (data/credential/install names)', () => {
-    expect(product.name).toBe('Broadcast Studio');
-    expect(product.id).toBe('broadcast-studio');
-    expect(product.installDirName).toBe('Broadcast Studio');
+  it('identifiers are the product name (D-127)', () => {
+    expect(product.name).toBe('Onframe');
+    expect(product.id).toBe('onframe');
+    expect(product.installDirName).toBe('Onframe');
   });
 });

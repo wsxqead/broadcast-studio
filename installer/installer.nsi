@@ -52,7 +52,9 @@ OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\${INSTALL_DIR_NAME}"
 BrandingText "${PRODUCT_NAME} ${PRODUCT_VERSION}"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_ID}"
-!define APP_MUTEX "Local\BroadcastStudioDesktopDev"
+!ifndef APP_MUTEX
+  !error "APP_MUTEX is passed by scripts/release/build-package.py"
+!endif
 !define APP_EXE "runtime\bin\64bit\broadcast-studio-desktop.exe"
 
 Var Updating

@@ -83,6 +83,40 @@ std::vector<Entry> list_mine()
 	return out;
 }
 
+int copy_scope(const std::string &from_prefix, const std::string &to_prefix, const std::string &scope)
+{
+	if (scope.empty())
+		return 0;
+	const std::string below = from_prefix + "/" + scope + "/";
+	DWORD count = 0;
+	PCREDENTIALW *creds = nullptr;
+	if (!CredEnumerateW(wide(below + "*").c_str(), 0, &count, &creds))
+		return 0;
+	int copied = 0;
+	for (DWORD i = 0; i < count; ++i) {
+		if (creds[i]->Type != CRED_TYPE_GENERIC)
+			continue;
+		const std::string from = narrow(creds[i]->TargetName);
+		if (from.rfind(below, 0) != 0)
+			continue;
+		std::wstring to = wide(to_prefix + from.substr(from_prefix.size()));
+		PCREDENTIALW there = nullptr;
+		if (CredReadW(to.c_str(), CRED_TYPE_GENERIC, 0, &there)) {
+			CredFree(there);
+			continue;
+		}
+		CREDENTIALW copy = *creds[i];
+		copy.TargetName = to.data();
+		if (CredWriteW(&copy, 0))
+			++copied;
+	}
+	for (DWORD i = 0; i < count; ++i)
+		if (creds[i]->CredentialBlob)
+			SecureZeroMemory(creds[i]->CredentialBlob, creds[i]->CredentialBlobSize);
+	CredFree(creds);
+	return copied;
+}
+
 int purge_scope(const std::string &scope)
 {
 	if (scope.empty())

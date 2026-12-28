@@ -36,6 +36,9 @@ std::vector<Entry> list_mine();
 // Returns the number deleted.
 int purge_scope(const std::string &scope);
 std::string target_of(const std::string &preset_id); // UTF-8 target name (not secret), for logs
+// Copies the credentials of one scope from another prefix (the old program name). An existing target is kept.
+// Returns the number copied. The values stay inside this function.
+int copy_scope(const std::string &from_prefix, const std::string &to_prefix, const std::string &scope);
 
 int self_test(); // writes, reads and deletes one test credential
 

@@ -13,6 +13,7 @@
 #include "desktop_app.hpp"
 #include "host_log.hpp"
 #include "instances.hpp"
+#include "name_migration.hpp"
 #include "item_transform.hpp"
 #include "obs_import.hpp"
 #include "product.hpp"
@@ -281,7 +282,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	// The default instance's mutex (computed before a named instance moves the folders).
 	// One instance at a time per data set; a development build started with --data-dir keeps everything in that
 	// folder, so each folder gets its own names. A --settings-dir that points elsewhere breaks that separation.
-	std::wstring base_mutex = L"Local\\BroadcastStudioDesktopDev";
+	std::wstring base_mutex = product::kMutexW;
 	if (!separate_data.empty() && opt.settings_dir == (separate_data / "settings").wstring() && dev_build_product &&
 	    !trusted_keys::kReleaseBuild) {
 		std::error_code path_ec;
@@ -293,6 +294,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		CharLowerBuffW(key.data(), static_cast<DWORD>(key.size())); // Windows paths ignore case
 		base_mutex += L"-" + std::to_wstring(std::hash<std::wstring>{}(key));
 	}
+	const bool default_places = opt.settings_dir.empty() && separate_data.empty() && !opt.portable;
 	// The settings folder in use (the same default as DesktopApp) and the folder that holds the named instances.
 	fs::path settings_now = opt.settings_dir;
 	if (settings_now.empty()) {
@@ -371,6 +373,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		failures += hotkeys::self_test();        // shortcut validation (Phase 5.5)
 		failures += SceneSwitcher::self_test();  // window title rules (WP2)
 		failures += instances::self_test();      // instance names (WP2)
+		failures += name_migration::self_test(fs::temp_directory_path() / L"bs-migrate-selftest");
 		failures += obs_import::self_test();     // OBS settings conversion (Phase 6.2)
 		failures += update_crypto::self_test();  // CNG sign/verify (Phase 7)
 		failures += url_redact::self_test();     // widget URL secret masking (Phase 8, O-16)
@@ -441,6 +444,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		return 2;
 	}
 
+	// The first start under the product name brings along what was stored under the development name (D-127).
+	// Before the lock below, which creates the settings folder.
+	if (default_places) {
+		const std::wstring suffix = dev_build_product ? L" (dev)" : L"";
+		name_migration::Names names;
+		names.new_base = settings_base;
+		names.old_base = settings_base.parent_path() / (product::kPreviousNameW + suffix);
+		if (installed) {
+			names.new_local = data_base;
+			names.old_local = data_base.parent_path() / (product::kPreviousNameW + suffix);
+		}
+		names.old_prefix = utf8(product::kPreviousNameW + suffix);
+		names.new_prefix = utf8(product::kNameW + suffix);
+		name_migration::run(names);
+	}
+
 	// Whatever the mutex names are, two processes never write the same settings folder: a lock file held open.
 	fs::create_directories(settings_now, ec);
 	HANDLE settings_lock = CreateFileW((settings_now / L".in-use").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
@@ -454,6 +473,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		CloseHandle(mutex);
 		return 2;
 	}
+	name_migration::backup_on_version_change(settings_now, utf8(product::kVersionW));
 	// Lets the installer see that a named instance is running (the default one holds the fixed name).
 	HANDLE running_mutex = instance.empty() ? nullptr : CreateMutexW(nullptr, FALSE, instances::kRunningMutex);
 

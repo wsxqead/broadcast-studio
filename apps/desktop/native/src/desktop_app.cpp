@@ -104,6 +104,12 @@ bool DesktopApp::create()
 	// A named instance is a normal user's instance although it has its own settings folder.
 	env.dev_template = !options_.first_run && !options_.portable &&
 			   ((options_.instance_name.empty() && !options_.settings_dir.empty()) || options_.dev_template);
+	// The template shows test files, which an installed copy does not carry.
+	std::error_code asset_ec;
+	env.dev_template = env.dev_template &&
+			   std::filesystem::exists(std::filesystem::path(std::u8string(env.assets_dir.begin(), env.assets_dir.end())) /
+							   "test-pattern.png",
+						   asset_ec);
 	settings_root_ = env.root;
 	config_ = std::make_unique<ConfigService>(env, [this](const char *event, obs_data_t *data) { emit(event, data); });
 	config_->load();

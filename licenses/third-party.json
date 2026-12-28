@@ -5,7 +5,8 @@
     "qt": "obs-deps-qt6 licenses/qt6 folder",
     "cef": "CEF binary distribution 7871",
     "obs": "OBS Studio source tree, tag 33.0.3",
-    "webview2": "Microsoft.Web.WebView2 NuGet package 1.0.4370.26"
+    "webview2": "Microsoft.Web.WebView2 NuGet package 1.0.4370.26",
+    "nsis": "NSIS 3.11 portable folder"
   },
   "components": [
     {"id": "app", "name": "This program (host, UI, engine layer)", "version": "see product.json", "spdx": "UNDECIDED", "status": "unverified", "patterns": ["bin/64bit/broadcast-studio-desktop.exe"], "url": "", "note": "License of the program itself is the owner's decision (L-1). It links GPL components (OBS, x264, FFmpeg GPL build), so distribution terms depend on that decision."},
@@ -24,6 +25,7 @@
     {"id": "python-embed", "name": "Python embeddable package (for .py scripts; includes OpenSSL, SQLite, libffi and others)", "version": "3.12.10", "spdx": "PSF-2.0 (plus the licenses inside its LICENSE.txt)", "status": "unverified", "patterns": ["data/python-embed/**"], "licenseFiles": [], "url": "https://www.python.org/", "note": "Its own LICENSE.txt ships in the same folder."},
     {"id": "onframe-virtualcam", "name": "Onframe virtual camera filter (built from the OBS win-dshow virtual camera sources)", "version": "33.0.3", "spdx": "GPL-2.0-or-later", "status": "unverified", "patterns": ["data/onframe-virtualcam/**"], "licenseFiles": ["obs:COPYING"], "url": "https://github.com/obsproject/obs-studio"},
     {"id": "obs-scripting", "name": "OBS scripting modules (obspython, obslua)", "version": "33.0.3", "spdx": "GPL-2.0-or-later", "status": "unverified", "patterns": ["data/obs-scripting/**", "bin/64bit/obs-scripting.dll"], "licenseFiles": ["obs:COPYING"], "url": "https://github.com/obsproject/obs-studio"},
+    {"id": "nsis", "name": "NSIS (the installer and uninstaller programs)", "version": "3.11", "spdx": "Zlib (plus the licenses of its compression modules)", "status": "file-verified", "patterns": [], "licenseFiles": ["nsis:COPYING"], "url": "https://nsis.sourceforge.io/License"},
     {"id": "msvc-crt", "name": "Microsoft Visual C++ runtime (app-local copy)", "version": "14.44", "spdx": "Microsoft redistributable terms", "status": "unverified", "patterns": ["bin/64bit/vcruntime140*.dll", "bin/64bit/vccorlib140.dll", "bin/64bit/msvcp140*.dll", "bin/64bit/concrt140.dll"], "licenseFiles": [], "url": "https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files", "note": "Redistributable files listed in the Visual Studio redistribution terms; not reviewed by a lawyer."}
   ]
 }

@@ -183,7 +183,7 @@ bool UpdateService::http_get(const std::string &url, std::vector<unsigned char> 
 		return false;
 	}
 	Handle session;
-	session.h = WinHttpOpen(L"BroadcastStudioUpdater/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+	session.h = WinHttpOpen(L"OnframeUpdater/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
 	if (!session.h) {
 		err = "network";
 		return false;

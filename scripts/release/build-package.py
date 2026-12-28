@@ -48,7 +48,9 @@ if not args.reuse_package:
         if dp == src_rt and "config" in dn:
             dn.remove("config")  # written by runs of the development folder (browser profile: history, cookies)
         for f in fn:
-            if f.endswith(".pdb"):
+            # OBS's own virtual camera (and the scripts that register it under OBS's device id) is not shipped:
+            # this program has its own module, and running those would take over an installed OBS's camera.
+            if f.endswith(".pdb") or f.startswith(("obs-virtualcam-module", "virtualcam-install", "virtualcam-uninstall")):
                 continue
             s = os.path.join(dp, f)
             d = os.path.join(pkg, "runtime", os.path.relpath(s, src_rt))
@@ -65,16 +67,14 @@ if not args.reuse_package:
                        capture_output=True, text=True, cwd=os.path.join(pkg, "runtime", "bin", "64bit"))
     if f"version: {version}\n" not in r.stdout:
         sys.exit(f"the exe does not report version {version}: package and exe versions must match\n{r.stdout[:300]}")
-    # 3. UI and assets
+    # 3. UI (the development folder's assets\ are test files and stay there)
     shutil.copytree(os.path.join(REPO, "apps/desktop/ui/dist"), os.path.join(pkg, "ui"))
-    os.makedirs(os.path.join(pkg, "assets"))
-    for f in ("test-pattern.png", "tone-1khz.wav", "browser-qt-test.html"):
-        shutil.copyfile(os.path.join(preview, "assets", f), os.path.join(pkg, "assets", f))
     # 4. notices + license texts
     roots = [f"deps={os.path.join(val('OBS_SOURCE_DIR'), '.deps', 'obs-deps-2026-10-23-x64', 'licenses')}",
              f"qt={os.path.join(val('BS_QT_PREFIX'), 'licenses', 'qt6')}",
              f"cef={os.path.join(val('OBS_SOURCE_DIR'), '.deps', 'cef_binary_7871_windows_x64')}",
-             f"obs={val('OBS_SOURCE_DIR')}", f"webview2={val('BS_WEBVIEW2_SDK')}"]
+             f"obs={val('OBS_SOURCE_DIR')}", f"webview2={val('BS_WEBVIEW2_SDK')}",
+             f"nsis={os.path.dirname(MAKENSIS)}"]
     r = subprocess.run([sys.executable, "-I", os.path.join(REPO, "scripts/release/gen-notices.py"), "--runtime", os.path.join(pkg, "runtime"),
                         "--out", pkg, "--roots", *roots, "--ui", os.path.join(REPO, "apps/desktop/ui"), "--version", version])
     if r.returncode:
@@ -114,7 +114,9 @@ slug = prod["installDirName"].replace(" ", "-")
 setup = os.path.join(out, f"{slug}-{version}-setup.exe")
 cmd = [MAKENSIS, "/V2", f"/DPRODUCT_NAME={prod['name']}", f"/DPRODUCT_VERSION={version}", f"/DPRODUCT_ID={prod['id']}-{prod['updateChannel']}",
        f"/DPUBLISHER={prod['publisher']}", f"/DINSTALL_DIR_NAME={prod['installDirName']}", f"/DDATA_NAME={data_name}",
-       f"/DPACKAGE_DIR={pkg}", f"/DOUT_FILE={setup}", f"/DPAYLOAD_MB={payload_mb}"]
+       f"/DPACKAGE_DIR={pkg}", f"/DOUT_FILE={setup}", f"/DPAYLOAD_MB={payload_mb}",
+       # the same name as product::kMutexW (apps/desktop/native/CMakeLists.txt)
+       f"/DAPP_MUTEX=Local\\{prod['name'].replace(' ', '')}Desktop{'Dev' if dev else ''}"]
 if args.no_compress:
     cmd.insert(1, "/DFAST")
 cmd.append(os.path.join(REPO, "installer/installer.nsi"))

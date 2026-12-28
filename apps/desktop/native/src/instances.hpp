@@ -9,6 +9,7 @@
 //   <recordings>/<name>/                        recordings (file names start with the name)
 // One process per instance (a mutex per name); the program files are shared.
 
+#include "product.hpp"
 #include <windows.h>
 
 #include <filesystem>
@@ -35,7 +36,7 @@ struct Info {
 };
 
 // Held by every named instance, so the installer can see that one is running.
-constexpr wchar_t kRunningMutex[] = L"Local\\BroadcastStudioDesktopDev-Running";
+constexpr const wchar_t *kRunningMutex = product::kRunningMutexW;
 
 bool valid_name(const std::wstring &name); // 1..32 letters, digits, space, '_', '-'
 std::wstring mutex_name(const std::wstring &base_mutex, const std::wstring &instance);

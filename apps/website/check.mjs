@@ -56,9 +56,10 @@ for (const [f, h] of html) {
 }
 pass(`external hosts (licenses page links only): ${[...externals].join(', ') || 'none'}`);
 
-// 3. claims: Cycle 3 features may appear only next to words that say they do not exist yet
-const planned = /(가상 카메라|리플레이|가로·세로|virtual camera|replay buffer|landscape and portrait|landscape\/portrait)/i;
-const hedge = /(아직|예정|계획|없습니다|않|구현 전|not |planned|plan|no committed|do not exist|yet|reviewed)/i;
+// 3. claims: the virtual camera (not registered by the installer, not tried in other programs) may appear only
+// next to words that say so
+const planned = /(가상 카메라|virtual camera)/i;
+const hedge = /(아직|예정|계획|없습니다|않|구현 전|확인 전|확인하지 못|not |planned|plan|no committed|do not exist|yet|reviewed)/i;
 for (const L of [ko, en]) {
   const strings = [];
   // Strings inside the explicit "planned" block and FAQ questions are headings of not-yet-built items.

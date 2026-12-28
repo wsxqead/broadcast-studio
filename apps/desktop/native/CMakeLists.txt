@@ -59,6 +59,11 @@ if(BS_REV_COUNT GREATER 0)
   endforeach()
 endif()
 string(FIND "${BS_PRODUCT_VERSION}" "-dev" BS_VERSION_HAS_DEV)
+string(JSON BS_PREVIOUS_NAME GET "${BS_PRODUCT_JSON}" previousName)
+string(REPLACE " " "" BS_MUTEX_BASE "${BS_PRODUCT_NAME}Desktop")
+if(NOT BS_VERSION_HAS_DEV EQUAL -1)
+  string(APPEND BS_MUTEX_BASE "Dev")
+endif()
 if(BS_RELEASE_BUILD AND NOT BS_VERSION_HAS_DEV EQUAL -1)
   message(FATAL_ERROR "BS_RELEASE_BUILD=ON but the version ${BS_PRODUCT_VERSION} contains -dev (test hooks would be enabled)")
 endif()
@@ -87,6 +92,7 @@ add_executable(broadcast-studio-desktop WIN32
   src/hotkeys.cpp
   src/remux.cpp
   src/instances.cpp
+  src/name_migration.cpp
   src/cef_switches.cpp
   src/script_host.cpp
   src/remote_control.cpp

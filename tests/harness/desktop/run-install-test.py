@@ -26,14 +26,14 @@ ap.add_argument("--keep", action="store_true")
 args = ap.parse_args()
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 WORK = os.path.abspath(args.work)
-INST = os.path.join(WORK, "Broadcast Studio")        # install folder (last component = product folder name)
+INST = os.path.join(WORK, "Onframe")        # install folder (last component = product folder name)
 DATA = os.path.join(WORK, "data")
 FEED = os.path.join(WORK, "feed")
 TOOL = devenv.require("BS_EXE_DIR") + "/bs-release-tool.exe"
 KEY = devenv.require("BS_SIGNING_DIR") + "/dev-update.key"
 SETUP = {v: glob.glob(os.path.join(args.installers, f"*-{v}-setup.exe"))[0] for v in ("0.1.0-dev", "0.1.1-dev")}
 EXE = os.path.join(INST, "runtime", "bin", "64bit", "broadcast-studio-desktop.exe")
-UNINST_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\broadcast-studio-dev"
+UNINST_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\onframe-dev"
 only = set(x for x in args.only.split(",") if x)
 passed = failed = 0
 os.makedirs(WORK, exist_ok=True)
@@ -87,6 +87,18 @@ def installer(setup, extra="", dest=INST, timeout=900):
 
 def reg_exists():
     return subprocess.run(["reg", "query", UNINST_KEY], capture_output=True).returncode == 0
+
+
+def iso_ago(days):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+
+
+def mutex_exists(name):
+    k = ctypes.windll.kernel32
+    h = k.OpenMutexW(0x100000, 0, name)
+    if h:
+        k.CloseHandle(h)  # an open handle would keep the mutex alive after the program ends
+    return bool(h)
 
 
 def version_of_install(d=INST):
@@ -154,7 +166,7 @@ def wait_for(pred, secs, step=1.0):
 
 
 # refuse to run while the development app (same single-instance mutex) is open: never close somebody's window
-if ctypes.windll.kernel32.OpenMutexW(0x100000, 0, "Local\\BroadcastStudioDesktopDev"):
+if ctypes.windll.kernel32.OpenMutexW(0x100000, 0, "Local\\OnframeDesktopDev"):
     print("The program is running (single-instance mutex exists). Close it yourself first; this test never closes it.")
     sys.exit(99)
 
@@ -162,10 +174,10 @@ obs_dir = os.path.join(os.environ.get("APPDATA", ""), "obs-studio")
 obs_before = sha_tree(obs_dir)
 preview_rt = devenv.require("BS_PREVIEW") + "/runtime/bin/64bit"
 dev_before = sorted((f, os.path.getsize(os.path.join(preview_rt, f))) for f in os.listdir(preview_rt))
-smenu = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", "Broadcast Studio.lnk")
+smenu = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", "Onframe.lnk")
 smenu_before = os.path.exists(smenu)
 reg_before = reg_exists()
-shutil.rmtree(WORK + "/Broadcast Studio", ignore_errors=True)
+shutil.rmtree(WORK + "/Onframe", ignore_errors=True)
 shutil.rmtree(DATA, ignore_errors=True)
 
 try:
@@ -177,6 +189,8 @@ try:
         check(version_of_install() == "# version=0.1.0-dev", "install-manifest records the version", version_of_install())
         check(os.path.isfile(os.path.join(INST, "THIRD_PARTY_NOTICES.txt")) and os.path.isdir(os.path.join(INST, "licenses")), "notices and license folder shipped")
         check(not glob.glob(os.path.join(INST, "**", "*.pdb"), recursive=True), "no debug symbols shipped")
+        check(not glob.glob(os.path.join(INST, "**", "obs-virtualcam*"), recursive=True), "OBS's virtual camera module is not shipped")
+        check(not os.path.exists(os.path.join(INST, "assets")) and not os.path.exists(os.path.join(INST, "runtime", "config")), "no test files and no development run data shipped")
         check(os.path.isfile(os.path.join(INST, "runtime", "bin", "64bit", "vcruntime140.dll")), "app-local C++ runtime shipped")
         check(reg_exists() == reg_before, "/NOINTEGRATION: no registry entry written")
         check(os.path.exists(smenu) == smenu_before, "/NOINTEGRATION: no Start menu shortcut written")
@@ -222,7 +236,7 @@ try:
                 make_feed("0.1.1-dev", key_id="evil-1")
                 want_code = "untrusted-key"
             elif name == "expired":
-                make_feed("0.1.1-dev", extra=("--issued-at", "2026-12-01T00:00:00Z", "--expires-at", "2026-12-05T00:00:00Z"))
+                make_feed("0.1.1-dev", extra=("--issued-at", iso_ago(30), "--expires-at", iso_ago(2)))
                 want_code = "expired"
             elif name == "redirect":
                 make_feed("0.1.1-dev")
@@ -246,7 +260,7 @@ try:
         port = serve()
         code, log = e2e("check", port)
         check(e2e_code(log) == "available", "control: the genuine signed feed is accepted (check only)", log[-200:])
-        make_feed("0.1.1-dev", extra=("--issued-at", "2026-12-19T00:00:00Z", "--expires-at", "2026-12-26T00:00:00Z"))
+        make_feed("0.1.1-dev", extra=("--issued-at", iso_ago(3), "--expires-at", iso_ago(-4)))
         port = serve()
         code, log = e2e("check", port)
         check(e2e_code(log) == "replay", "refused: older signed information than one already seen (replay)", e2e_code(log))
@@ -272,7 +286,7 @@ try:
         check(sha_tree(os.path.join(DATA, "settings"), skip=("logs",)) == settings_hash or os.path.exists(marker), "marker file of user data still there")
         check(open(marker, encoding="utf-8").read() == '{"synthetic":"p7 user data","scene":"x"}', "user settings file byte-identical after update")
         code, log = app(["--exit-after-ms", "6000"])
-        check(code == 0 and "Broadcast Studio 0.1.1-dev starting" in log and "RESULT ok app=desktop" in log, "new version starts with the existing user data")
+        check(code == 0 and "Onframe 0.1.1-dev starting" in log and "RESULT ok app=desktop" in log, "new version starts with the existing user data")
 
     if want("rollback"):
         print("## rollback to the previous version and forward again")
@@ -280,8 +294,9 @@ try:
         code, out = run(f'"{unins}" /ROLLBACK _?={INST}', "rollback", 120, shell=True)
         check(version_of_install() == "# version=0.1.0-dev", "rollback restores 0.1.0-dev", version_of_install())
         code, log = app(["--exit-after-ms", "5000"])
-        check("Broadcast Studio 0.1.0-dev starting" in log and code == 0, "rolled-back program starts")
+        check("Onframe 0.1.0-dev starting" in log and code == 0, "rolled-back program starts")
         check(open(marker, encoding="utf-8").read() == '{"synthetic":"p7 user data","scene":"x"}', "user settings intact after rollback")
+        check(os.path.isfile(os.path.join(DATA, "backup", "before-0.1.0-dev", "p7-marker.json")) and os.path.isfile(os.path.join(DATA, "backup", "before-0.1.1-dev", "p7-marker.json")), "settings were backed up before the other version ran")
         run(f'"{unins}" /ROLLBACK _?={INST}', "roll forward", 120, shell=True)
         check(version_of_install() == "# version=0.1.1-dev", "second rollback swaps forward again")
 
@@ -290,6 +305,17 @@ try:
         before = sha_tree(INST, skip=("previous",))   # a failed upgrade clears the old previous\ by design
         code, out = installer(SETUP["0.1.0-dev"])
         check(code == 3, "silent downgrade refused (exit 3)", f"code={code}")
+        # a named instance holds the "-Running" mutex, which does not depend on --data-dir
+        os.makedirs(os.path.join(DATA, "instances", "p7busy", "settings"), exist_ok=True)  # must exist, or only a message box opens
+        running = subprocess.Popen([EXE, "--qt", "--data-dir", DATA, "--instance", "p7busy", "--log", os.path.join(WORK, "busy.log"), "--exit-after-ms", "60000"])
+        plog.write(f"{time.strftime('%H:%M:%S')} pid={running.pid} running-app guard\n"); plog.flush()
+        seen = wait_for(lambda: mutex_exists("Local\\OnframeDesktopDev-Running"), 40, 0.5)
+        code, out = installer(SETUP["0.1.1-dev"], "/ALLOWDOWNGRADE")
+        check(seen and code == 2 and running.poll() is None, "installer refuses while the program runs, and does not close it (exit 2)", f"seen={seen} code={code}")
+        try:
+            running.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            running.kill()
         check(sha_tree(INST, skip=("previous",)) == before, "downgrade refusal changed nothing")
         # file in use: an open handle inside runtime\ makes the move fail -> rolled back, exit 5
         lock = open(os.path.join(INST, "runtime", "bin", "64bit", "zlib.dll"), "rb")
@@ -304,7 +330,8 @@ try:
         shutil.rmtree(prev, ignore_errors=True)
         os.makedirs(prev)
         for n in ("runtime", "ui", "assets", "licenses", "THIRD_PARTY_NOTICES.txt", "install-manifest.txt"):
-            os.rename(os.path.join(INST, n), os.path.join(prev, n))
+            if os.path.exists(os.path.join(INST, n)):
+                os.rename(os.path.join(INST, n), os.path.join(prev, n))
         os.makedirs(os.path.join(INST, "runtime"))
         open(os.path.join(INST, "runtime", "half-written.bin"), "w").write("x")
         open(os.path.join(INST, "install-state.txt"), "w").write("moving\r\n")
@@ -320,14 +347,14 @@ try:
         code, out = installer(SETUP["0.1.1-dev"], "/ALLOWDOWNGRADE")
         check(code == 0 and os.path.isfile(EXE) and version_of_install() == "# version=0.1.1-dev", "upgrade interrupted after two moves is recovered (old runtime not deleted)", f"code={code}")
         # unsafe folders
-        foreign = os.path.join(WORK, "foreign", "Broadcast Studio")
+        foreign = os.path.join(WORK, "foreign", "Onframe")
         os.makedirs(foreign, exist_ok=True)
         open(os.path.join(foreign, "keep.txt"), "w").write("not ours")
         code, out = installer(SETUP["0.1.0-dev"], dest=foreign)
         check(code == 4 and os.path.isfile(os.path.join(foreign, "keep.txt")) and len(os.listdir(foreign)) == 1, "non-empty foreign folder refused (exit 4), nothing written")
-        dd = os.path.join(WORK, "a", "..", "Broadcast Studio2", "Broadcast Studio")
+        dd = os.path.join(WORK, "a", "..", "Onframe2", "Onframe")
         code, out = installer(SETUP["0.1.0-dev"], dest=dd)
-        check(code == 4 and not os.path.exists(os.path.join(WORK, "Broadcast Studio2")), "path with '..' refused (exit 4)", f"code={code}")
+        check(code == 4 and not os.path.exists(os.path.join(WORK, "Onframe2")), "path with '..' refused (exit 4)", f"code={code}")
 
     if want("crash"):
         print("## crash dump and diagnostics")
@@ -339,7 +366,7 @@ try:
             check(0 < os.path.getsize(dumps[0]) < 30 * 1024 * 1024, f"dump is a mini dump ({os.path.getsize(dumps[0]) // 1024} KB, not full memory)")
             side = open(dumps[0][:-4] + ".txt", encoding="utf-8").read()
             check(f"version: {version_of_install().split('=')[1]}" in side and "exception: 0xc0000005" in side and "never sent anywhere" in side, "sidecar names version, exception and the privacy note")
-        check("CRASH exception" in log, "crash is logged")
+        check("simulating a crash" in log, "the run that crashed was the crash simulation (the handler itself writes no log line: docs/35 §7)")
         code, log = app(["--exit-after-ms", "4000"])
         check("previous-run unclean=1 dumps=1" in log, "next start notices the unclean run and the dump")
         code, log = app(["--exit-after-ms", "4000"])
