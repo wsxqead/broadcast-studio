@@ -2583,6 +2583,154 @@ void limit_page_control(obs_data_t *data, int depth = 0)
 	}
 }
 
+// What a path or address of an imported document may look like. A list of what is allowed, not of what is
+// refused: the browser component and FFmpeg read too many spellings of "another computer" (http:/absolute,
+// %61bsolute, "..///host", concat:\\host, \??\UNC\host) to name them all.
+std::string lowered(std::string s)
+{
+	for (char &c : s)
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	return s;
+}
+
+bool has_control(const std::string &v)
+{
+	return std::any_of(v.begin(), v.end(), [](unsigned char c) { return c < 0x20 || c == 0x7F; });
+}
+
+// "a/b" with no ".." step and no doubled separator, so that joining it to anything cannot start a host name.
+bool plain_tail(const std::string &v)
+{
+	std::string step;
+	for (size_t i = 0; i <= v.size(); ++i) {
+		if (i < v.size() && v[i] != '/' && v[i] != '\\') {
+			step += v[i];
+			continue;
+		}
+		if (step == ".." || (step.empty() && i < v.size()))
+			return false;
+		step.clear();
+	}
+	return true;
+}
+
+// Empty, a file on a drive of this PC, or a file shipped with the program ("asset:name").
+bool local_path(const std::string &v)
+{
+	if (v.empty())
+		return true;
+	if (has_control(v))
+		return false;
+	if (v.rfind("asset:", 0) == 0)
+		return v.find(':', 6) == std::string::npos && plain_tail(v.substr(6));
+	return v.size() >= 3 && std::isalpha(static_cast<unsigned char>(v[0])) && v[1] == ':' && (v[2] == '/' || v[2] == '\\') &&
+	       v.find(':', 2) == std::string::npos && plain_tail(v.substr(3));
+}
+
+// scheme://host/... written in the one plain way, to a host that is named openly.
+bool network_address(const std::string &v)
+{
+	const size_t mark = v.find("://");
+	if (mark == std::string::npos || has_control(v) || v.find('\\') != std::string::npos)
+		return false;
+	const std::string scheme = lowered(v.substr(0, mark));
+	static const char *const schemes[] = {"http", "https", "rtmp", "rtmps", "rtsp", "rtsps", "srt", "rist", "udp", "rtp", "tcp"};
+	if (std::none_of(std::begin(schemes), std::end(schemes), [&](const char *s) { return scheme == s; }))
+		return false;
+	const std::string rest = v.substr(mark + 3);
+	std::string host = lowered(rest.substr(0, rest.find_first_of("/?#")));
+	if (host.find('%') != std::string::npos)
+		return false;
+	if (const size_t at = host.rfind('@'); at != std::string::npos) {
+		if (scheme == "http" || scheme == "https")
+			return false;
+		host.erase(0, at + 1);
+	}
+	// Only plain ASCII names: the browser turns full-width and invisible characters into ordinary ones.
+	if (std::any_of(host.begin(), host.end(), [](unsigned char c) { return !std::isalnum(c) && !std::strchr(".-_:[]", c); }))
+		return false;
+	host = host.substr(0, host.find(':'));
+	while (!host.empty() && host.back() == '.')
+		host.pop_back();
+	// "http:///name/..." is read by the browser as "http://name/...".
+	if (host.empty() && (scheme == "http" || scheme == "https") && (rest.empty() || rest[0] != '['))
+		return false;
+	return host != "absolute";
+}
+
+// The address of a page: a blank page, an http(s) address, or a file of this PC.
+bool page_address(const std::string &v)
+{
+	if (v.empty() || v == "about:blank")
+		return true;
+	if (v.rfind("file:///", 0) == 0)
+		return local_path(v.substr(8));
+	const std::string l = lowered(v);
+	if (l.rfind("http://", 0) == 0 || l.rfind("https://", 0) == 0)
+		return network_address(v);
+	// "example.com/widget", typed without a scheme: a dotted name, which the program's own host is not.
+	std::string host = l.substr(0, l.find_first_of("/?#"));
+	if (const size_t port = host.find(':'); port != std::string::npos) {
+		if (port + 1 == host.size() || host.find_first_not_of("0123456789", port + 1) != std::string::npos)
+			return false;
+		host.erase(port);
+	}
+	while (!host.empty() && host.back() == '.')
+		host.pop_back();
+	return !has_control(v) && v.find('\\') == std::string::npos && host.find('.') != std::string::npos &&
+	       std::all_of(host.begin(), host.end(), [](unsigned char c) { return std::isalnum(c) || c == '.' || c == '-'; });
+}
+
+// Empties every value of an imported document that the rules above do not allow, at any depth.
+int strip_remote_paths(obs_data_t *data, int depth = 0)
+{
+	if (!data || depth > 64)
+		return 0;
+	int count = 0;
+	std::vector<std::string> empty;
+	for (obs_data_item_t *item = obs_data_first(data); item; obs_data_item_next(&item)) {
+		const obs_data_type type = obs_data_item_gettype(item);
+		const std::string name = obs_data_item_get_name(item);
+		if (type == OBS_DATA_STRING) {
+			const std::string v = obs_data_item_get_string(item);
+			bool ok = true;
+			// Options for FFmpeg can lift its own limits on what a playlist may open.
+			if (name == "ffmpeg_options")
+				ok = v.empty();
+			else if (name == "file" || name == "local_file" || name == "path" || name == "image_path" ||
+			    name == "track_matte_path" || name == "text_file")
+				ok = local_path(v);
+			else if (name == "input" || name == "value")
+				ok = local_path(v) || network_address(v) ||
+				     (name == "value" && v.find_first_of("/\\:") == std::string::npos);
+			else if (name == "url")
+				ok = page_address(v);
+			else if (name != "text" && name != "css" && name != "name" && name != "monitor_id" &&
+				 name != "video_device_id" && name != "audio_device_id" && name != "device_id") {
+				// Any other setting: only what plainly names another computer.
+				std::string l = lowered(v);
+				std::replace(l.begin(), l.end(), '\\', '/');
+				l.erase(0, l.find_first_not_of(" \t\r\n"));
+				ok = l.rfind("//", 0) != 0 && l.rfind("/??/", 0) != 0 && l.find("://absolute") == std::string::npos;
+			}
+			if (!ok)
+				empty.push_back(name);
+		} else if (type == OBS_DATA_OBJECT) {
+			OBSDataAutoRelease child = obs_data_item_get_obj(item);
+			count += strip_remote_paths(child, depth + 1);
+		} else if (type == OBS_DATA_ARRAY) {
+			OBSDataArrayAutoRelease array = obs_data_item_get_array(item);
+			for (size_t n = 0; n < obs_data_array_count(array); ++n) {
+				OBSDataAutoRelease entry = obs_data_array_item(array, n);
+				count += strip_remote_paths(entry, depth + 1);
+			}
+		}
+	}
+	for (const auto &name : empty)
+		obs_data_set_string(data, name.c_str(), "");
+	return count + static_cast<int>(empty.size());
+}
+
 } // namespace
 
 bool ConfigService::import_file(const fs::path &file, std::string &new_profile_id, std::string &error)
@@ -2617,6 +2765,8 @@ bool ConfigService::import_file(const fs::path &file, std::string &new_profile_i
 				// Done on the parsed document: however the number or the key was written.
 				OBSDataAutoRelease copy = deep_copy(d);
 				limit_page_control(copy);
+				if (const int removed = strip_remote_paths(copy))
+					host_log::info("config: import removed %d address(es) of other computers", removed);
 				obs_data_apply(out, copy);
 				if (!valid_name(str(out, "name")))
 					obs_data_set_string(out, "name", "가져온 장면 컬렉션");
@@ -2731,6 +2881,8 @@ obs_import::Capabilities obs_capabilities()
 		return false;
 	};
 	caps.file_exists = [](const std::string &path) {
+		if (!local_path(path))
+			return false; // asking would already connect to that computer
 		std::error_code ec;
 		return fs::exists(fs::path(std::u8string(path.begin(), path.end())), ec);
 	};
@@ -2855,6 +3007,8 @@ bool ConfigService::handle_obs(const protocol::Request &req, OBSDataAutoRelease 
 		OBSDataAutoRelease base = new_document("sceneCollection");
 		OBSDataAutoRelease out = obs_data_create();
 		OBSDataAutoRelease copy = deep_copy(r.collection);
+		if (const int removed = strip_remote_paths(copy))
+			host_log::info("config: OBS import removed %d address(es) of other computers", removed);
 		obs_data_apply(out, base); // createdAt
 		obs_data_apply(out, copy);
 		std::string name = trim(str(out, "name"));

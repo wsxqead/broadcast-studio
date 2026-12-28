@@ -53,23 +53,12 @@ std::string origin_only_impl(const char *text)
 	std::string in(text), out;
 	size_t i = 0;
 	while (i < in.size()) {
-		const size_t h = in.find("http", i);
-		size_t p = std::string::npos;
-		if (h != std::string::npos) {
-			if (in.compare(h, 7, "http://") == 0)
-				p = h + 7;
-			else if (in.compare(h, 8, "https://") == 0)
-				p = h + 8;
+		const size_t mark = in.find("://", i);
+		if (mark == std::string::npos) {
+			out.append(in, i, std::string::npos);
+			break;
 		}
-		if (p == std::string::npos) {
-			if (h == std::string::npos) {
-				out.append(in, i, std::string::npos);
-				break;
-			}
-			out.append(in, i, h + 4 - i); // "http" that is not a URL
-			i = h + 4;
-			continue;
-		}
+		const size_t p = mark + 3;
 		out.append(in, i, p - i);
 		size_t e = p;
 		while (e < in.size() && std::strchr(" \t\"'<>)]},;\r\n", in[e]) == nullptr)

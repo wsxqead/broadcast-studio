@@ -1,0 +1,48 @@
+diff --git a/plugins/obs-browser/browser-client.cpp b/plugins/obs-browser/browser-client.cpp
+index de4587e..afae7f3 100644
+--- a/plugins/obs-browser/browser-client.cpp
++++ b/plugins/obs-browser/browser-client.cpp
+@@ -83,6 +83,30 @@ CefRefPtr<CefRequestHandler> BrowserClient::GetRequestHandler()
+ 	return this;
+ }
+ 
++/* Onframe: http://absolute/ reads files of this PC. The check of the requesting page in browser-scheme.cpp is
++ * passed by the first load of a source (no page yet), so a server could redirect that load to a file. A local
++ * page is never reached by a redirect, so such a navigation is cancelled. */
++bool BrowserClient::OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest> request, bool,
++				   bool is_redirect)
++{
++	CefURLParts parts;
++	if (!is_redirect || !CefParseURL(request->GetURL(), parts)) {
++		return false;
++	}
++	std::string host = CefString(&parts.host);
++	while (!host.empty() && host.back() == '.') {
++		host.pop_back();
++	}
++	for (char &ch : host) {
++		ch = (char)tolower((unsigned char)ch);
++	}
++	if (host != "absolute") {
++		return false;
++	}
++	blog(LOG_WARNING, "[obs-browser] a redirect to a local file was refused");
++	return true;
++}
++
+ CefRefPtr<CefResourceRequestHandler> BrowserClient::GetResourceRequestHandler(CefRefPtr<CefBrowser>,
+ 									      CefRefPtr<CefFrame>,
+ 									      CefRefPtr<CefRequest> request, bool, bool,
+diff --git a/plugins/obs-browser/browser-client.hpp b/plugins/obs-browser/browser-client.hpp
+index 5046b82..2742e5b 100644
+--- a/plugins/obs-browser/browser-client.hpp
++++ b/plugins/obs-browser/browser-client.hpp
+@@ -105,6 +105,8 @@ public:
+ 				   CefRefPtr<CefDictionaryValue> &extra_info, bool *no_javascript_access) override;
+ 
+ 	/* CefRequestHandler */
++	virtual bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
++				    CefRefPtr<CefRequest> request, bool user_gesture, bool is_redirect) override;
+ 	virtual CefRefPtr<CefResourceRequestHandler>
+ 	GetResourceRequestHandler(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
+ 				  CefRefPtr<CefRequest> request, bool is_navigation, bool is_download,

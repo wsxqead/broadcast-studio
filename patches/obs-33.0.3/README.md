@@ -1,6 +1,6 @@
 # OBS 33.0.3 libobs 패치(Onframe 전용)
 
-Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003·0004)에 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
+Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003·0004), `obs-browser.dll`(0005)에 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
 
 ## 적용 방법
 
@@ -8,7 +8,7 @@ Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003·
 pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 ```
 
-원본 소스를 `<source>-onframe`에 복사해 패치를 적용하고, `<build>-onframe`에서 `libobs`·`obs-outputs` 대상을 빌드합니다. `scripts/stage-desktop.ps1`이 두 DLL을 `runtime`에 넣습니다. 패치가 바뀌었는데 다시 빌드하지 않았으면 배치가 중단됩니다.
+원본 소스를 `<source>-onframe`에 복사해 패치를 적용하고, `<build>-onframe`에서 `libobs`·`obs-outputs`·`obs-browser` 대상을 빌드합니다. `scripts/stage-desktop.ps1`이 세 DLL을 `runtime`에 넣습니다. 패치가 바뀌었는데 다시 빌드하지 않았으면 배치가 중단됩니다.
 
 ## 패치
 
@@ -43,11 +43,19 @@ pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 - **수정:** 이벤트와 `OVERLAPPED`를 `socket_thread_windows()`가 소유한다. 어느 경로로 끝나든 대기 중인 알림을 `CancelIoEx`로 취소하고(최대 1초 대기) 이벤트를 닫는다.
 - **확인 시험:** `wp3/rtmp-life.mjs --low-latency`(20회씩, 경우별 핸들 증가). 적용 전후: 시작·중지 +31→+11, 송출 중 끊김·재연결 +38→-2, publish 직후 끊김 +42→+2.
 
+### 0005-browser-redirect-to-local-file.patch — 리디렉션으로 로컬 파일 열기 차단
+
+- **증상:** 브라우저 소스의 웹 주소가 첫 로드에서 `http://absolute/...`로 리디렉션하면 이 PC의 파일이 화면에 그려진다(실측). UNC 경로면 다른 컴퓨터에 접속할 수 있다(코드 검토, 실측하지 않음).
+- **원인:** `browser-scheme.cpp`의 요청 페이지 확인이 첫 로드(주 프레임 주소가 빈 상태)에서는 통과한다.
+- **수정:** `OnBeforeBrowse`에서 리디렉션으로 로컬 파일 호스트에 가는 탐색을 취소한다. 로컬 파일 소스를 직접 여는 경로는 리디렉션이 아니라 그대로다.
+- **확인 시험:** `wp4/redirect.mjs`(대조 포함).
+
 ## OBS 버전을 바꿀 때 확인할 것
 
 - 패치가 적용되지 않으면 빌드 스크립트가 중단된다. 원본이 같은 문제를 고쳤으면 해당 패치를 제거한다.
 - 0001: `end_data_capture_thread_active`, `data_capture_ending`의 사용처가 늘었는지, 종료 스레드 본문에 `active=false` 이후의 콜백·잠금이 새로 생겼는지(교착이 없다는 근거의 전제).
 - 0002: `video_pause_check_internal`이 여전히 정확한 시각 일치로 재개하는지, `receive_video`가 분주 뒤의 프레임만 받는지.
+- 0005: `browser-scheme.cpp`의 요청 페이지 확인이 첫 로드를 어떻게 다루는지.
 - 확인 시험: `tests/harness/desktop/wp3/pause-divided.mjs`, `soak.mjs churn`(핸들 증가), `netfault.mjs`(재연결).
 
 ## 고치지 않은 원본 결함(코드 검토로 확인, 표시가 없으면 실측하지 않음)

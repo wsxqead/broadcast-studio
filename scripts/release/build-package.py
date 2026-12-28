@@ -44,7 +44,9 @@ if not args.reuse_package:
 if not args.reuse_package:
     # 1. runtime: the OBS runtime of the development folder without debug symbols, plus our exe
     src_rt = os.path.join(preview, "runtime")
-    for dp, _, fn in os.walk(src_rt):
+    for dp, dn, fn in os.walk(src_rt):
+        if dp == src_rt and "config" in dn:
+            dn.remove("config")  # written by runs of the development folder (browser profile: history, cookies)
         for f in fn:
             if f.endswith(".pdb"):
                 continue
@@ -77,6 +79,14 @@ if not args.reuse_package:
                         "--out", pkg, "--roots", *roots, "--ui", os.path.join(REPO, "apps/desktop/ui"), "--version", version])
     if r.returncode:
         sys.exit("notices failed")
+# Whatever was skipped above (--reuse-package too): no run data in the installer, and no plugin that still
+# downloads by itself (docs/45: the OBS build options that turn that off are set by hand).
+if os.path.exists(os.path.join(pkg, "runtime", "config")):
+    sys.exit("the package holds runtime/config (browser profile of development runs): rebuild it")
+for plugin in ("rtmp-services", "win-capture"):
+    with open(os.path.join(pkg, "runtime", "core", plugin, plugin + ".dll"), "rb") as f:
+        if b"obsproject.com" in f.read():
+            sys.exit(f"{plugin}.dll still has a download address: rebuild OBS with the update checks off")
 # 5. file list for the uninstaller: "# version=", "F|file" lines, then "D|dir" lines (deepest first)
 files, dirs = [], set()
 for dp, dn, fn in os.walk(pkg):

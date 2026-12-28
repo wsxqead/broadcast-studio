@@ -7,11 +7,13 @@
 namespace cef_switches {
 namespace {
 
+// DnsOverHttpsUpgrade: Chromium switches a known system resolver to its DoH address by itself; names are
+// looked up the way Windows is set up instead.
 // The last three send the browser's own lookups (account list, search extras, clock) to a closed port on this PC.
 // A page that opens those sites itself is not affected.
 constexpr const wchar_t *kSwitches =
 	L" --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync"
-	L" --disable-features=NetworkTimeServiceQuerying"
+	L" --disable-features=NetworkTimeServiceQuerying,DnsOverHttpsUpgrade"
 	L" --gaia-url=http://127.0.0.1:9 --google-base-url=http://127.0.0.1:9/ --google-apis-url=http://127.0.0.1:9";
 
 LPWSTR WINAPI command_line_with_switches()

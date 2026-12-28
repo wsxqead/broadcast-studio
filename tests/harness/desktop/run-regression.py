@@ -184,6 +184,8 @@ def main():
     run("wp3-pause-divided", ["node", f"{H}\\wp3\\pause-divided.mjs", f"{run_dir}/wp3-pause-divided"])
     run("wp3-noise", ["node", f"{H}\\wp3\\noise.mjs", f"{run_dir}/wp3-noise", "--runs", "2"])
     run("wp3-netfault", ["node", f"{H}\\wp3\\netfault.mjs", f"{run_dir}/wp3-netfault"])
+    for name in ("secrets", "imports", "redirect"):
+        run(f"wp4-{name}", ["node", f"{H}\\wp4\\{name}.mjs", f"{run_dir}/wp4-{name}"])
     if os.environ.get("BS_OBS_BUILD"):
         run("wp1-multi", ["node", f"{H}\\wp1\\multi.mjs", f"{run_dir}/wp1-multi",
                           os.environ["BS_OBS_BUILD"] + "/rundir/RelWithDebInfo"])

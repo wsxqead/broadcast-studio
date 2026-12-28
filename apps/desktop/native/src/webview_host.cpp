@@ -1,4 +1,5 @@
 #include "webview_host.hpp"
+#include "webview_options.hpp"
 
 #include "host_log.hpp"
 
@@ -239,7 +240,7 @@ void WebViewHost::start_environment()
 
 	// 2) Environment (starts/attaches the browser process for the profile folder), 3) controller.
 	const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-		nullptr, config_.user_data_dir.c_str(), nullptr,
+		nullptr, config_.user_data_dir.c_str(), webview_environment_options().Get(),
 		Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
 			[this, t0](HRESULT result, ICoreWebView2Environment *env) -> HRESULT {
 				if (FAILED(result) || !env) {
@@ -302,7 +303,7 @@ void WebViewHost::configure()
 				LPWSTR uri = nullptr;
 				args->get_Uri(&uri);
 				if (!trusted(uri)) {
-					host_log::error("webview: blocked navigation to %s", utf8(uri).c_str());
+					host_log::error("webview: blocked navigation to %s", host_log::origin_only(utf8(uri).c_str()).c_str());
 					args->put_Cancel(TRUE);
 				}
 				CoTaskMemFree(uri);
@@ -325,7 +326,8 @@ void WebViewHost::configure()
 				args->get_Source(&source);
 				const bool ok = trusted(source);
 				if (!ok)
-					host_log::error("webview: message from untrusted source %s dropped", utf8(source).c_str());
+					host_log::error("webview: message from untrusted source %s dropped",
+							host_log::origin_only(utf8(source).c_str()).c_str());
 				CoTaskMemFree(source);
 				if (!ok)
 					return S_OK;

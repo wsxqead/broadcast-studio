@@ -396,7 +396,7 @@ bool RemoteControl::read_client(Client &c)
 				key = value;
 			else if (name == "upgrade")
 				upgrade = _stricmp(value.c_str(), "websocket") == 0;
-			else if (name == "origin" && value.rfind("http", 0) == 0)
+			else if (name == "origin" && (value.rfind("http", 0) == 0 || value == "null"))
 				return false; // a web page in some browser: controllers are programs
 			else if (name == "sec-websocket-protocol") {
 				protocols = true;
@@ -1347,26 +1347,64 @@ bool RemoteControl::set_service(obs_data_t *in, int &code, std::string &comment)
 					preset = obs_data_get_string(o, "streamPresetId");
 	if (preset.empty())
 		return fail(600, "the profile has no stream channel");
+	// What is stored for the channel goes wherever the address points: another computer needs its key sent along,
+	// and a channel with a sign-in password is not moved at all.
+	const auto listed = [&](const char *list) {
+		const auto stored = array_of(all, list);
+		return std::any_of(stored.begin(), stored.end(), [&](const auto &k) { return preset == obs_data_get_string(k, "id"); });
+	};
+	std::string previous;
+	for (const auto &p : array_of(items, "streamPreset")) {
+		if (preset != obs_data_get_string(p, "id"))
+			continue;
+		OBSDataAutoRelease service = obs_data_get_obj(p, "service"), values = obs_data_get_obj(service, "settings");
+		previous = obs_data_get_string(values, "server");
+	}
 	if (!server.empty()) {
+		const auto host = [](const std::string &url) {
+			const size_t mark = url.find("://");
+			const std::string rest = mark == std::string::npos ? url : url.substr(mark + 3);
+			std::string h = url.substr(0, mark == std::string::npos ? 0 : mark) + "|" + rest.substr(0, rest.find('/'));
+			std::transform(h.begin(), h.end(), h.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return h;
+		};
+		if (host(server) != host(previous)) {
+			if (listed("passwords"))
+				return fail(703, "this channel signs in with a password: change its server in the program");
+			if (key.empty() && listed("secrets"))
+				return fail(703, "a new server needs its key in the same request");
+		}
+	}
+	// Checked before the address changes, so that a key that cannot be stored does not leave the old one there.
+	if (key.size() > credential_store::kMaxSecretBytes ||
+	    std::any_of(key.begin(), key.end(), [](unsigned char c) { return c < 0x20 || c == 0x7F; }))
+		return fail(400, "the key is too long or holds control characters");
+	const auto set_server = [&](const std::string &address) {
 		OBSDataAutoRelease p = obs_data_create(), data = obs_data_create(), service = obs_data_create(),
-				   values = obs_data_create();
+				   values = obs_data_create(), done;
 		obs_data_set_string(p, "kind", "streamPreset");
 		obs_data_set_string(p, "id", preset.c_str());
 		obs_data_set_string(service, "adapter", "custom-rtmp");
-		obs_data_set_string(values, "server", server.c_str());
+		obs_data_set_string(values, "server", address.c_str());
 		obs_data_set_obj(service, "settings", values);
 		obs_data_set_obj(data, "service", service);
 		obs_data_set_obj(p, "data", data);
-		if (!call_("config.update", p, result, err))
-			return fail(err.code == "invalid_params" ? 400 : 702, err.message);
-	}
+		return call_("config.update", p, done, err);
+	};
+	if (!server.empty() && !set_server(server))
+		return fail(err.code == "invalid_params" ? 400 : 702, err.message);
 	if (!key.empty()) {
 		OBSDataAutoRelease p = obs_data_create(), done;
 		obs_data_set_string(p, "presetId", preset.c_str());
 		obs_data_set_string(p, "value", key.c_str());
 		SecureZeroMemory(key.data(), key.size());
-		if (!call_("secret.set", p, done, err))
-			return fail(err.code == "invalid_params" ? 400 : 702, err.message);
+		if (!call_("secret.set", p, done, err)) {
+			const int c = err.code == "invalid_params" ? 400 : 702;
+			const std::string why = err.message;
+			if (!server.empty() && !previous.empty())
+				set_server(previous); // the old key must not stay with the new address
+			return fail(c, why);
+		}
 	}
 	return true;
 }

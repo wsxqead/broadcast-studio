@@ -305,6 +305,11 @@ void DockHost::ensure_environment()
 	auto options = Make<CoreWebView2EnvironmentOptions>();
 	// No silent sign-in with the Windows account in third-party pages.
 	options->put_AllowSingleSignOnUsingOSPrimaryAccount(FALSE);
+	// Same as webview_options.hpp: no switch of the system resolver to DoH by the browser itself.
+	options->put_AdditionalBrowserArguments(L"--disable-features=DnsOverHttpsUpgrade");
+	ComPtr<ICoreWebView2EnvironmentOptions3> crash;
+	if (SUCCEEDED(options.As(&crash)))
+		crash->put_IsCustomCrashReportingEnabled(TRUE); // as in webview_options.hpp
 	env_creating_ = true;
 	env_error_.clear();
 	const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(

@@ -447,6 +447,19 @@ int self_test()
 	Policy rev = p;
 	rev.revoked_key_ids = {"k1"};
 	expect(good, sig_for(priv, good), rev, "key-revoked", "revoked key");
+	// Key rotation: the spare key is built in beside the first one; a later build revokes the first and asks for
+	// the newer key set.
+	Policy two = p;
+	two.keys = {{"k1", pub}, {"k2", pub2}};
+	expect(good, sig_for(priv2, good, "k2"), two, "", "spare key accepted before the rotation");
+	Policy rotated = two;
+	rotated.revoked_key_ids = {"k1"};
+	rotated.keyset_version = 2;
+	std::string next = good;
+	next.replace(next.find("\"keysetVersion\":1"), 17, "\"keysetVersion\":2");
+	expect(next, sig_for(priv2, next, "k2"), rotated, "", "new key accepted after the rotation");
+	expect(next, sig_for(priv, next), rotated, "key-revoked", "old key refused after the rotation");
+	expect(good, sig_for(priv2, good, "k2"), rotated, "keyset-old", "older key set refused after the rotation");
 	Policy none = p;
 	none.keys.clear();
 	expect(good, sig_for(priv, good), none, "untrusted-key", "release build without trusted keys rejects all");

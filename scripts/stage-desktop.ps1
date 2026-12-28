@@ -76,6 +76,17 @@ Copy-Item (Join-Path $TestRoot '..\build\broadcast-studio\apps\desktop\native\vi
 $python = if ($env:BS_PYTHON_EMBED) { $env:BS_PYTHON_EMBED } else { Join-Path $TestRoot '..\runtimes\python-3.12.10-embed' }
 $pythonDest = Join-Path $Dest 'runtime\data\python-embed'
 if (Test-Path (Join-Path $python 'python312.dll')) {
+	foreach ($file in 'python312.dll', 'python.exe') {
+		$signed = Get-AuthenticodeSignature (Join-Path $python $file)
+		if ($signed.Status -ne 'Valid' -or $signed.SignerCertificate.Subject -notmatch '^CN=Python Software Foundation,') {
+			throw "not the signed Python from python.org: $file in $python"
+		}
+	}
+	foreach ($module in Get-ChildItem $python -File | Where-Object { $_.Extension -in '.pyd', '.dll' }) {
+		if ((Get-AuthenticodeSignature $module.FullName).Status -ne 'Valid') { throw "unsigned file in the Python folder: $($module.Name)" }
+	}
+	# The standard library is not signable: the hash of the one that was tested (3.12.10).
+	if ((Get-FileHash (Join-Path $python 'python312.zip') -Algorithm SHA256).Hash -ne 'FB131C0EF7E35CC5250A74C8CD18744BF4115FB8163710711F3758D7DF3D1F88') { throw "python312.zip is not the tested one in $python" }
 	New-Item -ItemType Directory -Force $pythonDest | Out-Null
 	Copy-Item (Join-Path $python '*') $pythonDest -Recurse -Force
 }
