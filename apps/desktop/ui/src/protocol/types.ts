@@ -160,6 +160,7 @@ export const COMMANDS = [
   'virtualcam.get',
   'virtualcam.start',
   'virtualcam.stop',
+  'virtualcam.set',
   'screenshot.take',
   'projector.open',
   'projector.close',
@@ -190,6 +191,13 @@ export const COMMANDS = [
   'obs.scan',
   'obs.preview',
   'obs.import',
+  'hotkey.engineList',
+  'hotkey.engineTrigger',
+  'switcher.get',
+  'switcher.set',
+  'plugin.setEnabled',
+  'frontend.tools',
+  'frontend.runTool',
   'update.getState',
   'update.check',
   'update.download',
@@ -285,7 +293,7 @@ export interface ObsScan {
   collections: { key: string; name: string }[];
 }
 export interface ObsReportEntry {
-  area: 'profile' | 'video' | 'encoder' | 'audio' | 'recording' | 'service' | 'transition' | 'scene' | 'source' | 'filter' | 'media' | 'device' | 'plugin';
+  area: 'profile' | 'video' | 'encoder' | 'audio' | 'recording' | 'service' | 'transition' | 'scene' | 'source' | 'filter' | 'media' | 'device' | 'plugin' | 'hotkey';
   /** ok = converted, partial = converted with a change, unsupported = left out, manual = the user sets it up. */
   status: 'ok' | 'partial' | 'unsupported' | 'manual';
   item: string;
@@ -302,6 +310,8 @@ export interface ObsImportResult {
   /** Only from obs.import: the new items (never applied automatically). */
   profileId?: string;
   collectionId?: string;
+  hotkeysAdded?: number;
+  docksAdded?: number;
 }
 
 export interface SceneInfo {
@@ -1190,7 +1200,7 @@ export interface DockList {
 
 // ---- keyboard shortcuts (Phase 5.5) ----
 
-export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle', 'studio.toggle', 'studio.transition', 'record.pause', 'record.unpause', 'record.split', 'replay.start', 'replay.stop', 'replay.save', 'media.playPause', 'media.restart', 'audio.pushToTalk', 'audio.pushToMute', 'source.toggle', 'filter.toggle', 'record.chapter', 'screenshot.program', 'screenshot.source', 'virtualcam.start', 'virtualcam.stop', 'transition.quick', 'audio.mute', 'audio.unmute', 'media.stop', 'media.next', 'media.previous', 'source.show', 'source.hide', 'item.toggle'] as const;
+export const HOTKEY_ACTIONS = ['stream.start', 'stream.stop', 'record.start', 'record.stop', 'scene.select', 'audio.toggleMute', 'preview.toggle', 'studio.toggle', 'studio.transition', 'record.pause', 'record.unpause', 'record.split', 'replay.start', 'replay.stop', 'replay.save', 'media.playPause', 'media.restart', 'audio.pushToTalk', 'audio.pushToMute', 'source.toggle', 'filter.toggle', 'record.chapter', 'screenshot.program', 'screenshot.source', 'virtualcam.start', 'virtualcam.stop', 'transition.quick', 'audio.mute', 'audio.unmute', 'media.stop', 'media.next', 'media.previous', 'source.show', 'source.hide', 'item.toggle', 'engine.hotkey'] as const;
 export type HotkeyAction = (typeof HOTKEY_ACTIONS)[number];
 export interface HotkeyBinding {
   action: HotkeyAction;

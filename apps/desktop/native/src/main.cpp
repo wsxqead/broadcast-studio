@@ -40,6 +40,7 @@
 
 #include "audio_source.hpp"
 #include "hotkeys.hpp"
+#include "scene_switcher.hpp"
 #include "update_service.hpp"
 #include "url_redact.hpp"
 #include <util/bmem.h>
@@ -368,6 +369,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		failures += source_filters::self_test(); // filter allow-list (Phase 5.5)
 		failures += ffmpeg_custom::self_test();
 		failures += hotkeys::self_test();        // shortcut validation (Phase 5.5)
+		failures += SceneSwitcher::self_test();  // window title rules (WP2)
 		failures += instances::self_test();      // instance names (WP2)
 		failures += obs_import::self_test();     // OBS settings conversion (Phase 6.2)
 		failures += update_crypto::self_test();  // CNG sign/verify (Phase 7)

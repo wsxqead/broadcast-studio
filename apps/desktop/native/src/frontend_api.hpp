@@ -3,11 +3,13 @@
 // OBS frontend API compatibility (WP2): the obs_frontend_* functions that scripts, browser sources
 // (window.obsstudio) and plugins call, carried out by this program's own commands.
 //
+// Also provided: profile and scene collection names and switching, the running output objects, and the items
+// plugins add to the tools menu.
 // Provided: scenes and the current/preview scene, the current transition and its duration, studio mode,
 // streaming/recording/replay buffer control and state, events, locale strings, the main window handle.
-// Not provided (they return nothing or do nothing): Qt windows, docks and menus, profiles and scene collections,
-// output/encoder/service objects (the service holds the stream key), projectors, screenshots, virtual camera,
-// save/preload hooks, undo actions, canvases.
+// Not provided (they return nothing or do nothing): Qt windows and docks, creating or deleting profiles and
+// scene collections, the service object (it holds the stream key), projectors, save/preload hooks, undo
+// actions, canvases.
 //
 // Calls from other threads (script timers run on the graphics thread) never wait for the main thread: questions
 // are answered from the last known state and actions are carried out later.
@@ -19,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 class FrontendApi {
 public:
@@ -38,6 +41,8 @@ public:
 	void closing();                       // before the content goes
 	void on_app_event(const char *event); // main thread
 	void process();                       // main thread
+	std::vector<std::string> tool_names() const; // the tools menu items modules added
+	bool run_tool(size_t index);                 // main thread
 
 private:
 	class Callbacks;

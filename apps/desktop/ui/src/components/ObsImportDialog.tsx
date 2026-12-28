@@ -3,7 +3,7 @@ import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
 import { BridgeError } from '../protocol/bridge';
 import { useLang, useT, type MessageKey } from '../i18n';
-import type { ObsImportResult, ObsReportEntry, ObsScan } from '../protocol/types';
+import type { HotkeyBinding, HotkeyState, ObsImportResult, ObsReportEntry, ObsScan } from '../protocol/types';
 import { Badge, type BadgeTone } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
@@ -17,7 +17,7 @@ const STATUSES = ['ok', 'partial', 'unsupported', 'manual'] as const;
  * creates NEW profile / scene collection / presets and never changes existing ones; applying the
  * new profile is a separate, explicit step. Stream keys are not read.
  */
-export function ObsImportDialog({ onClose, autoPreview = false }: { onClose: () => void; autoPreview?: boolean }) {
+export function ObsImportDialog({ onClose, autoPreview = false, onHotkeys }: { onClose: () => void; autoPreview?: boolean; onHotkeys: (b: HotkeyBinding[]) => void }) {
   const { bridge, state, run } = useApp();
   const t = useT();
   const lang = useLang();
@@ -28,6 +28,8 @@ export function ObsImportDialog({ onClose, autoPreview = false }: { onClose: () 
   const [report, setReport] = useState<ObsImportResult | null>(null);
   const [done, setDone] = useState<ObsImportResult | null>(null);
   const [hideOk, setHideOk] = useState(true);
+  const [withKeys, setWithKeys] = useState(false);
+  const [withDocks, setWithDocks] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const live =
@@ -85,8 +87,12 @@ export function ObsImportDialog({ onClose, autoPreview = false }: { onClose: () 
     setBusy(true);
     setError('');
     bridge
-      .request<ObsImportResult>(cmd, params, 120000)
-      .then((r) => (cmd === 'obs.preview' ? setReport(r) : setDone(r)))
+      .request<ObsImportResult>(cmd, cmd === 'obs.import' ? { ...params, hotkeys: withKeys, docks: withDocks } : params, 120000)
+      .then(async (r) => {
+        if (cmd === 'obs.preview') return setReport(r);
+        setDone(r);
+        if (r.hotkeysAdded) onHotkeys((await bridge.request<HotkeyState>('hotkey.get')).bindings);
+      })
       .catch((e: unknown) => setError(describeError(lang, e)))
       .finally(() => setBusy(false));
   };
@@ -211,6 +217,17 @@ export function ObsImportDialog({ onClose, autoPreview = false }: { onClose: () 
             </table>
             {sum.truncated && <p className="small muted">{t('obs.truncated')}</p>}
           </div>
+          {!done && (
+            <>
+              <label className="small">
+                <input type="checkbox" checked={withKeys} onChange={(e) => setWithKeys(e.target.checked)} data-testid="obs-with-hotkeys" /> {t('b5.obs.hotkeys')}
+              </label>
+              <label className="small">
+                <input type="checkbox" checked={withDocks} onChange={(e) => setWithDocks(e.target.checked)} data-testid="obs-with-docks" /> {t('b5.obs.docks')}
+              </label>
+            </>
+          )}
+          {done && (withKeys || withDocks) && <p className="small">{t('b5.obs.added', { keys: done.hotkeysAdded ?? 0, docks: done.docksAdded ?? 0 })}</p>}
           {!done && <p className="small muted">{t('obs.newOnly')}</p>}
           {done && <p className="small muted">{t('obs.applyHint')}</p>}
         </div>

@@ -3,8 +3,10 @@
  * generated sources as the product, so the names are Onframe's. */
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "shared-memory-queue.h"
+#include "tiny-nv12-scale.h"
 
 typedef HRESULT(WINAPI *get_class_fn)(REFCLSID, REFIID, void **);
 
@@ -42,7 +44,21 @@ int wmain(int argc, wchar_t **argv)
 		return 0;
 	}
 	video_queue_get_info(vq, &cx, &cy, &interval);
-	printf("state=%d %ux%u interval=%llu\n", (int)video_queue_state(vq), cx, cy, (unsigned long long)interval);
+	if (argc == 2 && wcscmp(argv[1], L"pixel") == 0) {
+		/* the luma in the middle of the newest frame; asking the state first maps the frames */
+		video_queue_state(vq);
+		nv12_scale_t scale = {0};
+		uint8_t *frame = (uint8_t *)calloc(1, (size_t)cx * cy * 3 / 2);
+		uint64_t ts = 0;
+		nv12_scale_init(&scale, TARGET_FORMAT_NV12, (int)cx, (int)cy, (int)cx, (int)cy);
+		if (frame && video_queue_read(vq, &scale, frame, &ts))
+			printf("luma=%d\n", frame[(size_t)cx * (cy / 2) + cx / 2]);
+		else
+			printf("luma=none\n");
+		free(frame);
+	} else {
+		printf("state=%d %ux%u interval=%llu\n", (int)video_queue_state(vq), cx, cy, (unsigned long long)interval);
+	}
 	video_queue_close(vq);
 	return 0;
 }

@@ -153,7 +153,7 @@ try {
   check('GetStreamStatus when idle', (await c.req('GetStreamStatus')).responseData.outputActive === false);
   check('StopStream when idle is refused (501)', (await c.req('StopStream')).requestStatus.code === 501);
   const key = await c.req('GetStreamServiceSettings');
-  check('the stream settings cannot be asked for (204)', !key.requestStatus.result && key.requestStatus.code === 204);
+  check('the stream settings answer holds no address or key', key.requestStatus.result && JSON.stringify(key.responseData.streamServiceSettings) === '{}');
   check('a missing field is named (300)', (await c.req('SetCurrentProgramScene', {})).requestStatus.code === 300);
   check('an unknown scene (600)', (await c.req('SetCurrentProgramScene', { sceneName: 'none' })).requestStatus.code === 600);
   const many = await Promise.all(Array.from({ length: 50 }, () => c.req('GetSceneList')));

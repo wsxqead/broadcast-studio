@@ -8,6 +8,7 @@ import { Dialog } from './ui/Dialog';
 interface Status {
   enabled: boolean;
   external: boolean;
+  allowService: boolean;
   port: number;
   listening: boolean;
   error: '' | 'port_in_use' | 'no_password' | 'network';
@@ -25,6 +26,7 @@ export function RemoteControlDialog({ onClose }: { onClose: () => void }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [external, setExternal] = useState(false);
+  const [allowService, setAllowService] = useState(false);
   const [port, setPort] = useState('4456');
   const [password, setPassword] = useState('');
   const [generated, setGenerated] = useState('');
@@ -34,6 +36,7 @@ export function RemoteControlDialog({ onClose }: { onClose: () => void }) {
     setStatus(s);
     setEnabled(s.enabled);
     setExternal(s.external);
+    setAllowService(s.allowService);
     setPort(String(s.port));
   }, []);
   useEffect(() => {
@@ -74,7 +77,7 @@ export function RemoteControlDialog({ onClose }: { onClose: () => void }) {
           <Button
             variant="primary"
             disabled={!status}
-            onClick={() => void send('websocket.set', { enabled, external, port: Number(port) || 0 })}
+            onClick={() => void send('websocket.set', { enabled, external, allowService, port: Number(port) || 0 })}
             data-testid="remote-apply"
           >
             {t('remote.apply')}
@@ -97,6 +100,11 @@ export function RemoteControlDialog({ onClose }: { onClose: () => void }) {
         {t('remote.external')}
       </label>
       {external && <p className="small warning">{t('remote.externalWarning')}</p>}
+      <label className="cfg-row small">
+        <input type="checkbox" checked={allowService} onChange={(e) => setAllowService(e.target.checked)} data-testid="remote-service" />
+        {t('b5.remote.service')}
+      </label>
+      {allowService && <p className="small warning">{t('b5.remote.serviceWarning')}</p>}
       <div className="cfg-row small">
         <input
           type="password"

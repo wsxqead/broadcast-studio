@@ -152,6 +152,7 @@
     "virtualcam.get",
     "virtualcam.start",
     "virtualcam.stop",
+    "virtualcam.set",
     "screenshot.take",
     "projector.open",
     "projector.close",
@@ -197,7 +198,14 @@
     "window.get",
     "window.fullscreen",
     "stats.get",
-    "encoderTest.start"
+    "encoderTest.start",
+    "hotkey.engineList",
+    "hotkey.engineTrigger",
+    "switcher.get",
+    "switcher.set",
+    "plugin.setEnabled",
+    "frontend.tools",
+    "frontend.runTool"
   ],
   "events": [
     "engine.ready",
@@ -1395,7 +1403,7 @@
     "websocket.set": {
       "params": {"enabled": "bool", "external": "bool", "port": "int"},
       "result": "as websocket.get",
-      "notes": "remote_control.cpp; off by default, 127.0.0.1 unless external"
+      "notes": "remote_control.cpp; off by default, 127.0.0.1 unless external; optional allowService:bool (stream address/key writes, off by default)"
     },
     "websocket.setPassword": {
       "params": {"password": "string?"},
@@ -1422,6 +1430,11 @@
       "result": "{active,registered}",
       "notes": "virtual_camera.cpp"
     },
+    "virtualcam.set": {
+      "params": {"type": "string", "name": "string?"},
+      "result": "{active,registered,type,name,scenes,sources}",
+      "notes": "virtual_camera.cpp; type = program, scene or source: what the camera shows, kept over a restart; get, start and stop answer the same fields"
+    },
     "screenshot.take": {
       "params": {"source": "string?"},
       "result": "{file}",
@@ -1432,9 +1445,44 @@
       "result": "{file}",
       "notes": "diag_export.cpp; consent must be true; the user picks the file; logs are redacted; nothing is sent"
     },
+    "hotkey.engineList": {
+      "params": {},
+      "result": "{hotkeys:[{id,name,owner,kind}]}",
+      "notes": "engine_hotkeys.cpp; shortcuts plugins, scripts and sources registered with libobs"
+    },
+    "hotkey.engineTrigger": {
+      "params": {"id": "string"},
+      "result": "{}",
+      "notes": "engine_hotkeys.cpp; press and release"
+    },
+    "switcher.get": {
+      "params": {},
+      "result": "{enabled,intervalMs,otherwise,rules:[{window,scene}]}",
+      "notes": "scene_switcher.cpp; foreground window title decides the scene"
+    },
+    "switcher.set": {
+      "params": {"enabled": "bool", "intervalMs": "int", "otherwise": "string", "rules": "array"},
+      "result": "as switcher.get",
+      "notes": "scene_switcher.cpp; window = exact title or regular expression, scene = name"
+    },
+    "plugin.setEnabled": {
+      "params": {"id": "string", "enabled": "bool"},
+      "result": "as plugin.list",
+      "notes": "plugin_host.cpp; takes effect at the next start"
+    },
+    "frontend.tools": {
+      "params": {},
+      "result": "{tools:[{name}]}",
+      "notes": "frontend_api.cpp; tools menu items added by plugins"
+    },
+    "frontend.runTool": {
+      "params": {"index": "int"},
+      "result": "as frontend.tools",
+      "notes": "frontend_api.cpp"
+    },
     "plugin.list": {
       "params": {},
-      "result": "{plugins:[{id,path,status,types,frontend}],restartNeeded}",
+      "result": "{plugins:[{id,path,status,types,frontend,enabled}],restartNeeded}",
       "notes": "plugin_host.cpp"
     },
     "plugin.add": {
@@ -1539,7 +1587,7 @@
         "collection": "string?"
       },
       "result": "{summary:{profile,collection,scenes,sources,ok,partial,unsupported,manual,truncated},entries:[{area,status,item,note}],profileError,collectionError,profileName,collectionName,profileId,collectionId}",
-      "notes": "config_service.cpp:1950-2062; same params as obs.preview; creates new items only"
+      "notes": "config_service.cpp; same params as obs.preview plus optional hotkeys:bool, docks:bool; creates new items only; result adds hotkeysAdded, docksAdded"
     },
     "update.getState": {
       "params": {},

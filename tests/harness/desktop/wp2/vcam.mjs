@@ -59,6 +59,56 @@ try {
   check('the shared memory is gone after an abnormal end', probe() === 'closed', probe());
   app = await launch(`${work}/data`);
   check('starts again afterwards', (await app.req('virtualcam.start')).active === true);
+
+  // ---- a scene or a source instead of Program
+  const scene = 'vcam-scene';
+  await app.req('scene.create', { name: scene });
+  const sceneId = (await app.req('scene.list')).scenes.find((s) => s.name === scene).id;
+  const color = (await app.req('source.types')).types.find((t) => t.category === 'color').id;
+  await app.req('source.create', { sceneId, type: color, name: 'vcam-color', settings: { color: 0xffffffff, width: 1920, height: 1080 } });
+  const luma = () => Number(probe('pixel').split('=')[1]);
+  const why = () => JSON.stringify(((r) => [r.status, r.stdout, r.stderr])(spawnSync(`${build}/probe.exe`, ['pixel'], { encoding: 'utf8' })));
+  const listed = await app.req('virtualcam.get');
+  check('scenes and picture sources can be chosen', listed.type === 'program' && listed.scenes.some((s) => s.name === scene) && listed.sources.some((s) => s.name === 'vcam-color'), JSON.stringify(listed));
+  const onScene = await app.req('virtualcam.set', { type: 'scene', name: scene });
+  await sleep(1000);
+  check('switches to a scene while running', onScene.active === true && onScene.type === 'scene' && /state=2/.test(probe()), probe());
+  // Program is another scene: only the chosen one is white
+  check('the camera shows the chosen scene, not Program', luma() > 200, why());
+  const onSource = await app.req('virtualcam.set', { type: 'source', name: 'vcam-color' });
+  await sleep(500);
+  check('and to one source', onSource.active === true && onSource.name === 'vcam-color' && /state=2/.test(probe()), probe());
+  const missing = await app.raw('virtualcam.set', { type: 'source', name: 'no-such' });
+  check('an unknown name is refused', !missing.ok && missing.error.message.startsWith('vcam_missing|'), JSON.stringify(missing.error));
+  check('and the choice stays', (await app.req('virtualcam.get')).name === 'vcam-color');
+  await app.req('virtualcam.stop');
+  await app.quit();
+  app = await launch(`${work}/data`);
+  const kept = await app.req('virtualcam.get');
+  check('the choice is kept over a restart', kept.type === 'source' && kept.name === 'vcam-color', JSON.stringify([kept.type, kept.name]));
+  check('starts with it', (await app.req('virtualcam.start')).active === true);
+  await sleep(500);
+  const collection = await app.req('config.create', { kind: 'sceneCollection' });
+  const profile = (await app.req('config.list')).activeProfileId;
+  await app.req('config.update', { kind: 'profile', id: profile, data: { sceneCollectionId: collection.id } });
+  await app.req('profile.apply', { id: profile });
+  await sleep(2500);
+  const after = await app.req('virtualcam.get');
+  check('a changed scene collection leaves it running', after.active === true && app.exit === null, JSON.stringify([after.active, after.name, after.sources]));
+  await sleep(500);
+  check('a source that is gone gives a black picture', luma() < 40, why());
+  check('back to Program while running', (await app.req('virtualcam.set', { type: 'program' })).active === true);
+
+  // the screen: choosing a kind there takes its first entry
+  await app.click('button', '파일');
+  await sleep(300);
+  await app.click('[role=menuitem]', '가상 카메라');
+  await sleep(800);
+  await app.evaluate(`(() => { const s = document.querySelector('[data-testid=vcam-type]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'scene'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await sleep(800);
+  const chosen = await app.req('virtualcam.get');
+  check('the screen chooses a scene', chosen.type === 'scene' && chosen.name !== '' && (await app.evaluate(`document.querySelector('[data-testid=vcam-name]')?.value`)) === chosen.name, JSON.stringify([chosen.type, chosen.name]));
+  writeFileSync(`${work}/vcam-dialog.png`, Buffer.from(await app.shot(), 'base64'));
   await app.quit();
   check('closes normally while running', app.exit === 0, `${app.exit}`);
 } catch (e) {

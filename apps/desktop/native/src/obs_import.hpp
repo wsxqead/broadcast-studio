@@ -52,6 +52,13 @@ struct Capabilities {
 	std::function<bool(const std::string &)> encoder_available;  // "nvenc", "x264", "hevc", "av1"
 	std::function<bool(bool input, const std::string &)> device_exists; // WASAPI endpoint id; may be empty (unknown)
 	std::function<bool(const std::string &)> file_exists;        // may be empty (unknown)
+	std::string id_tag; // put into the new ids, so a binding to them never hits an item of another collection
+};
+
+// A shortcut of the OBS files in this program's terms; added only when the user asks for it.
+struct Hotkey {
+	std::string action, arg, code;
+	bool ctrl = false, alt = false, shift = false;
 };
 
 struct Candidate {
@@ -89,6 +96,7 @@ struct Result {
 	std::string collection_name;
 	bool has_profile = false;
 	Report report;
+	std::vector<Hotkey> hotkeys;
 	int scenes = 0, sources = 0;
 	std::string profile_error, collection_error; // "reason|detail" when that selected part could not be converted
 };
@@ -103,6 +111,9 @@ bool convert_profile(const Ini &ini, const std::string &fallback_name, obs_data_
 
 // Files -> Result (reads the selected profile folder / collection file; every file read is read-only and size limited).
 Result load(const Candidate *profile, const Candidate *collection, const Capabilities &caps);
+
+// Custom browser docks OBS remembers (user.ini / global.ini): title and address, at most 8.
+std::vector<std::pair<std::string, std::string>> browser_docks(const std::filesystem::path &root);
 
 int self_test();
 

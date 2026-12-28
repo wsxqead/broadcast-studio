@@ -123,6 +123,7 @@ void PluginHost::read()
 		if (obs_data_get_bool(d, "crashed") || e.loading)
 			e.status = "crashed";
 		e.loading = false;
+		e.disabled = obs_data_get_bool(d, "disabled");
 		entries_.push_back(std::move(e));
 	}
 }
@@ -137,6 +138,8 @@ bool PluginHost::save() const
 		obs_data_set_string(d, "sha256", e.sha256.c_str());
 		if (e.loading)
 			obs_data_set_bool(d, "loading", true);
+		if (e.disabled)
+			obs_data_set_bool(d, "disabled", true);
 		if (e.status == "crashed")
 			obs_data_set_bool(d, "crashed", true);
 		obs_data_array_push_back(arr, d);
@@ -148,7 +151,7 @@ bool PluginHost::save() const
 void PluginHost::load_all()
 {
 	for (auto &e : entries_)
-		if (e.status != "crashed")
+		if (e.status != "crashed" && !e.disabled)
 			load(e);
 }
 
@@ -234,6 +237,7 @@ obs_data_t *PluginHost::list() const
 		obs_data_set_string(d, "status", e.status.c_str());
 		obs_data_set_string(d, "types", e.types.c_str());
 		obs_data_set_bool(d, "frontend", e.frontend);
+		obs_data_set_bool(d, "enabled", !e.disabled);
 		obs_data_array_push_back(arr, d);
 	}
 	obs_data_set_array(out, "plugins", arr);
@@ -281,6 +285,17 @@ bool PluginHost::handle(const protocol::Request &req, OBSDataAutoRelease &result
 		}
 		e.frontend = image.frontend;
 		entries_.push_back(std::move(e));
+	} else if (c == "plugin.setEnabled") {
+		std::string id;
+		bool enabled = false;
+		if (!protocol::get_string(req.params, "id", id, err, 32) || !protocol::get_bool(req.params, "enabled", enabled, err))
+			return false;
+		const auto it = std::find_if(entries_.begin(), entries_.end(), [&](const Entry &e) { return e.id == id; });
+		if (it == entries_.end()) {
+			err = {"not_found", "not_found|plugin"};
+			return false;
+		}
+		it->disabled = !enabled; // takes effect at the next start
 	} else if (c == "plugin.remove") {
 		std::string id;
 		if (!protocol::get_string(req.params, "id", id, err, 32))

@@ -3,6 +3,7 @@ import { enP13 } from './p13';
 import { enP14 } from './p14';
 import { enP15 } from './p15';
 import { enB4 } from './b4';
+import { enB5 } from './b5';
 import { enP16 } from './p16';
 
 export const en: Messages = {
@@ -1127,7 +1128,7 @@ export const en: Messages = {
   'reason.python_version': '{d} is not supported. Choose Python 3.12 or older.',
   'menu.vcam': 'Virtual camera',
   'vcam.title': 'Virtual camera',
-  'vcam.hint': 'Sends the Program picture to other programs as the camera "Onframe Virtual Camera". Video only.',
+  'vcam.hint': 'Sends the chosen picture (the Program by default) to other programs as the camera "Onframe Virtual Camera". Video only.',
   'vcam.on': 'Running.',
   'vcam.off': 'Off.',
   'vcam.start': 'Start',
@@ -1402,4 +1403,5 @@ export const en: Messages = {
   ...enP15,
   ...enP16,
   ...enB4,
+  ...enB5,
 };

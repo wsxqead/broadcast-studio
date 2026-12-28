@@ -51,6 +51,7 @@ export function TopBar(props: {
   onMissingFiles: () => void;
   onRemote: () => void;
   onPlugins: () => void;
+  onSwitcher: () => void;
   onVirtualCamera: () => void;
   onScreenshot: () => void;
   onDiagExport: () => void;
@@ -105,6 +106,7 @@ export function TopBar(props: {
             { label: t('menu.missing'), onSelect: props.onMissingFiles },
             { label: t('menu.remote'), onSelect: props.onRemote },
             { label: t('menu.plugins'), onSelect: props.onPlugins },
+            { label: t('b5.menu.switcher'), onSelect: props.onSwitcher },
             { label: t('menu.vcam'), onSelect: props.onVirtualCamera },
             { label: t('menu.screenshot'), onSelect: props.onScreenshot },
             { label: t('menu.obsImport'), onSelect: props.onObsImport, separator: true },

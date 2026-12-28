@@ -29,6 +29,7 @@ import { DockManager } from './components/DockManager';
 import { StatsView } from './components/StatsView';
 import { applyAppearance, cleanAppearance, saveAppearance, storedAppearance, APPEARANCE_KEY } from './app/appearance';
 import { HotkeyDialog } from './components/HotkeyDialog';
+import { SceneSwitcherDialog } from './components/SceneSwitcherDialog';
 import { InstanceDialog } from './components/InstanceDialog';
 import { VirtualCameraDialog } from './components/VirtualCameraDialog';
 import { PluginsDialog } from './components/PluginsDialog';
@@ -135,7 +136,7 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
   const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
-  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'missing' | 'remote' | 'plugins' | 'vcam' | 'screenshot' | 'projector' | 'custom' | 'log' | 'diag' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'missing' | 'remote' | 'plugins' | 'switcher' | 'vcam' | 'screenshot' | 'projector' | 'custom' | 'log' | 'diag' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
   const [takenAtStart, setTakenAtStart] = useState(0);
   // Phase 14: first-run state (host onboarding), the feature guide and the wizard's channel defaults.
   const [onboarding, setOnboarding] = useState<AppSettings['onboarding']>('');
@@ -696,6 +697,12 @@ export function App() {
         case 'studio.transition':
           void run('studio.transition');
           break;
+        case 'engine.hotkey':
+          if (arg)
+            void bridge
+              .request('hotkey.engineTrigger', { id: arg })
+              .catch(() => dispatch({ type: 'notice', level: 'error', text: translate(lang, 'b5.hotkey.gone'), at: Date.now() }));
+          break;
       }
     },
     [lang, run, actions],
@@ -814,6 +821,7 @@ export function App() {
               onMissingFiles={() => setDialog('missing')}
               onRemote={() => setDialog('remote')}
               onPlugins={() => setDialog('plugins')}
+              onSwitcher={() => setDialog('switcher')}
               onVirtualCamera={() => setDialog('vcam')}
               onScreenshot={() => setDialog('screenshot')}
               onProjector={() => setDialog('projector')}
@@ -882,7 +890,7 @@ export function App() {
           {dialog === 'preflight' && <PreflightDialog onClose={() => setDialog(null)} />}
           {dialog === 'recordings' && <RecordingFilesDialog onClose={() => setDialog(null)} />}
           {dialog === 'docks' && <DockManager initial={dockInitial} onClose={() => setDialog(null)} />}
-          {dialog === 'obsImport' && <ObsImportDialog autoPreview={obsAutoPreview} onClose={() => setDialog(null)} />}
+          {dialog === 'obsImport' && <ObsImportDialog autoPreview={obsAutoPreview} onHotkeys={setHotkeyBindings} onClose={() => setDialog(null)} />}
           {dialog === 'instances' && <InstanceDialog onClose={() => setDialog(null)} />}
           {dialog === 'vcam' && <VirtualCameraDialog onClose={() => setDialog(null)} />}
           {dialog === 'screenshot' && <ScreenshotDialog onClose={() => setDialog(null)} />}
@@ -891,6 +899,7 @@ export function App() {
           {dialog === 'projector' && <ProjectorDialog onClose={() => setDialog(null)} />}
           {dialog === 'diag' && <DiagExportDialog onClose={() => setDialog(null)} />}
           {dialog === 'plugins' && <PluginsDialog onClose={() => setDialog(null)} />}
+          {dialog === 'switcher' && <SceneSwitcherDialog onClose={() => setDialog(null)} />}
           {dialog === 'remote' && <RemoteControlDialog onClose={() => setDialog(null)} />}
           {dialog === 'scripts' && <ScriptsDialog onClose={() => setDialog(null)} />}
           {dialog === 'missing' && <MissingFilesDialog onClose={() => setDialog(null)} />}

@@ -9,7 +9,7 @@ import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { filterArg, itemArg } from '../app/toggles';
 
-const NEEDS_ARG: readonly HotkeyAction[] = ['scene.select', 'audio.toggleMute', 'media.playPause', 'media.restart', 'audio.pushToTalk', 'audio.pushToMute', 'source.toggle', 'filter.toggle', 'screenshot.source', 'transition.quick', 'audio.mute', 'audio.unmute', 'media.stop', 'media.next', 'media.previous', 'source.show', 'source.hide', 'item.toggle'];
+const NEEDS_ARG: readonly HotkeyAction[] = ['scene.select', 'audio.toggleMute', 'media.playPause', 'media.restart', 'audio.pushToTalk', 'audio.pushToMute', 'source.toggle', 'filter.toggle', 'screenshot.source', 'transition.quick', 'audio.mute', 'audio.unmute', 'media.stop', 'media.next', 'media.previous', 'source.show', 'source.hide', 'item.toggle', 'engine.hotkey'];
 
 /**
  * Keyboard shortcuts (Phase 5.5). Each row: action (+ scene / audio channel),
@@ -97,9 +97,19 @@ export function HotkeyDialog({ onClose, onSaved }: { onClose: () => void; onSave
       setItems(all.flat());
     })().catch(() => undefined);
   }, [bridge, state.scenes?.scenes]);
+  // Shortcuts that plugins and scripts registered with the engine.
+  const [engine, setEngine] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    bridge
+      .request<{ hotkeys: { id: string; name: string; owner: string }[] }>('hotkey.engineList')
+      .then((r) => setEngine(r.hotkeys.map((h) => ({ id: h.id, name: h.owner ? `${h.owner} › ${h.name}` : h.name }))))
+      .catch(() => setEngine([]));
+  }, [bridge]);
   const quick = (state.transition?.quick ?? []).map((q, i) => ({ id: String(i + 1), name: `${i + 1}. ${[...(state.transition?.types ?? []), ...(state.transition?.instances ?? [])].find((x) => x.id === q.type)?.name ?? q.type} ${q.durationMs} ms` }));
   const argOptions = (a: HotkeyAction) =>
-    a === 'item.toggle'
+    a === 'engine.hotkey'
+      ? engine
+      : a === 'item.toggle'
       ? items
       : a === 'transition.quick'
         ? quick
@@ -184,6 +194,7 @@ export function HotkeyDialog({ onClose, onSaved }: { onClose: () => void; onSave
                 <td>
                   {NEEDS_ARG.includes(r.action) ? (
                     <select value={r.arg ?? ''} aria-label={t('hotkeys.target')} onChange={(e) => update(i, { arg: e.target.value })}>
+                      {r.action === 'engine.hotkey' && r.arg && !engine.some((o) => o.id === r.arg) && <option value={r.arg}>{r.arg.split('\u001f').slice(1).join(' › ')}</option>}
                       {argOptions(r.action).map((o) => (
                         <option key={o.id} value={o.id}>
                           {o.name}

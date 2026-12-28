@@ -13,6 +13,7 @@
 // events, logs or exports.
 
 #include "engine_controller.hpp"
+#include "obs_import.hpp"
 #include "protocol.hpp"
 #include "settings_store.hpp"
 
@@ -71,6 +72,7 @@ public:
 	void save_workspace_docks(obs_data_array_t *docks);
 	obs_data_array_t *hotkeys() const; // caller releases (validated by the caller)
 	bool set_hotkeys(obs_data_array_t *list, std::string &error);
+	int add_hotkeys(obs_import::Result &imported); // how many joined the list
 	// WP1: main window placement (app settings, this PC only). get returns false when nothing was saved.
 	bool window_placement(RECT &normal, bool &maximized) const;
 	void set_window_placement(const RECT &normal, bool maximized);

@@ -4,6 +4,7 @@
 #include <graphics/graphics.h>
 
 #include <windows.h>
+#include <shlwapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
@@ -78,7 +79,92 @@ bool write_png(const std::filesystem::path &file, uint32_t width, uint32_t heigh
 	       SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
 }
 
+// Scales the BGRA rows and encodes them in memory.
+bool encode_pixels(uint32_t width, uint32_t height, std::vector<uint8_t> &pixels, uint32_t out_w, uint32_t out_h, bool jpeg,
+		   int quality, std::vector<uint8_t> &bytes)
+{
+	ComPtr<IWICImagingFactory> factory;
+	ComPtr<IWICBitmap> bitmap;
+	ComPtr<IWICBitmapScaler> scaler;
+	ComPtr<IWICFormatConverter> converter;
+	ComPtr<IStream> stream;
+	ComPtr<IWICBitmapEncoder> encoder;
+	ComPtr<IWICBitmapFrameEncode> frame;
+	ComPtr<IPropertyBag2> options;
+	stream.Attach(SHCreateMemStream(nullptr, 0));
+	WICPixelFormatGUID format = jpeg ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
+	const WICPixelFormatGUID wanted = format;
+	if (!stream || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+	    FAILED(factory->CreateBitmapFromMemory(width, height, GUID_WICPixelFormat32bppBGRA, width * 4,
+						   static_cast<UINT>(pixels.size()), pixels.data(), &bitmap)) ||
+	    FAILED(factory->CreateBitmapScaler(&scaler)) ||
+	    FAILED(scaler->Initialize(bitmap.Get(), out_w, out_h, WICBitmapInterpolationModeFant)) ||
+	    FAILED(factory->CreateFormatConverter(&converter)) ||
+	    FAILED(converter->Initialize(scaler.Get(), wanted, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
+	    FAILED(factory->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, nullptr, &encoder)) ||
+	    FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) || FAILED(encoder->CreateNewFrame(&frame, &options)))
+		return false;
+	if (jpeg && quality >= 0) {
+		PROPBAG2 name{};
+		wchar_t key[] = L"ImageQuality";
+		name.pstrName = key;
+		VARIANT value;
+		VariantInit(&value);
+		value.vt = VT_R4;
+		value.fltVal = static_cast<float>(quality) / 100.0f;
+		options->Write(1, &name, &value);
+	}
+	if (FAILED(frame->Initialize(options.Get())) || FAILED(frame->SetSize(out_w, out_h)) ||
+	    FAILED(frame->SetPixelFormat(&format)) || !IsEqualGUID(format, wanted) ||
+	    FAILED(frame->WriteSource(converter.Get(), nullptr)) || FAILED(frame->Commit()) || FAILED(encoder->Commit()))
+		return false;
+	STATSTG stat{};
+	const LARGE_INTEGER start{};
+	ULONG read = 0;
+	if (FAILED(stream->Stat(&stat, STATFLAG_NONAME)) || FAILED(stream->Seek(start, STREAM_SEEK_SET, nullptr)))
+		return false;
+	bytes.resize(static_cast<size_t>(stat.cbSize.QuadPart));
+	return SUCCEEDED(stream->Read(bytes.data(), static_cast<ULONG>(bytes.size()), &read)) && read == bytes.size();
+}
+
+std::string base64(const std::vector<uint8_t> &in)
+{
+	static const char *const t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	out.reserve((in.size() + 2) / 3 * 4);
+	for (size_t i = 0; i < in.size(); i += 3) {
+		const size_t left = in.size() - i;
+		const uint32_t v = static_cast<uint32_t>(in[i]) << 16 | (left > 1 ? in[i + 1] << 8 : 0) | (left > 2 ? in[i + 2] : 0);
+		out += t[v >> 18 & 63];
+		out += t[v >> 12 & 63];
+		out += left > 1 ? t[v >> 6 & 63] : '=';
+		out += left > 2 ? t[v & 63] : '=';
+	}
+	return out;
+}
+
 } // namespace
+
+bool encode(const std::string &source_name, uint32_t width, uint32_t height, const std::string &format, int quality,
+	    std::string &data_url, std::string &error)
+{
+	OBSSourceAutoRelease source = obs_get_source_by_name(source_name.c_str());
+	const uint32_t w = source ? obs_source_get_width(source) : 0, h = source ? obs_source_get_height(source) : 0;
+	const bool jpeg = format == "jpg" || format == "jpeg";
+	if (!jpeg && format != "png") {
+		error = "unsupported image format";
+		return false;
+	}
+	std::vector<uint8_t> pixels, bytes;
+	const uint32_t out_w = width ? width : w, out_h = height ? height : h;
+	if (!w || !h || w > kMaxSide || h > kMaxSide || out_w > kMaxSide || out_h > kMaxSide || !render(source, w, h, pixels) ||
+	    !encode_pixels(w, h, pixels, out_w, out_h, jpeg, quality, bytes)) {
+		error = "no picture";
+		return false;
+	}
+	data_url = std::string("data:image/") + (jpeg ? "jpeg" : "png") + ";base64," + base64(bytes);
+	return true;
+}
 
 bool save(const std::string &source_name, const std::filesystem::path &folder, std::filesystem::path &file,
 	  std::string &error)

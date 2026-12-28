@@ -6,7 +6,8 @@
 //
 //  - Off unless the user turns it on. A password is always required.
 //  - Listens on 127.0.0.1; other computers only when the user chooses so (the connection is not encrypted).
-//  - No request returns a stream key, a server address or a file path.
+//  - No request returns a stream key, a server address or a file path. Writing the stream address and key is
+//    off unless the user allows it separately, and is refused while streaming.
 //  - One thread does the network; requests are carried out on the main thread through the same commands the
 //    program's own UI uses, one at a time.
 
@@ -75,12 +76,14 @@ private:
 	Snapshot snapshot();
 	void load();
 	bool save() const;
+	bool set_service(obs_data_t *in, int &code, std::string &comment);
 	obs_data_t *status() const;
 
 	std::filesystem::path file_;
 	CallFn call_;
 	WakeFn wake_;
-	bool enabled_ = false, external_ = false;
+	bool enabled_ = false, external_ = false, allow_service_ = false;
+	std::vector<uint64_t> pictures_; // main thread: times (ms) of recent screenshots
 	int port_ = 4456; // OBS itself uses 4455; each instance has its own settings
 	std::string password_, error_;
 

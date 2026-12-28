@@ -1,7 +1,11 @@
 /* Test-only OBS plugin for plugins.mjs: one video source that draws a solid magenta square. Not part of the
  * product. CRASH_ON_LOAD builds a variant that ends the program while loading. */
 #include <obs-module.h>
+#include <stdio.h>
 #include <stdlib.h>
+#ifdef FRONTEND_EXTRAS
+#include "obs-frontend-api.h"
+#endif
 
 OBS_DECLARE_MODULE()
 
@@ -52,11 +56,43 @@ static struct obs_source_info info = {
 	.video_render = render,
 };
 
+#ifdef FRONTEND_EXTRAS
+/* A shortcut and a tools menu item; each use appends a line to <dll>.hit. */
+static void mark(const char *what)
+{
+	char path[1024];
+	snprintf(path, sizeof(path), "%s.hit", obs_get_module_binary_path(obs_current_module()));
+	FILE *f = fopen(path, "a");
+	if (f) {
+		fprintf(f, "%s\n", what);
+		fclose(f);
+	}
+}
+
+static void on_hotkey(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(hotkey);
+	mark(pressed ? "key down" : "key up");
+}
+
+static void on_tool(void *data)
+{
+	UNUSED_PARAMETER(data);
+	mark("tool");
+}
+#endif
+
 bool obs_module_load(void)
 {
 #ifdef CRASH_ON_LOAD
 	abort();
 #endif
 	obs_register_source(&info);
+#ifdef FRONTEND_EXTRAS
+	obs_hotkey_register_frontend("bs_test_key", "BS test key", on_hotkey, NULL);
+	obs_frontend_add_tools_menu_item("BS test tool", on_tool, NULL);
+#endif
 	return true;
 }

@@ -22,6 +22,7 @@
 #include "plugin_host.hpp"
 #include "virtual_camera.hpp"
 #include "remote_control.hpp"
+#include "scene_switcher.hpp"
 #include "script_host.hpp"
 #include "update_service.hpp"
 #include "webview_host.hpp"
@@ -134,6 +135,8 @@ private:
 	void finish_shutdown();
 	bool handle_hotkey_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	void apply_hotkeys(); // from the settings at startup
+	void apply_imported(const protocol::Request &req, obs_data_t *result); // shortcuts and docks of an OBS import
+	bool frontend_tool_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	bool projector_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	projector::Projectors projectors_;
 	bool handle_update_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
@@ -157,6 +160,7 @@ private:
 	std::unique_ptr<PluginHost> plugins_; // third-party OBS plugins the user added
 	std::unique_ptr<FrontendApi> frontend_; // obs_frontend_* for scripts, browser sources and plugins
 	std::unique_ptr<RemoteControl> remote_; // external control (WebSocket); exists while the engine runs
+	std::unique_ptr<SceneSwitcher> switcher_; // automatic scene switching
 	// A command for the engine, from the UI or an external controller.
 	// A command from the frontend API or the remote control.
 	bool screenshot_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);

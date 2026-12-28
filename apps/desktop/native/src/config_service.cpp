@@ -1,5 +1,7 @@
 #include "encoder_options.hpp"
 #include "config_service.hpp"
+
+#include "hotkeys.hpp"
 #include "url_redact.hpp"
 #include "video_rules.hpp"
 
@@ -751,6 +753,38 @@ bool ConfigService::set_hotkeys(obs_data_array_t *list, std::string &error)
 	OBSDataAutoRelease app = deep_copy(store_.app());
 	obs_data_set_array(app, "hotkeys", list);
 	return store_.save_app(app, error);
+}
+
+// Imported shortcuts join the existing ones: a chord already in use is left as it is.
+int ConfigService::add_hotkeys(obs_import::Result &r)
+{
+	OBSDataArrayAutoRelease stored = hotkeys();
+	std::vector<hotkeys::Binding> list;
+	std::string error;
+	if (!hotkeys::parse(stored, list, error))
+		return 0;
+	int added = 0;
+	for (const auto &h : r.hotkeys) {
+		OBSDataArrayAutoRelease next = hotkeys::to_json(list);
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_string(d, "action", h.action.c_str());
+		if (!h.arg.empty())
+			obs_data_set_string(d, "arg", h.arg.c_str());
+		obs_data_set_string(d, "code", h.code.c_str());
+		obs_data_set_bool(d, "ctrl", h.ctrl);
+		obs_data_set_bool(d, "alt", h.alt);
+		obs_data_set_bool(d, "shift", h.shift);
+		obs_data_array_push_back(next, d);
+		std::vector<hotkeys::Binding> parsed;
+		if (hotkeys::parse(next, parsed, error)) {
+			list = std::move(parsed);
+			++added;
+		} else {
+			r.report.add("hotkey", "partial", h.action, "hotkey_skipped|" + error);
+		}
+	}
+	OBSDataArrayAutoRelease clean = hotkeys::to_json(list);
+	return added && set_hotkeys(clean, error) ? added : 0;
 }
 
 bool ConfigService::window_placement(RECT &normal, bool &maximized) const
@@ -2797,7 +2831,12 @@ bool ConfigService::handle_obs(const protocol::Request &req, OBSDataAutoRelease 
 		fail(err, "invalid_params", "obs_nothing_selected");
 		return false;
 	}
-	obs_import::Result r = obs_import::load(profile, collection, obs_capabilities());
+	// What the user ticked: shortcuts and browser docks are added only on request.
+	const bool add_keys = has(p, "hotkeys") && obs_data_get_bool(p, "hotkeys");
+	const bool add_docks = has(p, "docks") && obs_data_get_bool(p, "docks");
+	obs_import::Capabilities caps = obs_capabilities();
+	caps.id_tag = SettingsStore::new_id().substr(0, 6) + "-";
+	obs_import::Result r = obs_import::load(profile, collection, caps);
 	const bool can_profile = profile && r.has_profile;
 	const bool can_collection = collection && r.collection;
 	if (c == "obs.preview") {
@@ -2912,8 +2951,20 @@ bool ConfigService::handle_obs(const protocol::Request &req, OBSDataAutoRelease 
 		}
 	}
 	host_log::info("settings: OBS import saved %zu item(s) as new entries (keys not read, OBS files untouched)", saved.size() + (profile_id.empty() ? 0 : 1));
+	const int keys_added = add_keys ? add_hotkeys(r) : 0;
 	changed();
 	result = obs_report_json(r);
+	obs_data_set_int(result, "hotkeysAdded", keys_added);
+	if (add_docks) {
+		OBSDataArrayAutoRelease docks = obs_data_array_create();
+		for (const auto &[title, url] : obs_import::browser_docks(scan.root)) {
+			OBSDataAutoRelease d = obs_data_create();
+			obs_data_set_string(d, "name", title.c_str());
+			obs_data_set_string(d, "url", url.c_str());
+			obs_data_array_push_back(docks, d);
+		}
+		obs_data_set_array(result, "docks", docks); // created by the program, which owns the docks
+	}
 	obs_data_set_string(result, "profileId", profile_id.c_str());
 	obs_data_set_string(result, "collectionId", collection_id.c_str());
 	return true;

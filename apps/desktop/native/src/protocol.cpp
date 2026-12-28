@@ -44,7 +44,7 @@ const std::vector<std::string> &commands()
 		"transition.list",  "transition.set", "transition.add", "transition.rename", "transition.remove", "transition.setQuick",   "hotkey.get",        "hotkey.set",
 		// Phase 6: platform adapters
 		"platform.list",    "service.list",    
-		"virtualcam.get",  "virtualcam.start", "virtualcam.stop",
+		"virtualcam.get",  "virtualcam.start", "virtualcam.stop",  "virtualcam.set",
 		"screenshot.take", "projector.open", "projector.close", "projector.list",  "diag.export",
 		"plugin.list",      "plugin.add",      "plugin.remove",
 		"websocket.get",    "websocket.set",   "websocket.setPassword",
@@ -58,7 +58,8 @@ const std::vector<std::string> &commands()
 		"update.getState", "update.check", "update.download", "update.cancel", "update.apply", "diag.crashInfo", "diag.openCrashFolder", "diag.ackCrash",
 		// Phase 15: detached panel windows
 		"panel.open", "panel.close", "panel.dock", "panel.list",
-		"window.get", "window.fullscreen", "stats.get", "encoderTest.start"};
+		"window.get", "window.fullscreen", "stats.get", "encoderTest.start",
+		"hotkey.engineList", "hotkey.engineTrigger", "switcher.get", "switcher.set", "plugin.setEnabled", "frontend.tools", "frontend.runTool"};
 	return list;
 }
 

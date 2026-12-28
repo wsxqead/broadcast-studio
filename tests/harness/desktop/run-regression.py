@@ -173,7 +173,7 @@ def main():
     run("integration-1", ["py", "-I", f"{H}\\run-integration.py", "--mode", "1", "--work", work], work=(work, "*.log"))
     for name in ("effects", "encoders", "instances", "sources", "recording", "ui", "verify", "verify-update",
                  "stinger-cases", "stinger", "network", "transition-swap", "vst", "services", "scripts", "devices",
-                 "websocket", "frontend", "plugins", "vcam", "features", "vertical", "portrait-scene", "scene-filters", "item-extras", "edit-undo", "output-automation", "stream-codecs", "record-codecs", "stream-protocols", "custom-output", "environment", "audio-settings", "projectors", "record-formats", "video-settings", "remux-batch", "stream-more", "edit-scenes", "transitions", "browser-media", "browser-widgets", "environment-ops"):
+                 "websocket", "frontend", "plugins", "vcam", "features", "vertical", "portrait-scene", "scene-filters", "item-extras", "edit-undo", "output-automation", "stream-codecs", "record-codecs", "stream-protocols", "custom-output", "environment", "audio-settings", "projectors", "record-formats", "video-settings", "remux-batch", "stream-more", "edit-scenes", "transitions", "browser-media", "browser-widgets", "environment-ops", "extensions"):
         extra = {}
         if name == "verify-update":
             if not os.environ.get("BS_INSTALLED"):
@@ -187,6 +187,7 @@ def main():
     if os.environ.get("BS_OBS_BUILD"):
         run("wp1-multi", ["node", f"{H}\\wp1\\multi.mjs", f"{run_dir}/wp1-multi",
                           os.environ["BS_OBS_BUILD"] + "/rundir/RelWithDebInfo"])
+        run("wp2-obs-real-import", ["node", f"{H}\\wp2\\obs-real-import.mjs", f"{run_dir}/wp2-obs-real-import"])
 
     failed = [r for r in results if r["problems"]]
     with open(run_dir + "/summary.json", "w", encoding="utf-8") as f:

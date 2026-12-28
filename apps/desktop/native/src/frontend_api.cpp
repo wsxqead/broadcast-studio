@@ -26,10 +26,17 @@ public:
 		int duration = 0;
 	};
 
+	// Profiles and scene collections: names and ids only.
+	struct Configs {
+		std::vector<std::pair<std::string, std::string>> profiles, collections; // id, name
+		std::string profile, collection;                                       // ids in use
+	};
+
 	// ---- main thread ----
 	void loaded()
 	{
 		read(state_);
+		read(configs_);
 		ready_ = true;
 		fire(OBS_FRONTEND_EVENT_FINISHED_LOADING);
 	}
@@ -45,6 +52,30 @@ public:
 		if (ready_ && !dirty_.exchange(true))
 			host_.wake();
 	}
+	void config_changed()
+	{
+		if (ready_ && !config_dirty_.exchange(true))
+			host_.wake();
+	}
+	void announce_configs()
+	{
+		Configs now;
+		if (!read(now))
+			return;
+		Configs was;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			was = std::exchange(configs_, now);
+		}
+		if (now.profiles != was.profiles)
+			fire(OBS_FRONTEND_EVENT_PROFILE_LIST_CHANGED);
+		if (now.profile != was.profile)
+			fire(OBS_FRONTEND_EVENT_PROFILE_CHANGED);
+		if (now.collections != was.collections)
+			fire(OBS_FRONTEND_EVENT_SCENE_COLLECTION_LIST_CHANGED);
+		if (now.collection != was.collection)
+			fire(OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED);
+	}
 	void replay_saved()
 	{
 		saved_ = true;
@@ -59,6 +90,8 @@ public:
 		}
 		for (auto &f : todo)
 			f();
+		if (ready_ && config_dirty_.exchange(false))
+			announce_configs();
 		if (!ready_ || !dirty_.exchange(false))
 			return;
 		State now;
@@ -213,9 +246,10 @@ public:
 	void obs_frontend_replay_buffer_save() override { act("replay.save"); }
 	void obs_frontend_replay_buffer_stop() override { act("replay.stop"); }
 	bool obs_frontend_replay_buffer_active() override { return snapshot().replay; }
-	obs_output_t *obs_frontend_get_streaming_output() override { return nullptr; }
-	obs_output_t *obs_frontend_get_recording_output() override { return nullptr; }
-	obs_output_t *obs_frontend_get_replay_buffer_output() override { return nullptr; }
+	// The outputs as libobs holds them; null while none runs (the program makes them per session).
+	obs_output_t *obs_frontend_get_streaming_output() override { return output(Kind::stream); }
+	obs_output_t *obs_frontend_get_recording_output() override { return output(Kind::record); }
+	obs_output_t *obs_frontend_get_replay_buffer_output() override { return output(Kind::replay); }
 	obs_service_t *obs_frontend_get_streaming_service() override { return nullptr; } // holds the stream key
 	void obs_frontend_set_streaming_service(obs_service_t *) override {}
 	void obs_frontend_save_streaming_service() override {}
@@ -241,20 +275,67 @@ public:
 	bool obs_frontend_is_theme_dark() override { return true; }
 	bool obs_frontend_is_safe_mode_enabled() override { return false; }
 
+	// ---- profiles and scene collections ----
+	void obs_frontend_get_scene_collections(std::vector<std::string> &names) override
+	{
+		for (const auto &c : configs().collections)
+			names.push_back(c.second);
+	}
+	char *obs_frontend_get_current_scene_collection() override
+	{
+		const Configs c = configs();
+		return bstrdup(name_of(c.collections, c.collection).c_str());
+	}
+	// As the program's own UI does it: the profile in use points at the chosen collection.
+	void obs_frontend_set_current_scene_collection(const char *name) override
+	{
+		const Configs c = configs();
+		const std::string collection = id_of(c.collections, name), profile = c.profile;
+		if (collection.empty() || collection == c.collection || profile.empty())
+			return;
+		act("config.update", [profile, collection](obs_data_t *p) {
+			obs_data_set_string(p, "kind", "profile");
+			obs_data_set_string(p, "id", profile.c_str());
+			OBSDataAutoRelease data = obs_data_create();
+			obs_data_set_string(data, "sceneCollectionId", collection.c_str());
+			obs_data_set_obj(p, "data", data);
+		});
+	}
+	void obs_frontend_get_profiles(std::vector<std::string> &names) override
+	{
+		for (const auto &p : configs().profiles)
+			names.push_back(p.second);
+	}
+	char *obs_frontend_get_current_profile() override
+	{
+		const Configs c = configs();
+		return bstrdup(name_of(c.profiles, c.profile).c_str());
+	}
+	void obs_frontend_set_current_profile(const char *name) override
+	{
+		const Configs c = configs();
+		const std::string id = id_of(c.profiles, name);
+		if (!id.empty() && id != c.profile)
+			act("profile.apply", [id](obs_data_t *p) { obs_data_set_string(p, "id", id.c_str()); });
+	}
+
+	// ---- the tools menu: listed in the program's plugin and script screens ----
+	void obs_frontend_add_tools_menu_item(const char *name, obs_frontend_cb callback, void *private_data) override
+	{
+		if (!name || !*name || !callback)
+			return;
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (tools_.size() < 32)
+			tools_.push_back({std::string(name).substr(0, 128), callback, private_data});
+	}
+
 	// ---- not provided ----
-	void obs_frontend_get_scene_collections(std::vector<std::string> &) override {}
-	char *obs_frontend_get_current_scene_collection() override { return bstrdup(""); }
-	void obs_frontend_set_current_scene_collection(const char *) override {}
 	bool obs_frontend_add_scene_collection(const char *) override { return false; }
-	void obs_frontend_get_profiles(std::vector<std::string> &) override {}
-	char *obs_frontend_get_current_profile() override { return bstrdup(""); }
 	char *obs_frontend_get_current_profile_path() override { return bstrdup(""); }
-	void obs_frontend_set_current_profile(const char *) override {}
 	void obs_frontend_create_profile(const char *) override {}
 	void obs_frontend_duplicate_profile(const char *) override {}
 	void obs_frontend_delete_profile(const char *) override {}
 	void *obs_frontend_add_tools_menu_qaction(const char *) override { return nullptr; }
-	void obs_frontend_add_tools_menu_item(const char *, obs_frontend_cb, void *) override {}
 	bool obs_frontend_add_dock_by_id(const char *, const char *, void *) override { return false; }
 	void obs_frontend_remove_dock(const char *) override {}
 	bool obs_frontend_add_custom_qdock(const char *, void *) override { return false; }
@@ -291,7 +372,7 @@ public:
 		const std::string copy = name;
 		act("screenshot.take", [copy](obs_data_t *p) { obs_data_set_string(p, "source", copy.c_str()); });
 	}
-	obs_output_t *obs_frontend_get_virtualcam_output() override { return nullptr; }
+	obs_output_t *obs_frontend_get_virtualcam_output() override { return output(Kind::camera); }
 	void obs_frontend_start_virtualcam() override { act("virtualcam.start"); }
 	void obs_frontend_stop_virtualcam() override { act("virtualcam.stop"); }
 	bool obs_frontend_virtualcam_active() override { return snapshot().camera; }
@@ -315,7 +396,107 @@ public:
 	bool obs_frontend_can_paste_sceneitem(bool) override { return false; }
 	void obs_frontend_paste_sceneitem(obs_scene_t *, bool) override {}
 
+public:
+	std::vector<std::string> tool_names() const
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		std::vector<std::string> out;
+		for (const auto &t : tools_)
+			out.push_back(t.name);
+		return out;
+	}
+	bool run_tool(size_t index) // main thread, as a menu click
+	{
+		Tool tool;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			if (index >= tools_.size())
+				return false;
+			tool = tools_[index];
+		}
+		tool.callback(tool.data);
+		return true;
+	}
+
 private:
+	struct Tool {
+		std::string name;
+		obs_frontend_cb callback = nullptr;
+		void *data = nullptr;
+	};
+	enum class Kind { stream, record, replay, camera };
+
+	static obs_output_t *output(Kind kind)
+	{
+		struct Search {
+			Kind kind;
+			obs_output_t *found = nullptr;
+		} search{kind};
+		obs_enum_outputs(
+			[](void *p, obs_output_t *o) {
+				auto &s = *static_cast<Search *>(p);
+				const char *id = obs_output_get_id(o), *name = obs_output_get_name(o);
+				const bool session = name && std::strncmp(name, "ms_", 3) == 0;
+				const bool replay = id && std::strcmp(id, "replay_buffer") == 0;
+				const bool match = s.kind == Kind::camera   ? id && std::strcmp(id, "onframe_virtualcam") == 0
+						   : !session               ? false
+						   : s.kind == Kind::replay ? replay
+						   : s.kind == Kind::stream ? obs_output_get_service(o) != nullptr
+									    : !replay && !obs_output_get_service(o);
+				if (match && obs_output_active(o))
+					s.found = obs_output_get_ref(o);
+				return !s.found;
+			},
+			&search);
+		return search.found;
+	}
+
+	static std::string name_of(const std::vector<std::pair<std::string, std::string>> &list, const std::string &id)
+	{
+		for (const auto &e : list)
+			if (e.first == id)
+				return e.second;
+		return "";
+	}
+	static std::string id_of(const std::vector<std::pair<std::string, std::string>> &list, const char *name)
+	{
+		for (const auto &e : list)
+			if (name && e.second == name)
+				return e.first;
+		return "";
+	}
+	bool read(Configs &out) const
+	{
+		OBSDataAutoRelease none = obs_data_create(), all;
+		protocol::Error err;
+		if (!host_.call("config.list", none, all, err))
+			return false;
+		Configs c;
+		c.profile = obs_data_get_string(all, "activeProfileId");
+		OBSDataAutoRelease items = obs_data_get_obj(all, "items");
+		for (const char *kind : {"profile", "sceneCollection"}) {
+			const bool profiles = std::strcmp(kind, "profile") == 0;
+			OBSDataArrayAutoRelease arr = items ? obs_data_get_array(items, kind) : nullptr;
+			for (size_t i = 0; arr && i < obs_data_array_count(arr); ++i) {
+				OBSDataAutoRelease d = obs_data_array_item(arr, i);
+				const std::string id = obs_data_get_string(d, "id");
+				(profiles ? c.profiles : c.collections).emplace_back(id, obs_data_get_string(d, "name"));
+				if (profiles && id == c.profile)
+					c.collection = obs_data_get_string(d, "sceneCollectionId");
+			}
+		}
+		out = std::move(c);
+		return true;
+	}
+	Configs configs() const
+	{
+		Configs now;
+		if (on_main() && read(now))
+			return now;
+		std::lock_guard<std::mutex> lock(mutex_);
+		return configs_;
+	}
+
 	config_t *config() // plugins read settings from it; an empty one is safer than none
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
@@ -469,9 +650,11 @@ private:
 	config_t *config_ = nullptr;
 	mutable std::mutex mutex_; // state_, listeners_, later_
 	State state_;
+	Configs configs_;
+	std::vector<Tool> tools_;
 	std::vector<std::pair<obs_frontend_event_cb, void *>> listeners_;
 	std::vector<std::function<void()>> later_;
-	std::atomic<bool> ready_{false}, dirty_{false}, saved_{false};
+	std::atomic<bool> ready_{false}, dirty_{false}, saved_{false}, config_dirty_{false};
 	std::atomic<uint64_t> last_picture_{0};
 };
 
@@ -499,6 +682,10 @@ void FrontendApi::on_app_event(const char *event)
 {
 	static const char *const kWatched[] = {"scene.changed", "transition.changed", "output.stateChanged",
 					       "replay.stateChanged", "recording.stateChanged", "virtualcam.stateChanged"};
+	if (std::strcmp(event, "config.changed") == 0) {
+		callbacks_->config_changed();
+		return;
+	}
 	if (std::strcmp(event, "replay.saved") == 0) {
 		callbacks_->replay_saved();
 		return;
@@ -508,6 +695,16 @@ void FrontendApi::on_app_event(const char *event)
 			callbacks_->changed();
 			return;
 		}
+}
+
+std::vector<std::string> FrontendApi::tool_names() const
+{
+	return callbacks_->tool_names();
+}
+
+bool FrontendApi::run_tool(size_t index)
+{
+	return callbacks_->run_tool(index);
 }
 
 void FrontendApi::process()

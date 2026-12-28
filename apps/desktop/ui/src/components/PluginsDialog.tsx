@@ -11,6 +11,7 @@ interface Plugin {
   status: string;
   types: string;
   frontend: boolean;
+  enabled: boolean;
 }
 interface List {
   plugins: Plugin[];
@@ -24,9 +25,10 @@ export function PluginsDialog({ onClose }: { onClose: () => void }) {
   const lang = useLang();
   const [list, setList] = useState<List>({ plugins: [], restartNeeded: false });
   const [error, setError] = useState('');
+  const [tools, setTools] = useState<{ name: string }[]>([]);
 
   const run = useCallback(
-    async (cmd: 'plugin.add' | 'plugin.remove', params: Record<string, unknown>) => {
+    async (cmd: 'plugin.add' | 'plugin.remove' | 'plugin.setEnabled', params: Record<string, unknown>) => {
       try {
         setError('');
         setList(await bridge.request<List>(cmd, params));
@@ -41,6 +43,10 @@ export function PluginsDialog({ onClose }: { onClose: () => void }) {
     bridge
       .request<List>('plugin.list')
       .then((r) => alive && setList(r))
+      .catch(() => undefined);
+    bridge
+      .request<{ tools: { name: string }[] }>('frontend.tools')
+      .then((r) => alive && setTools(r.tools))
       .catch(() => undefined);
     return () => {
       alive = false;
@@ -85,12 +91,26 @@ export function PluginsDialog({ onClose }: { onClose: () => void }) {
               {p.types ? ` · ${p.types}` : ''}
             </div>
             {p.frontend && <div className="small warning">{t('plugins.frontend')}</div>}
+            <label className="small">
+              <input type="checkbox" checked={p.enabled} onChange={(e) => void run('plugin.setEnabled', { id: p.id, enabled: e.target.checked })} data-testid="plugin-enabled" />
+              {t('b5.plugins.enabled')}
+            </label>{' '}
             <Button small onClick={() => void run('plugin.remove', { id: p.id })}>
               {t('plugins.remove')}
             </Button>
           </li>
         ))}
       </ul>
+      {tools.length > 0 && (
+        <div data-testid="plugin-tools">
+          <p className="small muted">{t('b5.plugins.tools')}</p>
+          {tools.map((tool, index) => (
+            <Button key={index} small onClick={() => void bridge.request('frontend.runTool', { index }).catch((e) => setError(describeError(lang, e)))}>
+              {tool.name}
+            </Button>
+          ))}
+        </div>
+      )}
     </Dialog>
   );
 }

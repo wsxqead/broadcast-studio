@@ -2,6 +2,7 @@ import { koP13 } from './p13';
 import { koP14 } from './p14';
 import { koP15 } from './p15';
 import { koB4 } from './b4';
+import { koB5 } from './b5';
 import { koP16 } from './p16';
 // Korean (primary). Keys are shared with en.ts; the type check in index.ts
 // makes sure both languages have the same keys.
@@ -1127,7 +1128,7 @@ export const ko = {
   'reason.python_version': '{d}은 지원하지 않습니다. Python 3.12 이하를 지정하세요.',
   'menu.vcam': '가상 카메라',
   'vcam.title': '가상 카메라',
-  'vcam.hint': '방송 화면(Program)을 다른 프로그램에서 "Onframe Virtual Camera" 카메라로 고를 수 있게 내보냅니다. 영상만 보냅니다.',
+  'vcam.hint': '고른 화면(기본: 방송 화면)을 다른 프로그램에서 "Onframe Virtual Camera" 카메라로 고를 수 있게 내보냅니다. 영상만 보냅니다.',
   'vcam.on': '내보내는 중입니다.',
   'vcam.off': '꺼져 있습니다.',
   'vcam.start': '시작',
@@ -1402,4 +1403,5 @@ export const ko = {
   ...koP15,
   ...koP16,
   ...koB4,
+  ...koB5,
 } as const;

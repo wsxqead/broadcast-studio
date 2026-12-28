@@ -34,6 +34,7 @@ private:
 		std::string types;      // what it registered, for the list
 		bool loading = false;   // on disk while being loaded
 		bool frontend = false;  // uses obs_frontend_* functions
+		bool disabled = false;  // kept in the list but not loaded
 	};
 
 	void load(Entry &e);

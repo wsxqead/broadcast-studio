@@ -9,6 +9,8 @@
 
 #include "remote_control.hpp"
 
+#include "screenshot.hpp"
+
 #include "credential_store.hpp"
 #include "host_log.hpp"
 
@@ -28,6 +30,8 @@ constexpr size_t kMaxInbox = 256;
 constexpr size_t kMaxBatch = 64; // requests in one batch
 constexpr size_t kMaxBatchReply = 512 * 1024; // later requests of a batch are not run beyond this
 constexpr size_t kMaxCustomEvent = 4 * 1024;
+constexpr size_t kMaxPicturesPerSecond = 4;
+constexpr size_t kMaxPicture = 768 * 1024;     // base64 text; the queue of a client holds 1 MiB
 constexpr size_t kMaxCustomPerSecond = 20;    // all controllers together, so none can flood the others
 constexpr uint64_t kLoginTimeoutMs = 10000;
 constexpr size_t kMaxFailures = 5; // wrong passwords within a minute, then that address is not let in for that minute
@@ -163,7 +167,8 @@ std::string timecode(double seconds)
 	return text;
 }
 
-// The requests this program answers. Stream service settings are deliberately absent (they hold the key).
+// The requests this program answers. Stream service settings are never handed out (they hold the key); they can be
+// written only when the user allows that separately.
 const char *const kRequests[] = {
 	"GetVersion", "GetSceneList", "GetCurrentProgramScene", "SetCurrentProgramScene", "GetCurrentPreviewScene",
 	"SetCurrentPreviewScene", "GetStudioModeEnabled", "SetStudioModeEnabled", "TriggerStudioModeTransition", "GetSceneItemList",
@@ -173,7 +178,8 @@ const char *const kRequests[] = {
 	"GetReplayBufferStatus", "StartReplayBuffer", "StopReplayBuffer", "ToggleReplayBuffer", "SaveReplayBuffer",
 	"GetStats", "GetVideoSettings", "BroadcastCustomEvent", "GetVirtualCamStatus", "StartVirtualCam", "StopVirtualCam",
 	"ToggleVirtualCam", "GetSceneTransitionList", "GetCurrentSceneTransition", "SetCurrentSceneTransition",
-	"SetCurrentSceneTransitionDuration", "CreateRecordChapter"};
+	"SetCurrentSceneTransitionDuration", "CreateRecordChapter", "GetSourceScreenshot", "GetStreamServiceSettings",
+	"SetStreamServiceSettings"};
 
 } // namespace
 
@@ -206,6 +212,7 @@ void RemoteControl::load()
 	if (!d)
 		return;
 	enabled_ = obs_data_get_bool(d, "enabled");
+	allow_service_ = obs_data_get_bool(d, "allowService");
 	external_ = obs_data_get_bool(d, "external");
 	const long long port = obs_data_get_int(d, "port");
 	if (port >= 1024 && port <= 65535)
@@ -217,6 +224,7 @@ bool RemoteControl::save() const
 	OBSDataAutoRelease d = obs_data_create();
 	obs_data_set_bool(d, "enabled", enabled_);
 	obs_data_set_bool(d, "external", external_);
+	obs_data_set_bool(d, "allowService", allow_service_);
 	obs_data_set_int(d, "port", port_);
 	const auto u8 = file_.u8string();
 	return obs_data_save_json_safe(d, std::string(u8.begin(), u8.end()).c_str(), "tmp", "bak");
@@ -839,6 +847,42 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 		return true;
 	}
 
+	if (type == "GetSourceScreenshot") {
+		std::string name, format, error, data;
+		if (!param("sourceName", name) || !param("imageFormat", format))
+			return false;
+		const long long w = obs_data_get_int(in, "imageWidth"), h = obs_data_get_int(in, "imageHeight");
+		if ((obs_data_has_user_value(in, "imageWidth") && (w < 8 || w > 4096)) ||
+		    (obs_data_has_user_value(in, "imageHeight") && (h < 8 || h > 4096)))
+			return fail(402, "the image size is out of range (8 to 4096)");
+		const long long quality = obs_data_has_user_value(in, "imageCompressionQuality")
+						  ? obs_data_get_int(in, "imageCompressionQuality")
+						  : -1;
+		if (quality > 100 || quality < -1)
+			return fail(402, "the quality is out of range");
+		// Encoding costs the program time: a few pictures a second, all controllers together.
+		const uint64_t now = GetTickCount64();
+		std::erase_if(pictures_, [now](uint64_t at) { return now - at >= 1000; });
+		if (pictures_.size() >= kMaxPicturesPerSecond)
+			return fail(207, "too many screenshots; try again later");
+		pictures_.push_back(now);
+		if (!screenshot::encode(name, static_cast<uint32_t>(w), static_cast<uint32_t>(h), format,
+					static_cast<int>(quality), data, error))
+			return fail(error == "no picture" ? 600 : 400, error);
+		if (data.size() > kMaxPicture)
+			return fail(402, "the picture is too large; ask for a smaller size or jpg");
+		obs_data_set_string(out, "imageData", data.c_str());
+		return true;
+	}
+	if (type == "GetStreamServiceSettings") {
+		obs_data_set_string(out, "streamServiceType", "rtmp_custom");
+		OBSDataAutoRelease empty = obs_data_create(); // the address and the key stay in the program
+		obs_data_set_obj(out, "streamServiceSettings", empty);
+		return true;
+	}
+	if (type == "SetStreamServiceSettings")
+		return set_service(in, code, comment);
+
 	// ---- program statistics and settings (no paths, no addresses)
 	if (type == "GetStats") {
 		video_t *video = obs_get_video();
@@ -1269,11 +1313,70 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 	return call(start ? "recording.start" : "recording.stop", nullptr, r);
 }
 
+// The address and key of the profile's first channel, through the same checks as the program's own screens.
+bool RemoteControl::set_service(obs_data_t *in, int &code, std::string &comment)
+{
+	const auto fail = [&](int c, const std::string &why) {
+		code = c;
+		comment = why;
+		return false;
+	};
+	if (!allow_service_)
+		return fail(703, "changing the stream settings is turned off in this program");
+	const std::string kind = obs_data_get_string(in, "streamServiceType");
+	OBSDataAutoRelease settings = obs_data_get_obj(in, "streamServiceSettings");
+	const std::string server = settings ? obs_data_get_string(settings, "server") : "";
+	std::string key = settings ? obs_data_get_string(settings, "key") : "";
+	if (kind != "rtmp_custom" || (server.empty() && key.empty()))
+		return fail(400, "only rtmp_custom with a server or a key is supported");
+
+	protocol::Error err;
+	OBSDataAutoRelease none = obs_data_create(), outputs, all, result;
+	if (!call_("output.list", none, outputs, err) || !call_("config.list", none, all, err))
+		return fail(702, err.message);
+	for (const auto &o : array_of(outputs, "outputs"))
+		if (busy(obs_data_get_string(o, "state")))
+			return fail(500, "a stream is running");
+	const std::string active = obs_data_get_string(all, "activeProfileId");
+	OBSDataAutoRelease items = obs_data_get_obj(all, "items");
+	std::string preset;
+	for (const auto &p : array_of(items, "profile"))
+		if (active == obs_data_get_string(p, "id"))
+			for (const auto &o : array_of(p, "outputs"))
+				if (preset.empty())
+					preset = obs_data_get_string(o, "streamPresetId");
+	if (preset.empty())
+		return fail(600, "the profile has no stream channel");
+	if (!server.empty()) {
+		OBSDataAutoRelease p = obs_data_create(), data = obs_data_create(), service = obs_data_create(),
+				   values = obs_data_create();
+		obs_data_set_string(p, "kind", "streamPreset");
+		obs_data_set_string(p, "id", preset.c_str());
+		obs_data_set_string(service, "adapter", "custom-rtmp");
+		obs_data_set_string(values, "server", server.c_str());
+		obs_data_set_obj(service, "settings", values);
+		obs_data_set_obj(data, "service", service);
+		obs_data_set_obj(p, "data", data);
+		if (!call_("config.update", p, result, err))
+			return fail(err.code == "invalid_params" ? 400 : 702, err.message);
+	}
+	if (!key.empty()) {
+		OBSDataAutoRelease p = obs_data_create(), done;
+		obs_data_set_string(p, "presetId", preset.c_str());
+		obs_data_set_string(p, "value", key.c_str());
+		SecureZeroMemory(key.data(), key.size());
+		if (!call_("secret.set", p, done, err))
+			return fail(err.code == "invalid_params" ? 400 : 702, err.message);
+	}
+	return true;
+}
+
 obs_data_t *RemoteControl::status() const
 {
 	obs_data_t *d = obs_data_create();
 	obs_data_set_bool(d, "enabled", enabled_);
 	obs_data_set_bool(d, "external", external_);
+	obs_data_set_bool(d, "allowService", allow_service_);
 	obs_data_set_int(d, "port", port_);
 	obs_data_set_bool(d, "listening", running_.load());
 	obs_data_set_string(d, "error", error_.c_str());
@@ -1313,10 +1416,14 @@ bool RemoteControl::handle(const protocol::Request &req, OBSDataAutoRelease &res
 		const int was_port = port_;
 		enabled_ = enabled;
 		external_ = external;
+		const bool was_allowed = allow_service_;
+		if (obs_data_has_user_value(req.params, "allowService"))
+			allow_service_ = obs_data_get_bool(req.params, "allowService");
 		port_ = static_cast<int>(port);
 		if (!save()) {
 			enabled_ = was_enabled;
 			external_ = was_external;
+			allow_service_ = was_allowed;
 			port_ = was_port;
 			start();
 			err = {"internal", "save_failed|websocket.json"};

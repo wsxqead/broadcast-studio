@@ -1,4 +1,6 @@
 #include "obs_import.hpp"
+
+#include "hotkeys.hpp"
 #include "video_rules.hpp"
 #include "source_filters.hpp"
 
@@ -147,6 +149,127 @@ fs::path default_root(const fs::path &override_dir)
 	if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata)) && appdata)
 		out = fs::path(appdata) / L"obs-studio";
 	CoTaskMemFree(appdata);
+	return out;
+}
+
+namespace {
+
+// "OBS_KEY_F9" -> the program's key name ("" = a key it cannot bind).
+std::string key_code(const std::string &obs)
+{
+	if (obs.rfind("OBS_KEY_", 0) != 0)
+		return "";
+	const std::string k = obs.substr(8);
+	const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+	if (k.size() == 1 && k[0] >= 'A' && k[0] <= 'Z')
+		return "Key" + k;
+	if (k.size() == 1 && digit(k[0]))
+		return "Digit" + k;
+	if (k.size() == 4 && k.rfind("NUM", 0) == 0 && digit(k[3]))
+		return "Numpad" + k.substr(3);
+	if (k.size() >= 2 && k[0] == 'F' && std::all_of(k.begin() + 1, k.end(), digit))
+		return k;
+	static const std::pair<const char *, const char *> kNamed[] = {
+		{"SPACE", "Space"},           {"INSERT", "Insert"},           {"HOME", "Home"},
+		{"END", "End"},               {"PAGEUP", "PageUp"},           {"PAGEDOWN", "PageDown"},
+		{"PAUSE", "Pause"},           {"NUMPLUS", "NumpadAdd"},       {"NUMMINUS", "NumpadSubtract"},
+		{"NUMASTERISK", "NumpadMultiply"}, {"NUMSLASH", "NumpadDivide"}, {"NUMPERIOD", "NumpadDecimal"},
+		{"MINUS", "Minus"},           {"EQUAL", "Equal"},             {"BRACKETLEFT", "BracketLeft"},
+		{"BRACKETRIGHT", "BracketRight"}, {"SEMICOLON", "Semicolon"}, {"APOSTROPHE", "Quote"},
+		{"COMMA", "Comma"},           {"PERIOD", "Period"},           {"SLASH", "Slash"},
+		{"ASCIITILDE", "Backquote"},  {"QUOTELEFT", "Backquote"},     {"BACKSLASH", "Backslash"}};
+	for (const auto &[from, to] : kNamed)
+		if (k == from)
+			return to;
+	return "";
+}
+
+void add_hotkey(Result &out, obs_data_t *key, const char *action, const std::string &arg, const std::string &item)
+{
+	const std::string obs_key = obs_data_get_string(key, "key");
+	Hotkey h{action, arg, key_code(obs_key), obs_data_get_bool(key, "control"), obs_data_get_bool(key, "alt"),
+		 obs_data_get_bool(key, "shift")};
+	// The same rules the program's own shortcut screen applies.
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_string(d, "action", action);
+	obs_data_set_string(d, "arg", arg.c_str());
+	obs_data_set_string(d, "code", h.code.c_str());
+	obs_data_set_bool(d, "ctrl", h.ctrl);
+	obs_data_set_bool(d, "alt", h.alt);
+	obs_data_set_bool(d, "shift", h.shift);
+	OBSDataArrayAutoRelease one = obs_data_array_create();
+	obs_data_array_push_back(one, d);
+	std::vector<hotkeys::Binding> parsed;
+	std::string error;
+	const std::string label = item.empty() ? std::string(action) : item + " (" + action + ")";
+	if (obs_data_get_bool(key, "command") || h.code.empty() || !hotkeys::parse(one, parsed, error)) {
+		out.report.add("hotkey", "unsupported", label, "hotkey_key|" + obs_key);
+		return;
+	}
+	out.report.add("hotkey", "ok", label, "hotkey|" + hotkeys::chord(parsed.front()));
+	out.hotkeys.push_back(std::move(h));
+}
+
+// basic.ini [Hotkeys]: each value is {"bindings":[...]} (the replay buffer keeps its own object).
+void convert_profile_hotkeys(const Ini &ini, Result &out)
+{
+	const auto section = ini.find("Hotkeys");
+	if (section == ini.end())
+		return;
+	static const std::pair<const char *, const char *> kActions[] = {
+		{"OBSBasic.StartStreaming", "stream.start"},      {"OBSBasic.StopStreaming", "stream.stop"},
+		{"OBSBasic.StartRecording", "record.start"},      {"OBSBasic.StopRecording", "record.stop"},
+		{"OBSBasic.PauseRecording", "record.pause"},      {"OBSBasic.UnpauseRecording", "record.unpause"},
+		{"OBSBasic.SplitFile", "record.split"},           {"OBSBasic.AddChapterMarker", "record.chapter"},
+		{"OBSBasic.StartReplayBuffer", "replay.start"},   {"OBSBasic.StopReplayBuffer", "replay.stop"},
+		{"OBSBasic.StartVirtualCam", "virtualcam.start"}, {"OBSBasic.StopVirtualCam", "virtualcam.stop"},
+		{"OBSBasic.Screenshot", "screenshot.program"},    {"OBSBasic.Transition", "studio.transition"}};
+	for (const auto &[name, value] : section->second) {
+		OBSDataAutoRelease d = obs_data_create_from_json(value.c_str());
+		if (!d)
+			continue;
+		const bool replay = name == "ReplayBuffer";
+		OBSDataArrayAutoRelease keys = obs_data_get_array(d, replay ? "ReplayBuffer.Save" : "bindings");
+		const char *action = replay ? "replay.save" : nullptr;
+		for (const auto &[from, to] : kActions)
+			if (name == from)
+				action = to;
+		for (size_t i = 0; action && keys && i < obs_data_array_count(keys); ++i) {
+			OBSDataAutoRelease k = obs_data_array_item(keys, i);
+			add_hotkey(out, k, action, "", "");
+		}
+	}
+}
+
+} // namespace
+
+std::vector<std::pair<std::string, std::string>> browser_docks(const std::filesystem::path &root)
+{
+	std::vector<std::pair<std::string, std::string>> out;
+	// A scan reports the "basic" folder; the program settings are beside it.
+	const std::filesystem::path base = root.filename() == L"basic" ? root.parent_path() : root;
+	for (const wchar_t *file : {L"user.ini", L"global.ini"}) {
+		std::string text, error;
+		if (!read_file(base / file, text, error))
+			continue;
+		const Ini ini = parse_ini(text);
+		const auto section = ini.find("BasicWindow");
+		if (section == ini.end())
+			continue;
+		const auto value = section->second.find("ExtraBrowserDocks");
+		if (value == section->second.end())
+			continue;
+		OBSDataAutoRelease d = obs_data_create_from_json(("{\"d\":" + value->second + "}").c_str());
+		OBSDataArrayAutoRelease arr = d ? obs_data_get_array(d, "d") : nullptr;
+		for (size_t i = 0; arr && i < obs_data_array_count(arr) && out.size() < 8; ++i) {
+			OBSDataAutoRelease e = obs_data_array_item(arr, i);
+			const std::string title = str(e, "title"), url = str(e, "url");
+			if (!title.empty() && url.rfind("https://", 0) == 0)
+				out.emplace_back(title, url);
+		}
+		if (!out.empty())
+			break; // the newer file wins
+	}
 	return out;
 }
 
@@ -513,6 +636,7 @@ public:
 			current = cur->second->out_id;
 		obs_data_set_string(doc, "currentSceneId", current.c_str());
 		convert_transition(doc);
+		convert_hotkeys();
 		out_.collection = doc.Get();
 		obs_data_addref(doc);
 		out_.scenes = static_cast<int>(scenes_doc_.size());
@@ -708,7 +832,7 @@ private:
 
 	std::string next_id(const char *prefix)
 	{
-		return std::string(prefix) + "-" + std::to_string(++counter_);
+		return std::string(prefix) + "-" + caps_.id_tag + std::to_string(++counter_);
 	}
 
 	// ---- inputs
@@ -957,6 +1081,80 @@ private:
 		return id;
 	}
 
+	// OBS: "color-preset" 1 = own colour ("#AARRGGBB"), 2..9 = the eight theme colours.
+	void convert_color(obs_data_t *it, obs_data_t *d)
+	{
+		OBSDataAutoRelease p = obs_data_get_obj(it, "private_settings");
+		const long long preset = p ? obs_data_get_int(p, "color-preset") : 0;
+		static const char *const kPresets[8] = {"red", "yellow", "green", "blue", "blue", "purple", "gray", "gray"};
+		const char *color = nullptr;
+		bool exact = true;
+		if (preset >= 2 && preset <= 9) {
+			color = kPresets[preset - 2];
+			exact = preset != 5 && preset != 9; // cyan and white are not in this program's set
+		} else if (preset == 1) {
+			const std::string hex = str(p, "color");
+			unsigned long v = 0;
+			if (hex.size() >= 7 && hex[0] == '#')
+				v = std::strtoul(hex.c_str() + 1, nullptr, 16);
+			else
+				return;
+			const int r = v >> 16 & 255, g = v >> 8 & 255, b = v & 255;
+			const int hi = std::max({r, g, b}), lo = std::min({r, g, b});
+			if (hi - lo < 40) {
+				color = "gray";
+			} else {
+				double h = hi == r ? (g - b) / double(hi - lo) : hi == g ? 2 + (b - r) / double(hi - lo) : 4 + (r - g) / double(hi - lo);
+				h = h < 0 ? h * 60 + 360 : h * 60;
+				color = h < 15 || h >= 330 ? "red" : h < 45 ? "orange" : h < 75 ? "yellow" : h < 165 ? "green" : h < 260 ? "blue" : "purple";
+			}
+			exact = false;
+		}
+		if (!color)
+			return;
+		obs_data_set_string(d, "color", color);
+		if (!exact)
+			report_.add("source", "partial", str(it, "name"), std::string("color_nearest|") + color);
+	}
+
+	void add_hotkeys(obs_data_t *hotkeys, const std::string &obs_name, const char *action, const std::string &arg,
+			 const std::string &item)
+	{
+		OBSDataArrayAutoRelease keys = hotkeys ? obs_data_get_array(hotkeys, obs_name.c_str()) : nullptr;
+		for (size_t i = 0; keys && i < obs_data_array_count(keys); ++i) {
+			OBSDataAutoRelease k = obs_data_array_item(keys, i);
+			add_hotkey(out_, k, action, arg, item);
+		}
+	}
+
+	void convert_hotkeys()
+	{
+		for (auto &nd : nodes_) {
+			OBSDataAutoRelease hk = obs_data_get_obj(nd.obj, "hotkeys");
+			if (!hk)
+				continue;
+			if (nd.kind == Node::Input) {
+				const std::string arg = &nd == global_desktop_ ? "global:desktop" : &nd == global_mic_ ? "global:mic" : nd.out_id;
+				if (arg.empty())
+					continue;
+				add_hotkeys(hk, "libobs.mute", "audio.mute", arg, nd.name);
+				add_hotkeys(hk, "libobs.unmute", "audio.unmute", arg, nd.name);
+				add_hotkeys(hk, "libobs.push-to-talk", "audio.pushToTalk", arg, nd.name);
+				add_hotkeys(hk, "libobs.push-to-mute", "audio.pushToMute", arg, nd.name);
+			} else if (nd.kind == Node::Scene && !nd.out_id.empty()) {
+				add_hotkeys(hk, "OBSBasic.SelectScene", "scene.select", nd.out_id, nd.name);
+				for_items(nd, [&](obs_data_t *it) {
+					Node *t = resolve(it);
+					if (!t || t->kind != Node::Input || t->out_id.empty())
+						return;
+					const std::string n = std::to_string(obs_data_get_int(it, "id"));
+					add_hotkeys(hk, "libobs.show_scene_item." + n, "source.show", t->out_id, t->name);
+					add_hotkeys(hk, "libobs.hide_scene_item." + n, "source.hide", t->out_id, t->name);
+				});
+			}
+		}
+	}
+
 	obs_data_t *convert_item(obs_data_t *it, const std::string &ref)
 	{
 		obs_data_t *d = obs_data_create();
@@ -981,6 +1179,7 @@ private:
 		obs_data_set_obj(d, "crop", crop);
 		obs_data_set_bool(d, "visible", !has(it, "visible") || obs_data_get_bool(it, "visible"));
 		obs_data_set_bool(d, "locked", obs_data_get_bool(it, "locked"));
+		convert_color(it, d);
 		for (const auto &[from, to] : {std::pair{"show_transition", "showTransition"}, std::pair{"hide_transition", "hideTransition"}}) {
 			OBSDataAutoRelease t = obs_data_get_obj(it, from);
 			const std::string id = t ? str(t, "id") : std::string();
@@ -1422,6 +1621,7 @@ Result load(const Candidate *profile, const Candidate *collection, const Capabil
 					obs_data_erase(ss, "key");
 			}
 			convert_profile(ini, profile->name, se, re, sv, caps, global, collection != nullptr && r.collection, r);
+			convert_profile_hotkeys(ini, r);
 		}
 	}
 	host_log::info("obs import: converted %d scene(s), %d source(s); report ok=%d partial=%d unsupported=%d manual=%d", r.scenes, r.sources,

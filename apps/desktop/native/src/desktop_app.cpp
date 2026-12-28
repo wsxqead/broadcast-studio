@@ -1,4 +1,6 @@
 #include "desktop_app.hpp"
+
+#include "engine_hotkeys.hpp"
 #include "diag_export.hpp"
 #include "screenshot.hpp"
 
@@ -278,7 +280,7 @@ void DesktopApp::init_engine()
 		engine_->set_module_loader([this] { plugins_->load_all(); });
 	const bool ok = spec_ok && engine_->start(cfg, content);
 	if (ok)
-		vcam_ = std::make_unique<VirtualCamera>();
+		vcam_ = std::make_unique<VirtualCamera>(settings_root_ / L"virtualcam.json");
 	config_->attach(engine_.get());
 	if (ok) {
 		// Phase 5.3: finished editor edits are saved like command edits; the
@@ -294,6 +296,11 @@ void DesktopApp::init_engine()
 			[hwnd = hwnd_] { PostMessageW(hwnd, kRemoteMessage, 0, 0); });
 		if (!options_.safe_mode)
 			remote_->start();
+		switcher_ = std::make_unique<SceneSwitcher>(
+			settings_root_ / L"scene-switcher.json",
+			[this](const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err) {
+				return outside_command(cmd, params, result, err);
+			});
 		frontend_->loaded();
 		engine_->editor().set_changed_callback([this]() {
 			if (config_)
@@ -728,10 +735,26 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		ok = handle_encoder_test(req, result, err);
 	} else if (DockHost::owns(req.cmd)) {
 		ok = docks_.handle(req, result, err, web_.rasterization_scale());
+	} else if (req.cmd == "hotkey.engineList") {
+		result = obs_data_create();
+		OBSDataArrayAutoRelease list = engine_ ? engine_hotkeys::list() : obs_data_array_create();
+		obs_data_set_array(result, "hotkeys", list);
+		ok = true;
+	} else if (req.cmd == "hotkey.engineTrigger") {
+		std::string id;
+		if (protocol::get_string(req.params, "id", id, err, 384)) {
+			ok = engine_ && engine_hotkeys::trigger(id);
+			if (ok)
+				result = obs_data_create();
+			else
+				err = {"not_found", "not_found|hotkey"};
+		}
 	} else if (req.cmd == "hotkey.get" || req.cmd == "hotkey.set") {
 		ok = handle_hotkey_command(req, result, err);
 	} else if (ConfigService::is_config_command(req.cmd) && config_) {
 		ok = config_->handle(req, result, err);
+		if (ok && req.cmd == "obs.import")
+			apply_imported(req, result);
 		if (ok && req.cmd == "settings.set")
 			apply_window_options();
 		if (ok && req.cmd == "workspace.switch") {
@@ -776,6 +799,13 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		}
 	} else if (VirtualCamera::owns(req.cmd)) {
 		ok = virtualcam_command(req, result, err);
+	} else if (req.cmd == "frontend.tools" || req.cmd == "frontend.runTool") {
+		ok = frontend_tool_command(req, result, err);
+	} else if (SceneSwitcher::owns(req.cmd)) {
+		if (!switcher_)
+			err = {"not_ready", "engine is starting"};
+		else
+			ok = switcher_->handle(req, result, err);
 	} else if (PluginHost::owns(req.cmd)) {
 		if (!plugins_)
 			err = {"not_ready", "engine is starting"};
@@ -819,6 +849,9 @@ bool DesktopApp::outside_command(const char *cmd, obs_data_t *params, OBSDataAut
 		return projector_command(req, result, err);
 	if (req.cmd == "screenshot.take")
 		return screenshot_command(req, result, err);
+	// Profiles, collections and stream settings (frontend API, remote control) go to the settings, with its rules.
+	if (config_ && ConfigService::is_config_command(req.cmd))
+		return config_->handle(req, result, err);
 	return engine_command(req, result, err);
 }
 
@@ -905,6 +938,57 @@ bool DesktopApp::engine_command(const protocol::Request &req, OBSDataAutoRelease
 	if (ok && config_)
 		config_->after_engine_command(req.cmd);
 	return ok;
+}
+
+void DesktopApp::apply_imported(const protocol::Request &req, obs_data_t *result)
+{
+	if (obs_data_get_int(result, "hotkeysAdded"))
+		apply_hotkeys();
+	OBSDataArrayAutoRelease docks = obs_data_get_array(result, "docks");
+	long long added = 0;
+	for (size_t i = 0; docks && i < obs_data_array_count(docks); ++i) {
+		OBSDataAutoRelease d = obs_data_array_item(docks, i);
+		protocol::Request create;
+		create.id = req.id;
+		create.cmd = "dock.create";
+		create.params = obs_data_create();
+		obs_data_set_string(create.params, "name", obs_data_get_string(d, "name"));
+		obs_data_set_string(create.params, "url", obs_data_get_string(d, "url"));
+		OBSDataAutoRelease out;
+		protocol::Error e;
+		if (docks_.handle(create, out, e, web_.rasterization_scale()))
+			++added;
+		else
+			host_log::info("obs import: a browser dock was not added (%s)", e.message.c_str());
+	}
+	obs_data_set_int(result, "docksAdded", added);
+}
+
+bool DesktopApp::frontend_tool_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (!frontend_) {
+		err = {"not_ready", "engine is starting"};
+		return false;
+	}
+	const std::vector<std::string> names = frontend_->tool_names();
+	if (req.cmd == "frontend.runTool") {
+		int64_t index = -1;
+		if (!protocol::get_int(req.params, "index", index, err))
+			return false;
+		if (index < 0 || !frontend_->run_tool(static_cast<size_t>(index))) {
+			err = {"not_found", "not_found|tool"};
+			return false;
+		}
+	}
+	result = obs_data_create();
+	OBSDataArrayAutoRelease arr = obs_data_array_create();
+	for (const auto &n : names) {
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_string(d, "name", n.c_str());
+		obs_data_array_push_back(arr, d);
+	}
+	obs_data_set_array(result, "tools", arr);
+	return true;
 }
 
 void DesktopApp::apply_hotkeys()
@@ -1545,6 +1629,7 @@ void DesktopApp::finish_shutdown()
 		if (frontend_)
 			frontend_->closing();
 		remote_.reset();
+		switcher_.reset();
 		vcam_.reset(); // its output must be gone before libobs shuts down
 		scripts_.reset(); // scripts may hold sources: unload them before the content goes
 		engine_->release();
@@ -1606,6 +1691,10 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 	case WM_TIMER:
 		if (wparam == kTimerTick && projectors_.count() && engine_ && engine_->ready())
 			projectors_.set_state(engine_->projector_state());
+		if (wparam == kTimerTick && switcher_ && engine_ && engine_->ready())
+			switcher_->tick();
+		if (wparam == kTimerTick && vcam_ && vcam_->following())
+			vcam_->tick();
 		if (wparam == kTimerPush) {
 			DWORD process = 0;
 			GetWindowThreadProcessId(GetForegroundWindow(), &process);

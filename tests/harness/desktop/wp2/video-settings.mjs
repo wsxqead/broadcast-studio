@@ -87,6 +87,19 @@ try {
     if (a.error) console.log(`INFO AV1 NVENC not on this GPU: ${a.error}`);
     else check(`${space} records 10-bit AV1`, a.pix_fmt === 'yuv420p10le', show(a));
   }
+  // the 16-bit 4:2:2 and 4:4:4 and the 10-bit 4:2:0 planar canvases
+  for (const [format, colorSpace, encoder] of [['I010', '709', 'hevc'], ['P216', '2100PQ', 'hevc'], ['P416', '2100PQ', 'hevc']]) {
+    await setEncoder(encoder);
+    const set = await app.raw('config.update', { kind: 'profile', id: profile.id, data: { video: { ...canvas, colorFormat: format, colorSpace } } });
+    await sleep(2500);
+    const s = set.ok ? await record() : { error: set.error.message };
+    const state = await recording();
+    console.log(`INFO ${format}: ${show(s)} ${JSON.stringify(state)}`);
+    // the encoder may refuse (16-bit HDR on this GPU): the recording must then say why, not end silently
+    if (format === 'I010') check('I010 records 10-bit', s.codec_name === 'hevc' && s.pix_fmt === 'yuv420p10le', show(s));
+    else check(`${format} with HDR: a file, or a failure that carries the encoder's reason`, !s.error || (state.state === 'Failed' && /2100/.test(JSON.stringify(state))), JSON.stringify(state));
+  }
+  await setVideo({ ...canvas, colorFormat: 'P010', colorSpace: '2100HLG', sdrWhite: 250, hdrPeak: 1000 });
   await setEncoder('svt_av1', 640, 360);
   const svt = await record();
   check('HDR with the software AV1 encoder records 10-bit', svt.pix_fmt === 'yuv420p10le', show(svt));
