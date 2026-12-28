@@ -1,0 +1,73 @@
+diff --git a/plugins/obs-outputs/rtmp-windows.c b/plugins/obs-outputs/rtmp-windows.c
+index d7674f0..4e0799c 100644
+--- a/plugins/obs-outputs/rtmp-windows.c
++++ b/plugins/obs-outputs/rtmp-windows.c
+@@ -213,7 +213,7 @@ static enum data_ret write_data(struct rtmp_stream *stream, bool *can_write, uin
+ 
+ #define LATENCY_FACTOR 20
+ 
+-static inline void socket_thread_windows_internal(struct rtmp_stream *stream)
++static inline void socket_thread_windows_internal(struct rtmp_stream *stream, OVERLAPPED *send_backlog_overlapped)
+ {
+ 	bool can_write = false;
+ 
+@@ -221,15 +221,12 @@ static inline void socket_thread_windows_internal(struct rtmp_stream *stream)
+ 	size_t latency_packet_size;
+ 	uint64_t last_send_time = 0;
+ 
+-	HANDLE send_backlog_event;
+-	OVERLAPPED send_backlog_overlapped;
++	HANDLE send_backlog_event = send_backlog_overlapped->hEvent;
+ 
+ 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+ 
+ 	WSAEventSelect(stream->rtmp.m_sb.sb_socket, stream->socket_available_event, FD_READ | FD_WRITE | FD_CLOSE);
+ 
+-	send_backlog_event = CreateEvent(NULL, true, false, NULL);
+-
+ 	if (stream->low_latency_mode) {
+ 		delay_time = 1000 / LATENCY_FACTOR;
+ 		latency_packet_size = stream->write_buf_size / (LATENCY_FACTOR - 2);
+@@ -239,9 +236,7 @@ static inline void socket_thread_windows_internal(struct rtmp_stream *stream)
+ 	}
+ 
+ 	if (!stream->disable_send_window_optimization) {
+-		memset(&send_backlog_overlapped, 0, sizeof(send_backlog_overlapped));
+-		send_backlog_overlapped.hEvent = send_backlog_event;
+-		idealsendbacklognotify(stream->rtmp.m_sb.sb_socket, &send_backlog_overlapped, NULL);
++		idealsendbacklognotify(stream->rtmp.m_sb.sb_socket, send_backlog_overlapped, NULL);
+ 	} else {
+ 		blog(LOG_INFO, "socket_thread_windows: Send window "
+ 			       "optimization disabled by user.");
+@@ -284,7 +279,7 @@ static inline void socket_thread_windows_internal(struct rtmp_stream *stream)
+ 			ideal_send_backlog_event(stream, &can_write);
+ 
+ 			ResetEvent(send_backlog_event);
+-			idealsendbacklognotify(stream->rtmp.m_sb.sb_socket, &send_backlog_overlapped, NULL);
++			idealsendbacklognotify(stream->rtmp.m_sb.sb_socket, send_backlog_overlapped, NULL);
+ 			continue;
+ 		}
+ 
+@@ -314,7 +309,21 @@ static inline void socket_thread_windows_internal(struct rtmp_stream *stream)
+ void *socket_thread_windows(void *data)
+ {
+ 	struct rtmp_stream *stream = data;
+-	socket_thread_windows_internal(stream);
++	OVERLAPPED send_backlog_overlapped;
++
++	memset(&send_backlog_overlapped, 0, sizeof(send_backlog_overlapped));
++	send_backlog_overlapped.hEvent = CreateEvent(NULL, true, false, NULL);
++
++	socket_thread_windows_internal(stream, &send_backlog_overlapped);
++
++	/* The notification may still be pending and refers to this stack
++	 * frame: cancel it and wait before the event is closed. */
++	if (!HasOverlappedIoCompleted(&send_backlog_overlapped)) {
++		if (stream->rtmp.m_sb.sb_socket != INVALID_SOCKET)
++			CancelIoEx((HANDLE)stream->rtmp.m_sb.sb_socket, &send_backlog_overlapped);
++		WaitForSingleObject(send_backlog_overlapped.hEvent, 1000);
++	}
++	CloseHandle(send_backlog_overlapped.hEvent);
+ 	return NULL;
+ }
+ #endif

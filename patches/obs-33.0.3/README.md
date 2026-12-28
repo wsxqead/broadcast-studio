@@ -1,6 +1,6 @@
 # OBS 33.0.3 libobs 패치(Onframe 전용)
 
-Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003)에 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
+Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003·0004)에 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
 
 ## 적용 방법
 
@@ -36,6 +36,13 @@ pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 - **전제:** `init_connect`가 이전 `send_thread`를 기다린다. "reconnect"·"stop" 시그널 처리기가 `send_thread` 위에서 동기로 중지를 부르면 안 된다(Onframe은 큐에 넣고 바로 돌아온다).
 - **확인 시험:** `wp3/rtmp-life.mjs`(일반, `--low-latency`), `soak.mjs churn`.
 
+### 0004-rtmp-low-latency-event-close.patch — 저지연 송출의 이벤트 핸들
+
+- **증상:** 저지연 옵션(새 소켓 루프)으로 송출하면 연결마다 이벤트 핸들 1개가 남는다.
+- **원인:** `rtmp-windows.c`가 `send_backlog_event`를 만들고 닫지 않는다. 대기 중인 overlapped 알림도 반환한 함수의 스택을 가리킨 채 남는다.
+- **수정:** 이벤트와 `OVERLAPPED`를 `socket_thread_windows()`가 소유한다. 어느 경로로 끝나든 대기 중인 알림을 `CancelIoEx`로 취소하고(최대 1초 대기) 이벤트를 닫는다.
+- **확인 시험:** `wp3/rtmp-life.mjs --low-latency`(20회씩, 경우별 핸들 증가). 적용 전후: 시작·중지 +31→+11, 송출 중 끊김·재연결 +38→-2, publish 직후 끊김 +42→+2.
+
 ## OBS 버전을 바꿀 때 확인할 것
 
 - 패치가 적용되지 않으면 빌드 스크립트가 중단된다. 원본이 같은 문제를 고쳤으면 해당 패치를 제거한다.
@@ -46,7 +53,6 @@ pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 ## 고치지 않은 원본 결함(코드 검토로 확인, 표시가 없으면 실측하지 않음)
 
 - `reconnect_thread`의 생명주기 경합(생성 직후 중지, detach와 join의 동시 실행, `pthread_create` 오류값 검사).
-- `rtmp-windows.c`: 저지연 옵션 송출은 `send_backlog_event`를 닫지 않아 연결마다 이벤트 핸들 1개가 남는다.
 - `rtmp-stream.c`의 `connect_thread`: 연결 중 중지 때 detach와 join이 겹친다(보통은 무해). 연결 전 조기 실패 반환은 detach하지 않는다.
 - `obs-output.c`: 지연 송출을 연결 중에 강제 중지하고 해제하면 종료 스레드가 회수되지 않을 수 있다.
 - 중지와 연결 끊김이 겹치면 `stop_event`가 남아 다음 연결이 바로 끝날 수 있다.
