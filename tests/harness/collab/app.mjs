@@ -95,10 +95,6 @@ try {
 
   const hostTile = `[...document.querySelectorAll('.tile')].find((t) => t.dataset.identity === 'host')`;
   check('the guest sees the host\'s broadcast picture', await guest.until(`(${hostTile})?.querySelector('video')?.videoWidth > 0`, 20000));
-  const sound = await heard(guest, 'host', [440, 1000, TONES[0], TONES[1]]);
-  check('the guest hears the host\'s chosen sound', sound && Math.max(sound[0], sound[1]) > -60, sound);
-  check('and neither their own voice nor the other guest comes back from the host', sound && sound[2] < -70 && sound[3] < -70, sound);
-
   await app.evaluate(`document.querySelector('[data-layout=grid]').click()`);
   await sleep(1500);
   const shot = await app.req('screenshot.take');
@@ -124,6 +120,23 @@ try {
   const file = readdirSync(rec).map((f) => `${rec}/${f}`).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
   const levels = [TONES[0], TONES[1], 3000].map((f) => level(file, f));
   check('both guests\' sound is in the recording', levels[0] > levels[2] + 20 && levels[1] > levels[2] + 20, levels);
+
+  // Read after the recording: the browser's noise suppression lowers a steady test tone the longer it lasts.
+  // Several readings: the codec's noise sits around -70 dB, so one reading of one bin cannot tell it from a
+  // quiet leak. 520 and 740 Hz carry nothing in this test and show that noise next to the guests' tones.
+  const samples = [];
+  for (let i = 0; i < 6; i++) samples.push(await heard(guest, 'host', [440, 1000, TONES[0], TONES[1], 520, 740]));
+  const mid = (n) => samples.map((x) => x?.[n] ?? 0).sort((a, b) => a - b).slice(2, 4).reduce((a, b) => a + b) / 2;
+  const sound = [0, 1, 2, 3, 4, 5].map(mid);
+  const floor = Math.max(sound[4], sound[5]);
+  check('the guest hears the host\'s chosen sound', Math.max(sound[0], sound[1]) > -60, sound);
+  // A voice that comes back is a steady peak standing out of that noise, far above this limit.
+  check('and neither their own voice nor the other guest comes back from the host', [sound[2], sound[3]].every((v) => v - floor < 8 && v < Math.max(sound[0], sound[1]) - 30), { median: sound, readings: samples });
+  // The same detector on a stream that does carry the other guest's tone: it must see it.
+  const otherId = await guest.evaluate(`[...document.querySelectorAll('.tile')].find((t) => t.dataset.identity !== 'host' && [...t.querySelectorAll('video')].some((v) => !v.muted && v.srcObject?.getAudioTracks().length))?.dataset.identity ?? null`);
+  const other = otherId ? await heard(guest, otherId, [TONES[1], 520, 740]) : null;
+  if (other) check('the detector does find a guest\'s tone where it is present', other[0] - Math.max(other[1], other[2]) > 30, other);
+  else console.log('INFO no audible tile of the other guest on this page: detector not cross-checked');
 
   await app.evaluate(`document.querySelector('[data-guest="빨강"] button').click()`);
   check('a removed guest leaves the list and is told', (await until(async () => (await textOf('[data-guest]')).length === 1)) && (await guest.until(`document.querySelector('[data-testid=error]')?.textContent.includes('내보내졌')`)));

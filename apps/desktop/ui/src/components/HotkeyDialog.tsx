@@ -63,7 +63,7 @@ export function HotkeyDialog({ onClose, onSaved }: { onClose: () => void; onSave
   useEffect(() => {
     bridge
       .request<{ sources: SourceSummary[] }>('source.listAll')
-      .then((r) => setMedia(r.sources.filter((s) => s.type === 'ffmpeg_source' || s.type.startsWith('slideshow'))))
+      .then((r) => setMedia(r.sources.filter((s) => s.type === 'ffmpeg_source' || s.type === 'vlc_source' || s.type.startsWith('slideshow'))))
       .catch(() => setMedia([]));
   }, [bridge]);
   const [inputs, setInputs] = useState<SourceSummary[]>([]);

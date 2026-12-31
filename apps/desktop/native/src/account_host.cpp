@@ -1,0 +1,595 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include "account_host.hpp"
+
+#include "credential_store.hpp"
+#include "host_log.hpp"
+
+#include <bcrypt.h>
+#include <shellapi.h>
+#include <winhttp.h>
+
+#include <algorithm>
+#include <cctype>
+
+namespace {
+
+constexpr const char *kClientId = "account:youtube:client-id";
+constexpr const char *kClientSecret = "account:youtube:client-secret";
+constexpr const char *kRefresh = "account:youtube:refresh-token";
+constexpr const char *kScope = "https://www.googleapis.com/auth/youtube";
+constexpr size_t kMaxReply = 1 << 20;
+constexpr DWORD kSignInMs = 180000;
+
+std::wstring widen(const std::string &s)
+{
+	const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+	std::wstring w(static_cast<size_t>(n), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+	return w;
+}
+
+std::string url_encode(const std::string &s)
+{
+	static const char *hex = "0123456789ABCDEF";
+	std::string out;
+	for (const unsigned char c : s)
+		if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+			out += static_cast<char>(c);
+		else
+			out += {'%', hex[c >> 4], hex[c & 15]};
+	return out;
+}
+
+std::string url_decode(const std::string &s)
+{
+	std::string out;
+	for (size_t i = 0; i < s.size(); ++i)
+		if (s[i] == '%' && i + 2 < s.size() && std::isxdigit(static_cast<unsigned char>(s[i + 1])) &&
+		    std::isxdigit(static_cast<unsigned char>(s[i + 2]))) {
+			out += static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16));
+			i += 2;
+		} else {
+			out += s[i] == '+' ? ' ' : s[i];
+		}
+	return out;
+}
+
+std::string base64url(const unsigned char *data, size_t n)
+{
+	static const char *abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+	std::string out;
+	for (size_t i = 0; i < n; i += 3) {
+		const unsigned v = data[i] << 16 | (i + 1 < n ? data[i + 1] << 8 : 0) | (i + 2 < n ? data[i + 2] : 0);
+		const size_t chars = n - i >= 3 ? 4 : n - i + 1;
+		for (size_t k = 0; k < chars; ++k)
+			out += abc[v >> (18 - 6 * k) & 63];
+	}
+	return out;
+}
+
+std::string random_text()
+{
+	unsigned char bytes[32] = {};
+	if (BCryptGenRandom(nullptr, bytes, sizeof bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+		return "";
+	return base64url(bytes, sizeof bytes);
+}
+
+std::string sha256_url(const std::string &text)
+{
+	unsigned char hash[32] = {};
+	if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char *>(text.data())),
+		       static_cast<ULONG>(text.size()), hash, sizeof hash) != 0)
+		return "";
+	return base64url(hash, sizeof hash);
+}
+
+struct Handle {
+	HINTERNET h = nullptr;
+	~Handle()
+	{
+		if (h)
+			WinHttpCloseHandle(h);
+	}
+};
+
+// status 0 = not reached. Redirects are not followed, so a token never travels to another host.
+DWORD http(const char *method, const std::string &url, const std::string &bearer, const char *content_type, const std::string &body,
+	   std::string &reply)
+{
+	const std::wstring wurl = widen(url);
+	URL_COMPONENTSW uc{};
+	uc.dwStructSize = sizeof uc;
+	wchar_t host[256] = {}, path[2048] = {}, extra[2048] = {};
+	uc.lpszHostName = host;
+	uc.dwHostNameLength = 256;
+	uc.lpszUrlPath = path;
+	uc.dwUrlPathLength = 2048;
+	uc.lpszExtraInfo = extra;
+	uc.dwExtraInfoLength = 2048;
+	if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc))
+		return 0;
+	const bool secure = uc.nScheme == INTERNET_SCHEME_HTTPS;
+	if (!secure && std::wstring(host) != L"127.0.0.1")
+		return 0; // plain http only to this computer (tests)
+	Handle session, conn, req;
+	session.h = WinHttpOpen(L"Onframe/1", secure ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr,
+				nullptr, 0);
+	if (!session.h)
+		return 0;
+	WinHttpSetTimeouts(session.h, 5000, 5000, 10000, 10000);
+	conn.h = WinHttpConnect(session.h, host, uc.nPort, 0);
+	if (!conn.h)
+		return 0;
+	req.h = WinHttpOpenRequest(conn.h, widen(method).c_str(), (std::wstring(path) + extra).c_str(), nullptr, WINHTTP_NO_REFERER,
+				   WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0);
+	if (!req.h)
+		return 0;
+	DWORD disable = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+	WinHttpSetOption(req.h, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof disable);
+	std::wstring headers = L"Content-Type: " + widen(content_type);
+	if (!bearer.empty())
+		headers += L"\r\nAuthorization: Bearer " + widen(bearer);
+	if (!WinHttpSendRequest(req.h, headers.c_str(), static_cast<DWORD>(headers.size()),
+				body.empty() ? nullptr : const_cast<char *>(body.data()), static_cast<DWORD>(body.size()),
+				static_cast<DWORD>(body.size()), 0) ||
+	    !WinHttpReceiveResponse(req.h, nullptr))
+		return 0;
+	DWORD code = 0, size = sizeof code;
+	WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &size, nullptr);
+	for (;;) {
+		DWORD available = 0, got = 0;
+		if (!WinHttpQueryDataAvailable(req.h, &available) || available == 0 || reply.size() + available > kMaxReply)
+			break;
+		const size_t at = reply.size();
+		reply.resize(at + available);
+		if (!WinHttpReadData(req.h, reply.data() + at, available, &got))
+			got = 0;
+		reply.resize(at + got);
+	}
+	return code;
+}
+
+protocol::Error service_error(DWORD status)
+{
+	if (status == 0)
+		return {"rejected", "account_unreachable|"};
+	if (status == 401)
+		return {"rejected", "account_signin|"};
+	return {"rejected", "account_refused|" + std::to_string(status)};
+}
+
+} // namespace
+
+AccountHost::AccountHost(HWND hwnd, UINT message, std::string test_base, Call call)
+	: hwnd_(hwnd), message_(message), test_base_(std::move(test_base)), call_(std::move(call))
+{
+	// Only this computer may stand in for the service.
+	if (test_base_.rfind("http://127.0.0.1:", 0) != 0)
+		test_base_.clear();
+}
+
+AccountHost::~AccountHost()
+{
+	stop();
+}
+
+void AccountHost::stop()
+{
+	cancel_ = true;
+	if (worker_.joinable())
+		worker_.join();
+}
+
+std::string AccountHost::api(const char *path) const
+{
+	return (test_base_.empty() ? std::string("https://www.googleapis.com/youtube/v3") : test_base_ + "/youtube/v3") + path;
+}
+
+std::string AccountHost::auth_page() const
+{
+	return test_base_.empty() ? "https://accounts.google.com/o/oauth2/v2/auth" : test_base_ + "/auth";
+}
+
+std::string AccountHost::token_url() const
+{
+	return test_base_.empty() ? "https://oauth2.googleapis.com/token" : test_base_ + "/token";
+}
+
+void AccountHost::status(obs_data_t *out)
+{
+	obs_data_set_bool(out, "hasClient", credential_store::exists(kClientId) && credential_store::exists(kClientSecret));
+	obs_data_set_bool(out, "connected", credential_store::exists(kRefresh));
+	obs_data_set_bool(out, "busy", busy_);
+	if (!test_base_.empty()) { // the test stands in for the browser
+		std::lock_guard<std::mutex> lock(mutex_);
+		obs_data_set_string(out, "pendingUrl", pending_url_.c_str());
+	}
+}
+
+void AccountHost::start(std::function<void(Done &)> work, int64_t id, const std::string &panel)
+{
+	if (worker_.joinable())
+		worker_.join(); // the previous one has finished (busy_ was false)
+	busy_ = true;
+	cancel_ = false;
+	worker_ = std::thread([this, work = std::move(work), id, panel] {
+		Done done;
+		done.id = id;
+		done.panel = panel;
+		work(done);
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			pending_url_.clear();
+			done_.push_back(std::move(done));
+		}
+		busy_ = false;
+		PostMessageW(hwnd_, message_, 0, 0);
+	});
+}
+
+bool AccountHost::access_token(std::string &token, protocol::Error &err) const
+{
+	std::string client, secret, refresh;
+	if (!credential_store::get(kClientId, client) || !credential_store::get(kClientSecret, secret) ||
+	    !credential_store::get(kRefresh, refresh)) {
+		err = {"rejected", "account_signin|"};
+		return false;
+	}
+	std::string reply;
+	const DWORD status = http("POST", token_url(), "", "application/x-www-form-urlencoded",
+				  "client_id=" + url_encode(client) + "&client_secret=" + url_encode(secret) +
+					  "&refresh_token=" + url_encode(refresh) + "&grant_type=refresh_token",
+				  reply);
+	OBSDataAutoRelease d = obs_data_create_from_json(reply.c_str());
+	token = d ? obs_data_get_string(d, "access_token") : "";
+	if (status != 200 || token.empty()) {
+		// 400 here means the grant was withdrawn or has expired: sign in again.
+		err = status == 400 ? protocol::Error{"rejected", "account_signin|"} : service_error(status);
+		return false;
+	}
+	return true;
+}
+
+// Waits for the browser to come back to 127.0.0.1 with the code, then trades it for the tokens.
+void AccountHost::connect(Done &done, const std::string &client, const std::string &secret)
+{
+	const std::string verifier = random_text(), state = random_text(), challenge = sha256_url(verifier);
+	const auto failed = [&](const char *why) { done.err = {"rejected", why}; };
+	if (verifier.empty() || state.empty() || challenge.empty())
+		return failed("account_failed|random");
+	WSADATA wsa{};
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+		return failed("account_failed|network");
+	const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	sockaddr_in at{};
+	at.sin_family = AF_INET;
+	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	int length = sizeof at;
+	if (listener == INVALID_SOCKET || bind(listener, reinterpret_cast<sockaddr *>(&at), sizeof at) != 0 || listen(listener, 4) != 0 ||
+	    getsockname(listener, reinterpret_cast<sockaddr *>(&at), &length) != 0) {
+		if (listener != INVALID_SOCKET)
+			closesocket(listener);
+		WSACleanup();
+		return failed("account_failed|listen");
+	}
+	const std::string redirect = "http://127.0.0.1:" + std::to_string(ntohs(at.sin_port));
+	const std::string url = auth_page() + "?response_type=code&client_id=" + url_encode(client) + "&redirect_uri=" + url_encode(redirect) +
+				"&scope=" + url_encode(kScope) + "&code_challenge=" + challenge + "&code_challenge_method=S256&state=" + state +
+				"&access_type=offline&prompt=consent";
+	if (test_base_.empty()) {
+		ShellExecuteW(nullptr, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	} else {
+		std::lock_guard<std::mutex> lock(mutex_);
+		pending_url_ = url;
+	}
+	std::string code;
+	bool answered = false;
+	const ULONGLONG until = GetTickCount64() + kSignInMs;
+	while (!answered && !cancel_ && GetTickCount64() < until) {
+		fd_set set;
+		FD_ZERO(&set);
+		FD_SET(listener, &set);
+		timeval wait{0, 200000};
+		if (select(0, &set, nullptr, nullptr, &wait) <= 0)
+			continue;
+		const SOCKET peer = accept(listener, nullptr, nullptr);
+		if (peer == INVALID_SOCKET)
+			continue;
+		const DWORD timeout = 2000;
+		setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout), sizeof timeout);
+		std::string request(8192, '\0');
+		const int got = recv(peer, request.data(), static_cast<int>(request.size()), 0);
+		request.resize(got > 0 ? got : 0);
+		const size_t q = request.find('?'), end = request.find(' ', q == std::string::npos ? 0 : q);
+		std::string got_code, got_state;
+		if (request.rfind("GET /", 0) == 0 && q != std::string::npos && end != std::string::npos) {
+			const std::string query = request.substr(q + 1, end - q - 1);
+			for (size_t from = 0; from < query.size();) {
+				const size_t amp = std::min(query.find('&', from), query.size());
+				const std::string pair = query.substr(from, amp - from);
+				if (pair.rfind("code=", 0) == 0)
+					got_code = url_decode(pair.substr(5));
+				else if (pair.rfind("state=", 0) == 0)
+					got_state = url_decode(pair.substr(6));
+				from = amp + 1;
+			}
+		}
+		// Anything without our own state (another program, a favicon) is ignored.
+		const bool ours = got_state == state;
+		const std::string page = ours ? "<!doctype html><meta charset=utf-8><p>Onframe: you can close this window.</p>" : "";
+		const std::string response = std::string(ours ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") +
+					     "\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: " + std::to_string(page.size()) +
+					     "\r\n\r\n" + page;
+		send(peer, response.data(), static_cast<int>(response.size()), 0);
+		shutdown(peer, SD_SEND);
+		closesocket(peer);
+		if (ours) {
+			answered = true;
+			code = got_code;
+		}
+	}
+	closesocket(listener);
+	WSACleanup();
+	if (cancel_)
+		return failed("cancelled|");
+	if (code.empty())
+		return failed(answered ? "account_denied|" : "account_timeout|");
+	std::string reply;
+	const DWORD status = http("POST", token_url(), "", "application/x-www-form-urlencoded",
+				  "client_id=" + url_encode(client) + "&client_secret=" + url_encode(secret) + "&code=" + url_encode(code) +
+					  "&code_verifier=" + verifier + "&redirect_uri=" + url_encode(redirect) + "&grant_type=authorization_code",
+				  reply);
+	OBSDataAutoRelease d = obs_data_create_from_json(reply.c_str());
+	const std::string refresh = d ? obs_data_get_string(d, "refresh_token") : "";
+	std::string error;
+	if (status != 200 || refresh.empty()) {
+		done.err = service_error(status);
+		return;
+	}
+	if (!credential_store::set(kRefresh, refresh, error, "YouTube account")) {
+		done.err = {"rejected", "credential|" + error};
+		return;
+	}
+	host_log::info("account: youtube connected");
+	OBSDataAutoRelease result = obs_data_create();
+	obs_data_set_bool(result, "connected", true);
+	done.result = result.Get();
+}
+
+bool AccountHost::handle(const protocol::Request &req, const std::string &panel, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	const std::string &c = req.cmd;
+	const auto answer_status = [&]() {
+		result = obs_data_create();
+		status(result);
+		return true;
+	};
+	const auto refuse = [&](const char *code, const std::string &message) {
+		err = {code, message};
+		return true;
+	};
+	// A text that may be empty (protocol::get_string asks for a value).
+	const auto optional = [&](const char *key, std::string &out, size_t max) {
+		out = obs_data_get_string(req.params, key);
+		if (obs_data_has_user_value(req.params, key) && out.size() <= max)
+			return true;
+		err = {"invalid_params", std::string(key) + " must be a string of at most " + std::to_string(max)};
+		return false;
+	};
+	if (c == "account.get")
+		return answer_status();
+	if (c == "account.cancel") {
+		cancel_ = true;
+		return answer_status();
+	}
+	if (busy_)
+		return refuse("rejected", "account_busy|");
+	if (c == "account.setClient") {
+		std::string id, secret, error;
+		if (!optional("clientId", id, 256) || !optional("clientSecret", secret, 256))
+			return true;
+		const auto clean = [](const std::string &s) {
+			return std::all_of(s.begin(), s.end(), [](unsigned char ch) { return ch > 0x20 && ch < 0x7F; });
+		};
+		if (!clean(id) || !clean(secret))
+			return refuse("invalid_params", "invalid|client");
+		// Another client cannot use the old grant.
+		credential_store::remove(kRefresh);
+		if (id.empty() || secret.empty()) {
+			credential_store::remove(kClientId);
+			credential_store::remove(kClientSecret);
+		} else if (!credential_store::set(kClientId, id, error, "YouTube OAuth client") ||
+			   !credential_store::set(kClientSecret, secret, error, "YouTube OAuth client")) {
+			return refuse("rejected", "credential|" + error);
+		}
+		return answer_status();
+	}
+	if (c == "account.disconnect") {
+		std::string refresh;
+		if (credential_store::get(kRefresh, refresh)) {
+			credential_store::remove(kRefresh);
+			// Also withdraw the grant at the service; the stored copy is already gone either way.
+			const std::string url = test_base_.empty() ? "https://oauth2.googleapis.com/revoke" : test_base_ + "/revoke";
+			start(
+				[url, refresh](Done &done) {
+					std::string reply;
+					const DWORD status = http("POST", url, "", "application/x-www-form-urlencoded", "token=" + url_encode(refresh), reply);
+					OBSDataAutoRelease r = obs_data_create();
+					obs_data_set_bool(r, "revoked", status == 200);
+					done.result = r.Get();
+				},
+				req.id, panel);
+			return false;
+		}
+		return answer_status();
+	}
+	if (c == "account.connect") {
+		std::string id, secret;
+		if (!credential_store::get(kClientId, id) || !credential_store::get(kClientSecret, secret))
+			return refuse("rejected", "account_no_client|");
+		start([this, id, secret](Done &done) { connect(done, id, secret); }, req.id, panel);
+		return false;
+	}
+	if (c == "account.broadcasts") {
+		start(
+			[this](Done &done) {
+				std::string token, reply;
+				if (!access_token(token, done.err))
+					return;
+				const DWORD status = http("GET", api("/liveBroadcasts?part=snippet,status&mine=true&maxResults=25"), token,
+							  "application/json", "", reply);
+				OBSDataAutoRelease d = obs_data_create_from_json(reply.c_str());
+				if (status != 200 || !d) {
+					done.err = service_error(status);
+					return;
+				}
+				OBSDataAutoRelease out = obs_data_create();
+				OBSDataArrayAutoRelease rows = obs_data_array_create();
+				OBSDataArrayAutoRelease items = obs_data_get_array(d, "items");
+				for (size_t i = 0; i < obs_data_array_count(items); ++i) {
+					OBSDataAutoRelease item = obs_data_array_item(items, i);
+					OBSDataAutoRelease snippet = obs_data_get_obj(item, "snippet"), state = obs_data_get_obj(item, "status");
+					const std::string life = state ? obs_data_get_string(state, "lifeCycleStatus") : "";
+					if (!snippet || life == "complete" || life == "revoked")
+						continue;
+					OBSDataAutoRelease row = obs_data_create();
+					obs_data_set_string(row, "id", obs_data_get_string(item, "id"));
+					obs_data_set_string(row, "title", obs_data_get_string(snippet, "title"));
+					obs_data_set_string(row, "description", obs_data_get_string(snippet, "description"));
+					obs_data_set_string(row, "scheduledStartTime", obs_data_get_string(snippet, "scheduledStartTime"));
+					obs_data_set_string(row, "status", life.c_str());
+					obs_data_array_push_back(rows, row);
+				}
+				obs_data_set_array(out, "broadcasts", rows);
+				done.result = out.Get();
+			},
+			req.id, panel);
+		return false;
+	}
+	if (c == "account.setBroadcast") {
+		std::string id, title, description, when;
+		if (!protocol::get_string(req.params, "broadcastId", id, err, 128) || !protocol::get_string(req.params, "title", title, err, 400) ||
+		    !optional("description", description, 20000) || !optional("scheduledStartTime", when, 64))
+			return true;
+		if (id.empty() || title.empty())
+			return refuse("invalid_params", "invalid|title");
+		start(
+			[this, id, title, description, when](Done &done) {
+				std::string token, reply;
+				if (!access_token(token, done.err))
+					return;
+				// The service replaces the whole snippet: the description and start time go back with the title.
+				OBSDataAutoRelease body = obs_data_create(), snippet = obs_data_create();
+				obs_data_set_string(snippet, "title", title.c_str());
+				obs_data_set_string(snippet, "description", description.c_str());
+				if (!when.empty())
+					obs_data_set_string(snippet, "scheduledStartTime", when.c_str());
+				obs_data_set_string(body, "id", id.c_str());
+				obs_data_set_obj(body, "snippet", snippet);
+				const DWORD status = http("PUT", api("/liveBroadcasts?part=snippet"), token, "application/json",
+							  obs_data_get_json(body), reply);
+				if (status != 200) {
+					done.err = service_error(status);
+					return;
+				}
+				OBSDataAutoRelease out = obs_data_create();
+				obs_data_set_bool(out, "saved", true);
+				done.result = out.Get();
+			},
+			req.id, panel);
+		return false;
+	}
+	if (c == "account.apply") {
+		std::string preset;
+		if (!protocol::get_string(req.params, "presetId", preset, err, 128))
+			return true;
+		start(
+			[this, preset](Done &done) {
+				std::string token, reply;
+				if (!access_token(token, done.err))
+					return;
+				const DWORD status = http("GET", api("/liveStreams?part=snippet,cdn&mine=true&maxResults=25"), token,
+							  "application/json", "", reply);
+				OBSDataAutoRelease d = obs_data_create_from_json(reply.c_str());
+				if (status != 200 || !d) {
+					done.err = service_error(status);
+					return;
+				}
+				OBSDataArrayAutoRelease items = obs_data_get_array(d, "items");
+				for (size_t i = 0; i < obs_data_array_count(items) && done.key.empty(); ++i) {
+					OBSDataAutoRelease item = obs_data_array_item(items, i);
+					OBSDataAutoRelease cdn = obs_data_get_obj(item, "cdn");
+					OBSDataAutoRelease info = cdn ? obs_data_get_obj(cdn, "ingestionInfo") : nullptr;
+					if (!info || std::string(obs_data_get_string(cdn, "ingestionType")) != "rtmp")
+						continue;
+					done.server = obs_data_get_string(info, "rtmpsIngestionAddress");
+					done.key = obs_data_get_string(info, "streamName");
+				}
+				if (done.server.rfind("rtmps://", 0) != 0 || done.key.empty()) {
+					done.key.clear();
+					done.err = {"rejected", "account_no_stream|"};
+					return;
+				}
+				done.preset = preset;
+			},
+			req.id, panel);
+		return false;
+	}
+	err = {"unknown_command", c};
+	return true;
+}
+
+std::vector<AccountHost::Reply> AccountHost::drain()
+{
+	std::vector<Done> ready;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		ready.swap(done_);
+	}
+	std::vector<Reply> out;
+	for (Done &d : ready) {
+		if (!d.preset.empty()) {
+			// The same checks as the program's own screens: the server through config.update, the key through secret.set.
+			OBSDataAutoRelease all, none = obs_data_create(), update = obs_data_create(), secret = obs_data_create(), r1, r2;
+			protocol::Error e;
+			OBSDataAutoRelease doc;
+			if (call_("config.list", none, all, e)) {
+				OBSDataAutoRelease kinds = obs_data_get_obj(all, "items");
+				OBSDataArrayAutoRelease presets = obs_data_get_array(kinds, "streamPreset");
+				for (size_t i = 0; i < obs_data_array_count(presets); ++i) {
+					OBSDataAutoRelease p = obs_data_array_item(presets, i);
+					if (d.preset == obs_data_get_string(p, "id"))
+						doc = p.Get(), obs_data_addref(p);
+				}
+			}
+			OBSDataAutoRelease service = doc ? obs_data_get_obj(doc, "service") : nullptr;
+			OBSDataAutoRelease settings = service ? obs_data_get_obj(service, "settings") : nullptr;
+			if (!settings) {
+				d.err = {"not_found", "not_found|streamPreset"};
+			} else {
+				obs_data_set_string(settings, "server", d.server.c_str());
+				OBSDataAutoRelease data = obs_data_create();
+				obs_data_set_obj(data, "service", service);
+				obs_data_set_string(update, "kind", "streamPreset");
+				obs_data_set_string(update, "id", d.preset.c_str());
+				obs_data_set_obj(update, "data", data);
+				obs_data_set_string(secret, "presetId", d.preset.c_str());
+				obs_data_set_string(secret, "value", d.key.c_str());
+				if (!call_("config.update", update, r1, e) || !call_("secret.set", secret, r2, e)) {
+					d.err = e;
+				} else {
+					OBSDataAutoRelease result = obs_data_create();
+					obs_data_set_string(result, "server", d.server.c_str());
+					d.result = result.Get();
+				}
+			}
+			SecureZeroMemory(d.key.data(), d.key.size());
+		}
+		const bool ok = d.err.code.empty();
+		out.push_back({d.id, d.panel, ok, d.result, d.err});
+	}
+	return out;
+}

@@ -45,7 +45,7 @@ const std::vector<std::string> &commands()
 		// Phase 6: platform adapters
 		"platform.list",    "service.list",    
 		"virtualcam.get",  "virtualcam.start", "virtualcam.stop",  "virtualcam.set",
-		"screenshot.take", "collab.get", "collab.set", "collab.server", "collab.api", "collab.guest", "collab.feed", "collab.sourceState", "projector.open", "projector.close", "projector.list",  "diag.export",
+		"screenshot.take", "collab.get", "collab.set", "collab.server", "collab.api", "collab.guest", "collab.feed", "collab.sourceState", "account.get", "account.setClient", "account.connect", "account.cancel", "account.disconnect", "account.broadcasts", "account.setBroadcast", "account.apply", "projector.open", "projector.close", "projector.list",  "diag.export",
 		"plugin.list",      "plugin.add",      "plugin.remove",
 		"websocket.get",    "websocket.set",   "websocket.setPassword",
 		"script.setPython", "script.list",      "script.add",      "script.remove",   "script.reload",

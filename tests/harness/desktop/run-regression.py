@@ -186,6 +186,8 @@ def main():
     run("wp3-netfault", ["node", f"{H}\\wp3\\netfault.mjs", f"{run_dir}/wp3-netfault"])
     for name in ("secrets", "imports", "redirect"):
         run(f"wp4-{name}", ["node", f"{H}\\wp4\\{name}.mjs", f"{run_dir}/wp4-{name}"])
+    for name in ("features-a", "features-b", "features-ui"):
+        run(f"cycle5-{name}", ["node", f"{H}\\cycle5\\{name}.mjs", f"{run_dir}/cycle5-{name}"])
     if os.environ.get("BS_OBS_BUILD"):
         run("wp1-multi", ["node", f"{H}\\wp1\\multi.mjs", f"{run_dir}/wp1-multi",
                           os.environ["BS_OBS_BUILD"] + "/rundir/RelWithDebInfo"])

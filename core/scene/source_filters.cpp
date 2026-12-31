@@ -17,8 +17,8 @@ namespace {
 // ("opacity"), crop and padding is crop_filter, image mask/blend is
 // mask_filter_v2, LUT is clut_filter, render delay gpu_delay, lip-sync delay
 // async_delay_filter (async sources only). VST 2.x (obs-vst) runs DLLs inside this process: only those in
-// the standard VST folders (the plugin's own list) can be chosen. Not offered: the NVIDIA effects (need
-// NVIDIA's SDKs).
+// the standard VST folders (the plugin's own list) can be chosen. The NVIDIA video effects are registered by
+// nv-filters only when NVIDIA's Video Effects SDK is installed; without it they are not listed at all.
 struct Entry {
 	const char *id;
 	Kind kind;
@@ -34,6 +34,7 @@ constexpr Entry kTypes[] = {
 	{"gpu_delay", Kind::Video},          {"async_delay_filter", Kind::Video},      {"hdr_tonemap_filter", Kind::Video},
 	{"basic_eq_filter", Kind::Audio},    {"upward_compressor_filter", Kind::Audio}, {"invert_polarity_filter", Kind::Audio},
 	{"vst_filter", Kind::Audio},
+	{"nv_greenscreen_filter", Kind::Video}, {"nv_blur_filter", Kind::Video}, {"nv_background_blur_filter", Kind::Video},
 };
 
 // Types of approved plugins (a list: entries stay where they are while names point into them).
@@ -96,6 +97,8 @@ std::vector<FilterType> filter_types()
 		t.kind = e.kind;
 		const char *name = obs_source_get_display_name(e.id);
 		t.available = name != nullptr;
+		if (!t.available && std::string(t.id).rfind("nv_", 0) == 0)
+			continue; // needs an SDK this PC does not have
 		t.name = name ? name : e.id;
 		out.push_back(std::move(t));
 	}
@@ -330,7 +333,7 @@ int self_test()
 	size_t audio = 0, video = 0;
 	for (const auto &e : kTypes)
 		(e.kind == Kind::Video ? video : audio) += 1;
-	check(audio == 10 && video == 13, "10 audio and 13 video filter types");
+	check(audio == 10 && video == 16, "10 audio and 16 video filter types (3 of them need NVIDIA's SDK)");
 	return failures;
 }
 

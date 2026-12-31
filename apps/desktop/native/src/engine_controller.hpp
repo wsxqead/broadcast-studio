@@ -100,18 +100,18 @@ public:
 		recording_folder_ = folder;
 		Remuxer::remove_leftovers(recording_folder());
 	}
-	// The first file is named with strftime, split and replay files by libobs, whose formatter also knows
-	// "%mm", "%MM" and "%YY": a letter that would form one of those is kept apart so both read the pattern alike.
-	static std::string safe_pattern(std::string p)
+	// A prefix for the file name itself: the pattern may start with sub-folders.
+	static std::string prefixed(const std::string &pattern, const std::string &prefix)
 	{
-		for (size_t i = 0; i + 2 < p.size(); ++i)
-			if (p[i] == '%' && p[i + 2] == p[i + 1] && (p[i + 1] == 'm' || p[i + 1] == 'M' || p[i + 1] == 'Y'))
-				p.insert(i + 2, 1, '_');
-		return p;
+		const size_t slash = pattern.rfind('/');
+		const size_t at = slash == std::string::npos ? 0 : slash + 1;
+		return pattern.substr(0, at) + prefix + pattern.substr(at);
 	}
-	std::string instance_pattern() const // file name pattern of split and replay files
+	// File name pattern of recordings. All files (first, split, replay) are named by the libobs formatter.
+	// A named instance marks its files, so two instances writing into one folder cannot pick the same name.
+	std::string instance_pattern() const
 	{
-		return (config_.instance.empty() ? std::string() : config_.instance + "-") + safe_pattern(recording_pattern_);
+		return config_.instance.empty() ? recording_pattern_ : prefixed(recording_pattern_, config_.instance + "-");
 	}
 	// libobs overwrites an existing replay file: the name always carries the time of day.
 	std::string replay_pattern() const

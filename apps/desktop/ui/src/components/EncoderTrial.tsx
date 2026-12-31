@@ -8,7 +8,25 @@ import { pickEncoder } from '../app/encoderPick';
 import { Button } from './ui/Button';
 
 /** Setup wizard: a short local trial of the available H.264 encoders (nothing saved or sent, nothing applied). */
-export function EncoderTrial({ width, height, bitrateKbps, live }: { width: number; height: number; bitrateKbps: number; live: boolean }) {
+export function EncoderTrial({
+  width,
+  height,
+  bitrateKbps,
+  live,
+  chosen,
+  onPick,
+  onLower,
+}: {
+  width: number;
+  height: number;
+  bitrateKbps: number;
+  live: boolean;
+  /** Encoder kind the wizard will use now. */
+  chosen?: string;
+  onPick?: (kind: string) => void;
+  /** Set when a smaller setting exists to fall back to after a failed trial. */
+  onLower?: () => void;
+}) {
   const { bridge, state } = useApp();
   const t = useT();
   const lang = useLang();
@@ -35,6 +53,7 @@ export function EncoderTrial({ width, height, bitrateKbps, live }: { width: numb
   };
   const name = (id: string) => encoders.find((e) => e.id === id)?.name ?? id;
   const best = result && !result.aborted ? pickEncoder(result.results, encoders) : null;
+  const bestKind = encoders.find((e) => e.id === best)?.kind;
   return (
     <div data-testid="wiz-trial">
       <Button small disabled={busy || live || encoders.length === 0} onClick={start} data-testid="wiz-trial-run">
@@ -57,6 +76,17 @@ export function EncoderTrial({ width, height, bitrateKbps, live }: { width: numb
           <p data-testid="wiz-trial-pick">
             {best ? t('b4.wiz.pick', { name: name(best), w: result.width, h: result.height, fps: formatFps(result.fps) }) : t('b4.wiz.none')}
           </p>
+          {bestKind && onPick && bestKind !== chosen && (
+            <Button small onClick={() => onPick(bestKind)} data-testid="wiz-trial-use">
+              {t('b4.wiz.use')}
+            </Button>
+          )}
+          {bestKind && bestKind === chosen && <p className="small muted">{t('b4.wiz.used')}</p>}
+          {!best && onLower && (
+            <Button small onClick={onLower} data-testid="wiz-trial-lower">
+              {t('b4.wiz.lower')}
+            </Button>
+          )}
         </>
       )}
     </div>

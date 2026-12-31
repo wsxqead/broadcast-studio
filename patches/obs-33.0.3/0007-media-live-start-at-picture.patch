@@ -1,0 +1,20 @@
+--- a/shared/media-playback/media-playback/media.c
++++ b/shared/media-playback/media-playback/media.c
+@@ -574,6 +574,17 @@ bool mp_media_reset(mp_media_t *m)
+ 	if (!mp_media_prepare_frames(m))
+ 		return false;
+ 
++	/* A live input's picture starts at its first key frame. Sound received while waiting for it would be
++	 * played first, and the whole stream would stay that far behind for as long as it lasts. */
++	if (!m->is_local_file && m->has_video && m->has_audio) {
++		while (m->v.frame_ready && m->a.frame_ready && m->a.frame_pts < m->v.frame_pts &&
++		       m->v.frame_pts - m->a.frame_pts < 15000000000LL) { /* not for broken timestamps */
++			m->a.frame_ready = false;
++			if (!mp_media_prepare_frames(m))
++				return false;
++		}
++	}
++
+ 	if (active) {
+ 		if (!m->play_sys_ts)
+ 			m->play_sys_ts = (int64_t)os_gettime_ns();

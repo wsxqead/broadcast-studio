@@ -161,6 +161,14 @@
     "collab.guest",
     "collab.feed",
     "collab.sourceState",
+    "account.get",
+    "account.setClient",
+    "account.connect",
+    "account.cancel",
+    "account.disconnect",
+    "account.broadcasts",
+    "account.setBroadcast",
+    "account.apply",
     "projector.open",
     "projector.close",
     "projector.list",
@@ -589,14 +597,15 @@
     },
     "config.export": {
       "params": {
-        "profileId": "string"
+        "profileId": "string?",
+        "collectionId": "string?"
       },
       "result": "{file}",
       "notes": "desktop_app.cpp:475,run_file_command; answered after a native save dialog (cancel -> error 'cancelled|')"
     },
     "config.import": {
       "params": {},
-      "result": "{file,profileId}",
+      "result": "{file,profileId?,collectionId?}",
       "notes": "desktop_app.cpp:475; no params, native open dialog (cancel -> error 'cancelled|')"
     },
     "scene.create": {
@@ -1447,38 +1456,78 @@
       "result": "{file}",
       "notes": "screenshot.cpp; source = a source name, omitted = the Program picture; a PNG in the recording folder, never replaces a file"
     },
+    "account.get": {
+      "params": {},
+      "result": "{hasClient, connected, busy}",
+      "notes": "account_host.cpp; no id, token or key is returned"
+    },
+    "account.setClient": {
+      "params": {"clientId": "string", "clientSecret": "string"},
+      "result": "as account.get",
+      "notes": "Google Cloud desktop-app OAuth client; empty removes it"
+    },
+    "account.connect": {
+      "params": {},
+      "result": "{connected}",
+      "notes": "system browser, PKCE, loopback listener; answered when the browser returns or after 180 s"
+    },
+    "account.cancel": {
+      "params": {},
+      "result": "as account.get",
+      "notes": "ends a waiting sign-in"
+    },
+    "account.disconnect": {
+      "params": {},
+      "result": "{revoked}",
+      "notes": "removes the stored grant and asks the service to revoke it"
+    },
+    "account.broadcasts": {
+      "params": {},
+      "result": "{broadcasts}",
+      "notes": "YouTube liveBroadcasts.list mine=true, finished ones left out"
+    },
+    "account.setBroadcast": {
+      "params": {"broadcastId": "string", "title": "string", "description": "string", "scheduledStartTime": "string"},
+      "result": "{saved}",
+      "notes": "YouTube liveBroadcasts.update part=snippet"
+    },
+    "account.apply": {
+      "params": {"presetId": "string"},
+      "result": "{server}",
+      "notes": "writes the ingest server into the stream preset and the key into the Credential Manager"
+    },
     "collab.get": {
       "params": {},
       "result": "{mode, serverUrl, hasKey, livekitUrl, hasLivekitKey, bundled, running}",
       "notes": "collab_host.cpp; keys are never returned"
     },
     "collab.set": {
-      "params": {"mode": "local|remote?", "serverUrl": "string?", "hostKey": "string?", "livekitUrl": "string?", "livekitKey": "string?", "livekitSecret": "string?"},
+      "params": {"mode": "string?", "serverUrl": "string?", "hostKey": "string?", "livekitUrl": "string?", "livekitKey": "string?", "livekitSecret": "string?"},
       "result": "as collab.get",
       "notes": "plain http/ws only to this computer; keys go to the Windows Credential Manager, empty removes one"
     },
     "collab.server": {
-      "params": {"action": "start|stop|status"},
+      "params": {"action": "string"},
       "result": "as collab.get",
       "notes": "local mode only: starts the bundled server (with LiveKit and the relay) in a job object, or ends it"
     },
     "collab.api": {
-      "params": {"method": "GET|POST|DELETE", "path": "string", "body": "object?"},
+      "params": {"method": "string", "path": "string", "body": "object?"},
       "result": "{status, body}",
       "notes": "request to the configured server's /api with the host key; status 0 = not reachable"
     },
     "collab.guest": {
-      "params": {"url": "string", "method": "GET|POST|DELETE", "path": "string", "ticket": "string?", "body": "object?"},
+      "params": {"url": "string", "method": "string", "path": "string", "ticket": "string?", "body": "object?"},
       "result": "{status, body}",
       "notes": "the participant endpoints (/join, /me/...) of the server named in an invite link; no host key"
     },
     "collab.feed": {
-      "params": {"videoId": "string?", "audio": "[{id}]", "width": "int?", "height": "int?", "fps": "int?"},
+      "params": {"videoId": "string?", "audio": "array", "width": "int?", "height": "int?", "fps": "int?"},
       "result": "{sampleRate, video, audio}",
       "notes": "picture (a source, a scene or \"program\") and mixed sound for the call, through a shared buffer; both empty stops it"
     },
     "collab.sourceState": {
-      "params": {"sources": "[{id, restart}]"},
+      "params": {"sources": "array"},
       "result": "{sources: [{id, found, receiving, width, height}]}",
       "notes": "whether picture or sound arrived in the last 2 s; restart opens a silent input again after 5 s"
     },

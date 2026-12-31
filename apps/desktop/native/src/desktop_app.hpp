@@ -1,5 +1,6 @@
 #pragma once
 
+#include "account_host.hpp"
 #include "collab_host.hpp"
 #include "tray.hpp"
 #include "window_options.hpp"
@@ -71,6 +72,7 @@ struct AppOptions {
 	std::wstring obs_dir;      // test automation: OBS configuration folder instead of %APPDATA%\obs-studio (never the real one in tests)
 	std::wstring log_path;     // this run's log (diagnostic export)
 	std::wstring dialog_file;  // test automation: answer export/import file dialogs with this path
+	std::string account_test_base; // test automation: a loopback stand-in for the platform (127.0.0.1 only)
 	// Phase 7 (D-76~D-80)
 	std::wstring updates_dir;        // downloaded installers + anti-rollback state (user-writable, outside the install folder)
 	std::wstring install_dir;        // set only for an installed copy (install-manifest.txt present); updates apply only there
@@ -136,6 +138,8 @@ private:
 	void finish_shutdown();
 	bool handle_hotkey_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	void apply_hotkeys(); // from the settings at startup
+	static bool in_focus(); // one of this program's windows has the keyboard focus
+	bool hotkeys_suppressed() const; // HK-03
 	void apply_imported(const protocol::Request &req, obs_data_t *result); // shortcuts and docks of an OBS import
 	bool frontend_tool_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	bool projector_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
@@ -154,6 +158,7 @@ private:
 	PreviewHost preview_;
 	WebViewHost web_;
 	std::unique_ptr<CollabHost> collab_; // made on first use
+	std::unique_ptr<AccountHost> account_; // platform account link, made on first use
 	std::unique_ptr<EngineController> engine_;
 	std::unique_ptr<ConfigService> config_;
 	std::unique_ptr<ScriptHost> scripts_; // exists while the engine runs

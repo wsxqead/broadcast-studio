@@ -237,7 +237,7 @@ bool Service::has_push() const
 	return std::any_of(list_.begin(), list_.end(), [](const Binding &b) { return is_push(b.action); });
 }
 
-std::map<std::string, bool> Service::push_mutes(bool focused) const
+std::map<std::string, bool> Service::push_mutes(bool focused, bool suppressed) const
 {
 	const auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
 	// Several keys may name one channel: muted while any mute key is held, or
@@ -250,7 +250,8 @@ std::map<std::string, bool> Service::push_mutes(bool focused) const
 		if (!is_push(b.action))
 			continue;
 		// The binding's modifiers must be held; others held along do not matter.
-		const bool held = (b.global || focused) && down(static_cast<int>(b.vk)) && (!b.ctrl || down(VK_CONTROL)) &&
+		// Suppressed shortcuts count as not held: a talk key then leaves its channel muted.
+		const bool held = !suppressed && (b.global || focused) && down(static_cast<int>(b.vk)) && (!b.ctrl || down(VK_CONTROL)) &&
 				  (!b.alt || down(VK_MENU)) && (!b.shift || down(VK_SHIFT));
 		Keys &k = keys[b.arg];
 		if (b.action == "audio.pushToTalk")

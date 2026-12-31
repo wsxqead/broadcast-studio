@@ -22,6 +22,10 @@ export function TopBar(props: {
   /** Streaming or recording: the profile cannot change (the host refuses too). */
   live: boolean;
   onProfile: (id: string) => void;
+  /** SCN-07: the scene collections, switched without changing the profile. */
+  collections: ConfigDoc[];
+  activeCollectionId?: string;
+  onCollection: (id: string) => void;
   onQuit: () => void;
   onAbout: () => void;
   onUpdate: () => void;
@@ -169,6 +173,13 @@ export function TopBar(props: {
               checked: p.id === props.activeProfileId,
               disabled: props.live && p.id !== props.activeProfileId,
               onSelect: () => p.id !== props.activeProfileId && props.onProfile(p.id),
+            })),
+            ...props.collections.map((c, i) => ({
+              label: `${t('cfg.kind.sceneCollection')}: ${c.name}`,
+              checked: c.id === props.activeCollectionId,
+              disabled: props.live && c.id !== props.activeCollectionId,
+              separator: i === 0,
+              onSelect: () => c.id !== props.activeCollectionId && props.onCollection(c.id),
             })),
             { label: t('cfg.open'), separator: true, onSelect: props.onConfig },
           ]}

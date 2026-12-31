@@ -59,8 +59,11 @@ public:
 	std::string language() const; // UI language ("ko"/"en"), for the libobs locale
 
 	bool export_profile(const std::string &profile_id, const std::filesystem::path &file, std::string &error);
-	bool import_file(const std::filesystem::path &file, std::string &new_profile_id, std::string &error);
+	// SCN-08: one scene collection by itself. import_file() takes either kind of file and says which it was.
+	bool export_collection(const std::string &collection_id, const std::filesystem::path &file, std::string &error);
+	bool import_file(const std::filesystem::path &file, std::string &new_id, bool &collection, std::string &error);
 	std::string profile_name(const std::string &id) const;
+	std::string collection_name(const std::string &id) const;
 	bool handle_custom(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err); // REC-11
 	// Phase 6.2: OBS settings import (obs.scan / obs.preview / obs.import). Read-only on the OBS side, new items only on ours.
 	bool handle_obs(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);

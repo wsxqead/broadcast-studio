@@ -223,7 +223,11 @@ void convert_profile_hotkeys(const Ini &ini, Result &out)
 		{"OBSBasic.SplitFile", "record.split"},           {"OBSBasic.AddChapterMarker", "record.chapter"},
 		{"OBSBasic.StartReplayBuffer", "replay.start"},   {"OBSBasic.StopReplayBuffer", "replay.stop"},
 		{"OBSBasic.StartVirtualCam", "virtualcam.start"}, {"OBSBasic.StopVirtualCam", "virtualcam.stop"},
-		{"OBSBasic.Screenshot", "screenshot.program"},    {"OBSBasic.Transition", "studio.transition"}};
+		{"OBSBasic.Screenshot", "screenshot.program"},    {"OBSBasic.Transition", "studio.transition"},
+		{"OBSBasic.SaveReplayBuffer", "replay.save"},
+		// OBS binds "on" and "off" apart; this program has one switch for each.
+		{"OBSBasic.EnablePreviewProgram", "studio.toggle"}, {"OBSBasic.DisablePreviewProgram", "studio.toggle"},
+		{"OBSBasic.EnablePreview", "preview.toggle"},       {"OBSBasic.DisablePreview", "preview.toggle"}};
 	for (const auto &[name, value] : section->second) {
 		OBSDataAutoRelease d = obs_data_create_from_json(value.c_str());
 		if (!d)
@@ -520,7 +524,7 @@ std::string strip_version(const std::string &id)
 
 bool audio_capable(const std::string &ours)
 {
-	return starts_with(ours, "wasapi_") || ours == "ffmpeg_source" || ours == "browser_source";
+	return starts_with(ours, "wasapi_") || ours == "ffmpeg_source" || ours == "browser_source" || ours == "vlc_source";
 }
 
 obs_data_t *new_obj()
@@ -1141,6 +1145,18 @@ private:
 				add_hotkeys(hk, "libobs.unmute", "audio.unmute", arg, nd.name);
 				add_hotkeys(hk, "libobs.push-to-talk", "audio.pushToTalk", arg, nd.name);
 				add_hotkeys(hk, "libobs.push-to-mute", "audio.pushToMute", arg, nd.name);
+				// Media controls of media and playlist sources (not of the two global devices).
+				if (&nd != global_desktop_ && &nd != global_mic_) {
+					add_hotkeys(hk, "MediaSource.Play", "media.playPause", arg, nd.name);
+					add_hotkeys(hk, "MediaSource.Pause", "media.playPause", arg, nd.name);
+					add_hotkeys(hk, "MediaSource.Restart", "media.restart", arg, nd.name);
+					add_hotkeys(hk, "MediaSource.Stop", "media.stop", arg, nd.name);
+					add_hotkeys(hk, "VLCSource.PlayPause", "media.playPause", arg, nd.name);
+					add_hotkeys(hk, "VLCSource.Restart", "media.restart", arg, nd.name);
+					add_hotkeys(hk, "VLCSource.Stop", "media.stop", arg, nd.name);
+					add_hotkeys(hk, "VLCSource.PlaylistNext", "media.next", arg, nd.name);
+					add_hotkeys(hk, "VLCSource.PlaylistPrev", "media.previous", arg, nd.name);
+				}
 			} else if (nd.kind == Node::Scene && !nd.out_id.empty()) {
 				add_hotkeys(hk, "OBSBasic.SelectScene", "scene.select", nd.out_id, nd.name);
 				for_items(nd, [&](obs_data_t *it) {
@@ -1233,15 +1249,25 @@ namespace {
 std::string map_encoder(const std::string &obs_id)
 {
 	const std::string e = lower(obs_id);
-	if (contains(e, "hevc") || contains(e, "h265"))
+	const bool hevc = contains(e, "hevc") || contains(e, "h265"), av1 = contains(e, "av1");
+	// The maker first: "obs_qsv11_hevc" is Intel's HEVC, not NVIDIA's.
+	if (contains(e, "qsv"))
+		return hevc ? "qsv_hevc" : av1 ? "qsv_av1" : "qsv";
+	if (contains(e, "amf") || contains(e, "amd"))
+		return hevc ? "amf_hevc" : av1 ? "amf_av1" : "amf";
+	if (contains(e, "svt"))
+		return "svt_av1";
+	if (contains(e, "aom"))
+		return "aom_av1";
+	if (hevc)
 		return "hevc";
-	if (contains(e, "av1"))
+	if (av1)
 		return "av1";
 	if (contains(e, "nvenc"))
 		return "nvenc";
 	if (contains(e, "x264"))
 		return "x264";
-	return ""; // amd, qsv, apple, ffmpeg_* other: not available here
+	return ""; // apple, other FFmpeg encoders: not available here
 }
 
 int even(long long v, int lo, int hi)
@@ -1266,31 +1292,37 @@ int allowed_audio_kbps(long long v)
 // OBS "%CCYY-%MM-%DD %hh-%mm-%ss" -> this program's strftime subset (only %Y %m %d %H %M %S and a safe character set).
 std::string convert_pattern(const std::string &obs_pattern, bool &changed)
 {
-	std::string p = obs_pattern;
-	const std::pair<const char *, const char *> tokens[] = {{"%CCYY", "%Y"}, {"%YY", "%Y"}, {"%MM", "%m"}, {"%DD", "%d"},
-								{"%hh", "%H"},   {"%mm", "%M"}, {"%ss", "%S"}};
-	for (const auto &[from, to] : tokens)
-		for (size_t pos = 0; (pos = p.find(from, pos)) != std::string::npos; pos += 2)
-			p.replace(pos, std::strlen(from), to);
+	// The recording name format takes OBS's own tokens and up to two sub-folders (REC-12).
+	static const char *const kTokens[] = {"CCYY", "CRES", "ORES", "FPS", "YY", "MM", "DD", "hh", "mm", "ss",
+					      "VF",   "Y",    "m",    "d",   "H",  "M",  "S",  "y"};
 	std::string out;
-	for (size_t i = 0; i < p.size(); ++i) {
-		const char c = p[i];
+	int folders = 0;
+	for (size_t i = 0; i < obs_pattern.size(); ++i) {
+		const char c = obs_pattern[i];
 		if (c == '%') {
-			if (i + 1 < p.size() && std::string("YmdHMS").find(p[i + 1]) != std::string::npos) {
-				out += c;
-				out += p[++i];
+			const char *found = nullptr;
+			for (const char *token : kTokens)
+				if (!found && obs_pattern.compare(i + 1, std::strlen(token), token) == 0)
+					found = token;
+			if (found) {
+				out += std::string("%") + found;
+				i += std::strlen(found);
 			} else {
 				changed = true;
-				if (i + 1 < p.size())
-					++i;
+				++i;
 			}
 		} else if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ' ') {
 			out += c;
+		} else if (c == '/' && folders < 2 && !out.empty() && out.back() != '/') {
+			out += c;
+			++folders;
 		} else {
 			out += '-';
 			changed = true;
 		}
 	}
+	while (!out.empty() && (out.back() == '/' || out.back() == ' '))
+		out.pop_back();
 	if (out.empty() || out.size() > 64) {
 		changed = true;
 		return "rec-%Y%m%d-%H%M%S";
@@ -1387,8 +1419,8 @@ bool convert_profile(const Ini &ini, const std::string &fallback_name, obs_data_
 	}
 	std::string stream_kind = map_encoder(stream_enc_id);
 	bool enc_partial = false;
-	if (stream_kind != "nvenc" && stream_kind != "x264") {
-		enc_partial = true; // hevc/av1/amd/qsv/other: the stream preset offers NVENC H.264 and x264
+	if (stream_kind != "nvenc" && stream_kind != "x264" && stream_kind != "qsv" && stream_kind != "amf") {
+		enc_partial = true; // HEVC/AV1 need a service that takes them: an imported channel starts with H.264
 		stream_kind = "x264";
 	} else if (!encoder_ok(stream_kind)) {
 		enc_partial = true;
@@ -1519,7 +1551,10 @@ bool convert_profile(const Ini &ini, const std::string &fallback_name, obs_data_
 		if (advanced) {
 			rbitrate = static_cast<long long>(num(record_encoder, "bitrate", 6000));
 			const std::string rc = lower(str(record_encoder, "rate_control"));
-			rate_control = rc == "vbr" ? "vbr" : (rc == "cqp" || rc == "crf" || rc == "icq" || rc == "cq") ? "cqp" : "cbr";
+			rate_control = rc == "vbr"	 ? "vbr"
+				       : rc == "lossless" ? "lossless"
+				       : (rc == "cqp" || rc == "crf" || rc == "icq" || rc == "cq") ? "cqp"
+												   : "cbr";
 			if (has(record_encoder, "cqp"))
 				cq = static_cast<long long>(num(record_encoder, "cqp", 23));
 			else if (has(record_encoder, "crf"))
@@ -1528,7 +1563,12 @@ bool convert_profile(const Ini &ini, const std::string &fallback_name, obs_data_
 			rate_control = "cqp";
 			cq = quality == "Small" ? 23 : 18;
 			rec_partial = true;
-			rec_note = quality == "Lossless" ? "lossless_unsupported" : "quality_preset";
+			rec_note = "quality_preset";
+			if (quality == "Lossless") { // OBS writes its own FFmpeg format here; x264 without loss is the same picture
+				rec_kind = "x264";
+				rate_control = "lossless";
+				rec_note = "lossless_x264";
+			}
 		}
 		obs_data_set_string(rec, "streamPresetId", "");
 		obs_data_set_string(rv, "encoder", rec_kind.c_str());
@@ -1763,7 +1803,7 @@ int self_test()
 	std::string pj = std::string(obs_data_get_json(pr.stream)) + obs_data_get_json(pr.recording) + obs_data_get_json(pr.audio);
 	check(pj.find("LIVEKEY123") == std::string::npos && pj.find("live.example") != std::string::npos, "stream key not carried, server address kept");
 	check(str(pr.recording, "container") == "fragmented_mp4" && str(pr.recording, "encoderMode") == "stream" &&
-		      str(pr.recording, "fileNamePattern") == "%Y-%m-%d %H-%M-%S",
+		      str(pr.recording, "fileNamePattern") == "%CCYY-%MM-%DD %hh-%mm-%ss",
 	      "recording container, shared encoder, file name pattern");
 	OBSDataAutoRelease ra = obs_data_get_obj(pr.recording, "audio");
 	OBSDataArrayAutoRelease ta = obs_data_get_array(ra, "tracks");

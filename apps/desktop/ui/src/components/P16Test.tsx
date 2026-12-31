@@ -56,7 +56,11 @@ export function P16Test({ mode }: { mode: number }) {
       add('list: nothing active, sizes read', before.items.every((x) => !x.active && x.size >= 0));
 
       await refused('open: traversal refused', 'recording.open', { name: '..\\seed-a.mp4' }, 'invalid');
-      await refused('open: slash refused', 'recording.open', { name: 'sub/seed-a.mp4' }, 'invalid');
+      // REC-12 allows up to two sub-folders: still nothing that leaves the recording folder.
+      await refused('open: parent folder refused', 'recording.open', { name: 'sub/../../seed-a.mp4' }, 'invalid');
+      await refused('open: rooted path refused', 'recording.open', { name: '/seed-a.mp4' }, 'invalid');
+      await refused('open: too deep refused', 'recording.open', { name: 'a/b/c/seed-a.mp4' }, 'invalid');
+      await refused('open: missing file in a sub-folder', 'recording.open', { name: 'sub/seed-a.mp4' }, 'rec_file_missing');
       await refused('open: drive path refused', 'recording.reveal', { name: 'C:\\Windows\\x.mp4' }, 'invalid');
       await refused('open: non-video refused', 'recording.open', { name: 'readme.txt' }, 'invalid');
       await refused('open: empty refused', 'recording.reveal', { name: '' }, 'empty');

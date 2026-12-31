@@ -47,15 +47,15 @@ export function formatSupports(format: RecordFormat, encoder: VideoEncoderKind):
 /** The name a recording started at `when` would get (before " (2)" for a taken name). */
 export function previewFileName(pattern: string, format: RecordFormat | undefined, when: Date): string {
   const two = (n: number) => String(n).padStart(2, '0');
+  const year = String(when.getFullYear());
+  const [month, day, hour, minute, second] = [when.getMonth() + 1, when.getDate(), when.getHours(), when.getMinutes(), when.getSeconds()].map(two);
   const parts: Record<string, string> = {
-    Y: String(when.getFullYear()),
-    m: two(when.getMonth() + 1),
-    d: two(when.getDate()),
-    H: two(when.getHours()),
-    M: two(when.getMinutes()),
-    S: two(when.getSeconds()),
+    CCYY: year, YY: year.slice(2), MM: month, DD: day, hh: hour, mm: minute, ss: second,
+    Y: year, y: year.slice(2), m: month, d: day, H: hour, M: minute, S: second,
+    // Taken from the video settings when the recording starts; examples here.
+    FPS: '60', CRES: '1920x1080', ORES: '1920x1080', VF: 'NV12',
   };
-  return pattern.replace(/%([YmdHMS])/g, (_, k: string) => parts[k]) + formatExtension(format);
+  return pattern.replace(/%(CCYY|CRES|ORES|FPS|YY|MM|DD|hh|mm|ss|VF|Y|m|d|H|M|S|y)/g, (_, k: string) => parts[k]) + formatExtension(format);
 }
 
 export function formatBytes(n: number): string {

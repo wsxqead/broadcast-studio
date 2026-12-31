@@ -205,6 +205,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 			opt.obs_dir = args[++i];
 		else if (a == L"--dialog-file" && has_value)
 			opt.dialog_file = args[++i];
+		else if (a == L"--account-test-base" && has_value)
+			opt.account_test_base = utf8(args[++i]);
 		else if (a == L"--no-browser")
 			opt.browser = false;
 		else if (a == L"--qt")

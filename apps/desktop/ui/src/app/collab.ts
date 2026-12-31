@@ -81,7 +81,11 @@ export interface CollabState {
 }
 
 const SETTINGS_KEY = 'collab.settings';
-export const SEAT_NAME = (seat: number) => `합동 게스트 ${seat}`;
+export // A live input must not spend seconds analysing the stream: what arrives meanwhile is played late from then on.
+const LIVE_INPUT = 'fflags=nobuffer analyzeduration=300000';
+// The engine's browser source puts a page's sound this much behind its picture (measured, with and without a call).
+const BROWSER_SOUND_LAG_MS = 90;
+const SEAT_NAME = (seat: number) => `합동 게스트 ${seat}`;
 export const TALK_NAME = (seat: number) => `합동 통화 ${seat}`;
 /** Desktop sound carries the guests (monitoring) back to them: never sent into the call. */
 export const isDesktopSound = (sourceType: string, role: string) => sourceType === 'wasapi_output_capture' || role.startsWith('desktop');
@@ -436,42 +440,45 @@ export class CollabController {
   }
 
   /** The seat's source keeps its place, size and filters from one guest to the next: only its address changes. */
-  private async seatSource(name: string, type: string, settings: Record<string, unknown>): Promise<string> {
+  private async seatSource(name: string, type: string, settings: Record<string, unknown>): Promise<{ id: string; made: boolean }> {
     const found = (await this.sources()).find((s) => s.name === name);
     if (found && found.type.startsWith(type)) {
       await this.bridge.request('source.setProperties', { sourceId: found.id, settings }, 15000);
-      return found.id;
+      return { id: found.id, made: false };
     }
     const { sceneId } = await this.bridge.request<{ sceneId: string }>('source.list'); // the scene being edited
     const made = await this.bridge.request<{ sourceId: string }>('source.create', { sceneId, type, name: found ? `${name} (${type === 'browser_source' ? '통화' : '중계'})` : name, settings }, 20000);
-    return made.sourceId;
+    return { id: made.sourceId, made: true };
   }
 
   private async addSources(p: Participant, entry: { seat: number; feed: Feed; sourceId?: string }): Promise<void> {
     const page = (url: string, width: number, height: number) => ({ url, width, height, reroute_audio: true, shutdown: false, restart_when_active: false });
     if (entry.feed === 'call') {
-      entry.sourceId = await this.seatSource(SEAT_NAME(entry.seat), 'browser_source', page(p.sourceUrl!, 1280, 720));
-      await this.bridge.request('audio.setAdvanced', { id: entry.sourceId, monitoring: true });
+      const seat = await this.seatSource(SEAT_NAME(entry.seat), 'browser_source', page(p.sourceUrl!, 1280, 720));
+      entry.sourceId = seat.id;
+      // A new source only: a value the host has set on it since is kept.
+      await this.bridge.request('audio.setAdvanced', { id: seat.id, monitoring: true, ...(seat.made ? { syncOffsetMs: -BROWSER_SOUND_LAG_MS } : {}) });
       return;
     }
     if (entry.feed === 'relay') {
-      entry.sourceId = await this.seatSource(SEAT_NAME(entry.seat), 'ffmpeg_source', {
+      entry.sourceId = (await this.seatSource(SEAT_NAME(entry.seat), 'ffmpeg_source', {
         is_local_file: false,
         input: p.relay!.hostRead,
         input_format: 'mpegts',
+        ffmpeg_options: LIVE_INPUT,
         reconnect_delay_sec: 2,
         buffering_mb: 1,
         clear_on_media_end: true,
         restart_on_activate: false,
         close_when_inactive: false,
-      });
+      })).id;
     } else {
       entry.sourceId = entry.feed.slice('source:'.length);
     }
     // The talk voice of a guest whose picture comes from elsewhere: played to the host only, never on air.
     if (p.sourceUrl) {
       const talk = await this.seatSource(TALK_NAME(entry.seat), 'browser_source', page(p.sourceUrl, 16, 16));
-      await this.bridge.request('audio.setAdvanced', { id: talk, monitoring: true, tracks: [] });
+      await this.bridge.request('audio.setAdvanced', { id: talk.id, monitoring: true, tracks: [] });
     }
   }
 
@@ -510,7 +517,7 @@ export class CollabController {
           sceneId,
           type: 'ffmpeg_source',
           name,
-          settings: { is_local_file: false, input: `srt://0.0.0.0:${port}?mode=listener&latency=${latencyMs * 1000}${secret}`, input_format: 'mpegts', reconnect_delay_sec: 2, buffering_mb: 1, clear_on_media_end: true, restart_on_activate: false, close_when_inactive: false },
+          settings: { is_local_file: false, input: `srt://0.0.0.0:${port}?mode=listener&latency=${latencyMs * 1000}${secret}`, input_format: 'mpegts', ffmpeg_options: LIVE_INPUT, reconnect_delay_sec: 2, buffering_mb: 1, clear_on_media_end: true, restart_on_activate: false, close_when_inactive: false },
         },
         20000,
       );

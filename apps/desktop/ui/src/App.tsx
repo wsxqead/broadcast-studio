@@ -79,6 +79,7 @@ import {
   type HotkeyAction,
   type HotkeyBinding,
   type HotkeyState,
+  type ProfileDoc,
   type WorkspaceData,
 } from './protocol/types';
 import { setLevels } from './state/levels';
@@ -729,7 +730,11 @@ export function App() {
         return;
       }
       e.preventDefault();
-      runHotkey(b.action, b.arg);
+      // HK-03: a key pressed here means the program has the focus; the user may have turned shortcuts off then.
+      void bridge
+        .request<AppSettings>('settings.get')
+        .catch(() => undefined)
+        .then((cfg) => cfg?.hotkeyFocus !== 'offInFocus' && runHotkey(b.action, b.arg));
     };
     window.addEventListener('keydown', onKey);
     // Global shortcuts and keys on the native preview belong to the main window; a panel window would run them twice.
@@ -851,6 +856,9 @@ export function App() {
               activeProfileId={state.config?.activeProfileId}
               live={live}
               onProfile={(id) => void run('profile.apply', { id })}
+              collections={state.config?.items.sceneCollection ?? []}
+              activeCollectionId={(state.config?.items.profile.find((p) => p.id === state.config?.activeProfileId) as ProfileDoc | undefined)?.sceneCollectionId}
+              onCollection={(id) => void run('config.update', { kind: 'profile', id: state.config?.activeProfileId, data: { sceneCollectionId: id } })}
             >
               {TestLayer && (
                 <Suspense fallback={null}>

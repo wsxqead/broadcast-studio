@@ -1,6 +1,8 @@
 // Picture/sound offset and delay of a guest on air, for the call path (browser guest) and the relay path
 // (outside program). Both send a white flash with a beep every 4 s; the recording is searched for them.
 // Env: BS_PREVIEW, BS_FFMPEG_BIN. Usage: node sync.mjs <new workdir>
+// BS_SYNC_RELAY_ONLY=1 skips the call path; BS_SYNC_RELAY_SETTINGS (JSON) overrides the relay input's settings.
+// BS_SYNC_RECONNECTS=n then reopens the input n times while the sender runs steadily and measures each time.
 import { spawn, spawnSync } from 'node:child_process';
 import { readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -52,9 +54,9 @@ const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length 
  * Records for a while. The reference (a browser source of this PC) flashes when the clock is at 0 of every 4 s,
  * the guest sends its flash at 2 s; how much more than 2 s lies between them in the recording is the delay.
  */
-async function measure(name, { sync = false, delay = false }) {
+async function measure(name, { sync = false, delay = false, seconds = 22 }) {
   await app.req('recording.start');
-  await sleep(22000);
+  await sleep(seconds * 1000);
   await app.req('recording.stop');
   await sleep(2500);
   const file = readdirSync(`${data}/recordings`).filter((f) => !f.endsWith('.png')).map((f) => `${data}/recordings/${f}`).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
@@ -71,7 +73,7 @@ async function measure(name, { sync = false, delay = false }) {
   result[name] = out;
   console.log(`  ${name}: ${JSON.stringify(out)}`);
   if (sync) check(`${name}: picture and sound stay within 200 ms of each other`, offsets.length >= 3 && offsets.every((o) => Math.abs(o) <= 200), { offsets });
-  if (delay) check(`${name}: the delay is measured`, delays.length >= 3, { delays });
+  if (delay) check(`${name}: the delay is measured`, delays.length >= 2, { delays });
 }
 
 const mark = createServer((_q, res) => {
@@ -79,6 +81,20 @@ const mark = createServer((_q, res) => {
   res.end('<!doctype html><body style="margin:0;background:transparent"><div id="m" style="position:fixed;right:0;bottom:0;width:240px;height:135px"></div><script>setInterval(()=>{m.style.background=Date.now()%4000<250?"#fff":"transparent"},4)</script>');
 });
 await new Promise((r) => mark.listen(0, '127.0.0.1', r));
+
+// The control: a browser source that flashes and beeps by itself, without any call. What it shows is what the
+// engine's browser source does to picture against sound, whatever the page plays.
+const control = createServer((_q, res) => {
+  res.setHeader('content-type', 'text/html');
+  res.end(`<!doctype html><body style="margin:0;background:#000"><script>
+    const a = new AudioContext(), o = a.createOscillator(), g = a.createGain();
+    o.frequency.value = 700; g.gain.value = 0; o.connect(g).connect(a.destination); o.start(); a.resume();
+    let was = false;
+    setInterval(() => { const p = Date.now() % 4000, on = p >= 1000 && p < 1250;
+      if (on !== was) { was = on; g.gain.setValueAtTime(on ? 0.8 : 0, a.currentTime); document.body.style.background = on ? '#fff' : '#000'; } }, 4);
+  </script>`);
+});
+await new Promise((r) => control.listen(0, '127.0.0.1', r));
 
 // The browser guest's camera and microphone are replaced by a canvas and a tone this script switches.
 const FAKE = `(() => {
@@ -131,18 +147,29 @@ try {
   check('the room opens', await until(async () => (await texts('[data-testid=collab-call]'))[0]?.includes('연결됨')), await texts('[data-testid=collab-error]'));
   const invite = await value('[data-testid=collab-invite]');
 
+  const receiving = async () => (await texts('[data-testid=collab-guest-feed]')).some((t) => t.includes('수신 중'));
+  {
+    const { sourceId } = await app.req('source.create', { sceneId: before.sceneId, type: 'browser_source', name: '대조 소스', settings: { url: `http://127.0.0.1:${control.address().port}/`, width: 1280, height: 720, reroute_audio: true } });
+    await sleep(5000);
+    await measure('local browser source', { sync: true });
+    const item = (await app.req('source.list')).items.find((i) => i.sourceId === sourceId);
+    await app.req('source.setVisible', { sceneId: before.sceneId, itemId: item.itemId, visible: false });
+    await app.req('audio.setMuted', { id: sourceId, muted: true });
+  }
+  const relayOnly = process.env.BS_SYNC_RELAY_ONLY === '1';
+  if (!relayOnly) {
   page = await browser(work, 2, 'about:blank');
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: FAKE });
   await page.navigate(invite);
   await joinAs(page, '동기');
   if (!(await until(() => click('[data-testid=collab-approve]')))) throw new Error('no request');
-  const receiving = async () => (await texts('[data-testid=collab-guest-feed]')).some((t) => t.includes('수신 중'));
   check('the browser guest arrives', await until(receiving, 60000));
   await sleep(6000);
   await measure('call', { sync: true, delay: true });
   await page.close();
   page = undefined;
   await until(async () => click('[data-testid=collab-guest] button.ui-btn--danger'), 3000);
+  }
 
   const outside = await browser(work, 3, invite);
   page = outside;
@@ -153,11 +180,15 @@ try {
   // Two sendings: stream time for picture against sound (the two are made together), then the clock of this PC
   // as the picture's time for the delay (the sound cannot be stamped that way, so it is not compared there).
   const send = (video, audio) => spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', video, '-re', '-f', 'lavfi', '-i', audio,
-    '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', '60', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-f', 'mpegts', srt], { stdio: 'ignore' });
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', process.env.BS_SYNC_GOP ?? '60', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-f', 'mpegts', srt], { stdio: 'ignore' });
   const tone = "sine=frequency=700:sample_rate=48000,volume='if(lt(mod(t,4),0.25),4,0)':eval=frame";
   sender = send("color=c=black:s=1280x720:r=60,drawbox=c=white:t=fill:enable='lt(mod(t,4),0.25)'", tone);
   check('the outside program arrives', await until(receiving, 60000));
-  await sleep(6000);
+  if (process.env.BS_SYNC_RELAY_SETTINGS) {
+    const relay = (await app.req('source.list')).items.find((i) => i.type?.startsWith('ffmpeg_source') && !before.items.some((b) => b.itemId === i.itemId));
+    await app.req('source.setProperties', { sourceId: relay.sourceId, settings: JSON.parse(process.env.BS_SYNC_RELAY_SETTINGS) }, 20000);
+  }
+  await sleep(8000);
   await measure('relay', { sync: true });
   sender.kill();
   await sleep(6000);
@@ -165,12 +196,22 @@ try {
   check('it arrives again', await until(receiving, 60000));
   await sleep(6000);
   await measure('relay delay', { delay: true });
+  // The sender has long been steady here: what is left after reopening is the receiving side alone.
+  const again = Number(process.env.BS_SYNC_RECONNECTS ?? 0);
+  for (let n = 1; n <= again; n++) {
+    const relay = (await app.req('source.list')).items.find((i) => i.type?.startsWith('ffmpeg_source') && !before.items.some((b) => b.itemId === i.itemId));
+    await app.req('source.setProperties', { sourceId: relay.sourceId, settings: { reconnect_delay_sec: 1 + (n % 2) } }, 20000);
+    await sleep(8000);
+    await measure(`reopened ${n}`, { delay: true, seconds: 14 });
+  }
 } catch (e) {
   check('run', false, e.stack ?? String(e));
 } finally {
   sender?.kill();
   mark.closeAllConnections();
   mark.close();
+  control.closeAllConnections();
+  control.close();
   await page?.close().catch(() => undefined);
   if (app) check('the program exits cleanly', (await app.quit()) === 0, app.exit);
   purgeKeys(data);

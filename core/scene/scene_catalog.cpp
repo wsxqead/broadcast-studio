@@ -108,6 +108,8 @@ constexpr TypeDef kTypes[] = {
 	{"camera", "dshow_input", false},      {"image", "image_source", false},    {"media", "ffmpeg_source", false},
 	{"text", "text_gdiplus", false},       {"color", "color_source", false},    {"browser", "browser_source", false},
 	{"slideshow", "slideshow", false}, // WP2
+	// VLC playlist (OBS vlc-video). Registered only when VLC is installed on this PC.
+	{"playlist", "vlc_source", false},
 	// Audio devices (Phase 5.4). Created with the chosen device in the settings;
 	// a process (program) capture exists only on Windows 10 2004 or later.
 	{"audioInput", "wasapi_input_capture", false}, {"audioOutput", "wasapi_output_capture", false},

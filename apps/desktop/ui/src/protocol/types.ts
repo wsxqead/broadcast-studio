@@ -169,6 +169,14 @@ export const COMMANDS = [
   'collab.guest',
   'collab.feed',
   'collab.sourceState',
+  'account.get',
+  'account.setClient',
+  'account.connect',
+  'account.cancel',
+  'account.disconnect',
+  'account.broadcasts',
+  'account.setBroadcast',
+  'account.apply',
   'projector.open',
   'projector.close',
   'projector.list',
@@ -1028,6 +1036,8 @@ export interface EncoderTestResult {
   results: { id: string; ok: boolean; error: string; frames: number; skippedFrames: number; laggedFrames: number; cpuPercent: number }[];
 }
 export interface AppSettings {
+  /** HK-03: when shortcuts work, by whether one of this program's windows has the focus. */
+  hotkeyFocus?: 'always' | 'offInFocus' | 'offOutOfFocus';
   processPriority?: string;
   textScale?: string;
   density?: string;
@@ -1086,6 +1096,7 @@ export type SourceCategory =
   | 'audioOutput'
   | 'audioProcess'
   | 'slideshow'
+  | 'playlist'
   | 'decklink'
   | 'aja';
 

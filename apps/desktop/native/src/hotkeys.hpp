@@ -63,7 +63,7 @@ public:
 	// keyboard hook). `focused` = this program has the foreground (a binding
 	// that is not global counts only then). Channel id -> should be muted now.
 	bool has_push() const;
-	std::map<std::string, bool> push_mutes(bool focused) const;
+	std::map<std::string, bool> push_mutes(bool focused, bool suppressed = false) const;
 
 private:
 	HWND hwnd_ = nullptr;

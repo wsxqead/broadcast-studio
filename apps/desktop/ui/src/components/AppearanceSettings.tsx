@@ -75,6 +75,16 @@ export function AppearanceFields() {
           </select>
         </label>
         <p className="small muted">{t('b4.window.priorityHint')}</p>
+        <label className="cfg-field">
+          <span className="cfg-field__label small muted">{t('b4.window.hotkeyFocus')}</span>
+          <select data-testid="opt-hotkeyFocus" value={s.hotkeyFocus ?? 'always'} onChange={(e) => save({ hotkeyFocus: e.target.value as NonNullable<AppSettings['hotkeyFocus']> })}>
+            {(['always', 'offInFocus', 'offOutOfFocus'] as const).map((v) => (
+              <option key={v} value={v}>
+                {t(`b4.hotkeyFocus.${v}`)}
+              </option>
+            ))}
+          </select>
+        </label>
         {check('hotkeyStopSingle', 'b4.window.stopSingle')}
         <p className="small muted">{t('b4.window.stopHint')}</p>
       </fieldset>

@@ -17,7 +17,7 @@ import {
 } from '../app/onboarding';
 import { orientation } from '../app/resolution';
 import { useLang, useT, type MessageKey } from '../i18n';
-import type { AudioDevices, AudioPresetDoc, ProfileDoc, SourceType } from '../protocol/types';
+import type { AudioDevices, AudioPresetDoc, ProfileDoc, SourceType, VideoEncoderKind } from '../protocol/types';
 import { broadcastSummary } from '../state/store';
 import { PlatformMark } from './PlatformMark';
 import { usePlatforms } from './PlatformFields';
@@ -35,7 +35,7 @@ type SceneKind = 'empty' | 'display' | 'camera';
 /** Values the "add channel" dialog starts with after the wizard (kept in localStorage: UI preference, no key, no address). */
 export interface ChannelDefaults {
   platformId?: string;
-  encoder?: 'nvenc' | 'x264';
+  encoder?: VideoEncoderKind;
   bitrateKbps?: number;
 }
 
@@ -64,6 +64,8 @@ export function SetupWizard({
   const live = broadcastSummary(state).active > 0 || (!!state.recording && state.recording.state !== 'Idle' && state.recording.state !== 'Failed');
   const hw = useMemo(() => recommendEncoder(state.capabilities?.videoEncoders), [state.capabilities]);
   const hints = useMemo(() => readHardwareHints(), []);
+  const [picked, setPicked] = useState<VideoEncoderKind | null>(null); // the encoder taken over from a trial
+  const encoder: VideoEncoderKind = picked ?? hw.encoder;
 
   const [step, setStep] = useState<Step>('goal');
   const [purpose, setPurpose] = useState<Purpose>('game');
@@ -142,7 +144,7 @@ export function SetupWizard({
           if (sceneKind === 'camera') editSource(r.sourceId, { sceneId, itemId: r.itemId });
         }
       }
-      const channel: ChannelDefaults | null = platformId ? { platformId, encoder: hw.encoder, bitrateKbps: kbps } : { encoder: hw.encoder, bitrateKbps: kbps };
+      const channel: ChannelDefaults | null = platformId ? { platformId, encoder, bitrateKbps: kbps } : { encoder, bitrateKbps: kbps };
       onDone({ channel, openChannel: openChannel && !!platformId });
     } catch (e) {
       setError(describeError(lang, e));
@@ -237,7 +239,29 @@ export function SetupWizard({
             </dl>
             <p data-testid="wiz-encoder-rec">{hw.hardware ? t('p14.hw.recHw') : t('p14.hw.recCpu')}</p>
             <p className="small muted">{t('p14.hw.note')}</p>
-            <EncoderTrial width={w} height={h} bitrateKbps={kbps} live={live} />
+            <EncoderTrial
+              width={w}
+              height={h}
+              bitrateKbps={kbps}
+              live={live}
+              chosen={encoder}
+              onPick={(kind) => setPicked(kind as VideoEncoderKind)}
+              onLower={
+                Math.min(w, h) > 720 || rate > 30
+                  ? () => {
+                      // one step down, as OBS's wizard does: first the size to 720p, then 30 FPS
+                      if (Math.min(w, h) > 720) {
+                        setSize(w >= h ? [1280, 720] : [720, 1280]);
+                        setShape('custom');
+                      } else {
+                        setFps(30);
+                        setFpsDen(1);
+                      }
+                      setBitrate(null);
+                    }
+                  : undefined
+              }
+            />
           </>
         );
       case 'quality':
@@ -263,7 +287,7 @@ export function SetupWizard({
                 {recommended} kbps
               </dd>
               <dt>{t('p14.q.encoder')}</dt>
-              <dd className="mono">{hw.encoder}</dd>
+              <dd className="mono">{encoder}</dd>
             </dl>
             {warnings.map((x) => (
               <p key={x.code} className="small output__error" role="alert">

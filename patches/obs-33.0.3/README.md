@@ -55,6 +55,7 @@ pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 - 패치가 적용되지 않으면 빌드 스크립트가 중단된다. 원본이 같은 문제를 고쳤으면 해당 패치를 제거한다.
 - 0001: `end_data_capture_thread_active`, `data_capture_ending`의 사용처가 늘었는지, 종료 스레드 본문에 `active=false` 이후의 콜백·잠금이 새로 생겼는지(교착이 없다는 근거의 전제).
 - 0002: `video_pause_check_internal`이 여전히 정확한 시각 일치로 재개하는지, `receive_video`가 분주 뒤의 프레임만 받는지.
+- 0007: `mp_media_reset`의 첫 프레임 준비 순서가 바뀌었는지.
 - 0005: `browser-scheme.cpp`의 요청 페이지 확인이 첫 로드를 어떻게 다루는지.
 - 확인 시험: `tests/harness/desktop/wp3/pause-divided.mjs`, `soak.mjs churn`(핸들 증가), `netfault.mjs`(재연결).
 
@@ -74,3 +75,12 @@ pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 - **수정:** `pause` 해제를 재생·정지를 요청하는 함수(`*_play`, `*_stop`)로 옮긴다.
 - **부수 효과:** 반복 재생의 끝에서 일시정지한 경우에도 유지된다(원본은 풀렸다).
 - **확인 시험:** `wp2/browser-media.mjs`의 "a pause right after a restart holds"(수정 전 3/3 실패).
+
+### 0007-media-live-start-at-picture.patch — 실시간 입력은 첫 영상에서 시작
+
+- **증상:** SRT 같은 실시간 입력(외부 프로그램 중계)을 열면 지연이 1.0~2.4초에서 시작해 그대로 유지된다. 값은 키프레임을 얼마나 기다렸는지에 따라 달라진다.
+- **원인:** 중계 서버가 첫 영상 키프레임보다 소리를 먼저 보내고, 미디어 소스는 그 앞선 소리부터 재생 시계를 잡는다. 기다린 시간만큼 영상이 늦게 재생된다.
+- **수정:** 로컬 파일이 아니고 영상·음성이 모두 있으면, 첫 영상 시각보다 앞선 음성 프레임을 버리고 시작한다(차이 15초 미만일 때).
+- **함께 필요한 설정:** 입력 옵션 `fflags=nobuffer analyzeduration=300000`(`apps/desktop/ui/src/app/collab.ts`). 패치만으로는 분석 지연이 남는다.
+- **확인 시험:** `tests/harness/collab/sync.mjs`(`BS_SYNC_RECONNECTS`). 남는 지연은 송신 쪽 키프레임 간격에 따라 달라진다.
+

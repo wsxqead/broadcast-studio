@@ -888,6 +888,11 @@ std::string ConfigService::profile_name(const std::string &id) const
 	return str(store_.get("profile", id), "name");
 }
 
+std::string ConfigService::collection_name(const std::string &id) const
+{
+	return str(store_.get("sceneCollection", id), "name");
+}
+
 Destination ConfigService::stream_destination(obs_data_t *preset, bool enabled, std::string &blocked) const
 {
 	Destination d;
@@ -1257,6 +1262,56 @@ std::string ConfigService::language() const
 	return str(store_.app(), "language");
 }
 
+
+// A recording file name pattern: the tokens of the libobs formatter, plain characters and up to two
+// sub-folders ("%CCYY-%MM/rec-%hh%mm%ss"). No dots and no drive or root, so it cannot leave the folder.
+bool valid_file_pattern(const std::string &p)
+{
+	static const char *kTokens[] = {"CCYY", "CRES", "ORES", "FPS", "YY", "MM", "DD", "hh", "mm", "ss",
+					"VF",   "Y",    "m",    "d",   "H",  "M",  "S",  "y"};
+	if (p.empty() || p.size() > 128)
+		return false;
+	std::string segment;
+	int folders = 0;
+	const auto segment_ok = [](const std::string &s) {
+		if (s.empty() || s.front() == ' ' || s.back() == ' ')
+			return false;
+		std::string low;
+		for (char c : s)
+			low += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		if (low == "con" || low == "prn" || low == "aux" || low == "nul")
+			return false;
+		return !(low.size() == 4 && (low.rfind("com", 0) == 0 || low.rfind("lpt", 0) == 0) && std::isdigit(static_cast<unsigned char>(low[3])));
+	};
+	for (size_t i = 0; i < p.size(); ++i) {
+		const char c = p[i];
+		if (c == '/') {
+			if (!segment_ok(segment) || ++folders > 2)
+				return false;
+			segment.clear();
+			continue;
+		}
+		if (c == '%') {
+			const char *found = nullptr;
+			for (const char *t : kTokens)
+				if (p.compare(i + 1, std::strlen(t), t) == 0) {
+					found = t;
+					break;
+				}
+			if (!found)
+				return false;
+			segment += '%';
+			segment += found;
+			i += std::strlen(found);
+			continue;
+		}
+		if (!(isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ' '))
+			return false;
+		segment += c;
+	}
+	return segment_ok(segment);
+}
+
 // ---------------------------------------------------------------- validation
 
 bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t *base, obs_data_t *out, protocol::Error &e) const
@@ -1456,15 +1511,7 @@ bool ConfigService::sanitize(const std::string &kind, obs_data_t *in, obs_data_t
 		}
 		if (has(in, "fileNamePattern")) {
 			const std::string p = trim(str(in, "fileNamePattern"));
-			bool ok = !p.empty() && p.size() <= 64;
-			for (size_t i = 0; ok && i < p.size(); ++i) {
-				const char c = p[i];
-				if (c == '%')
-					ok = i + 1 < p.size() && std::string("YmdHMS").find(p[++i]) != std::string::npos;
-				else
-					ok = isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ' ';
-			}
-			if (!ok) {
+			if (!valid_file_pattern(p)) {
 				fail(e, "invalid_params", "invalid", "fileNamePattern");
 				return false;
 			}
@@ -2029,6 +2076,12 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 			obs_data_set_string(d, "name", obs_data_get_string(s, "name"));
 			obs_data_set_bool(d, "common", obs_data_get_bool(s, "common"));
 			obs_data_set_array(d, "servers", usable);
+			// The service's published limits (OBS applies the same ones); 0 = it names none.
+			if (OBSDataAutoRelease rec = obs_data_get_obj(s, "recommended")) {
+				obs_data_set_int(d, "keyintSec", obs_data_get_int(rec, "keyint"));
+				obs_data_set_int(d, "maxVideoKbps", obs_data_get_int(rec, "max video bitrate"));
+				obs_data_set_int(d, "maxAudioKbps", obs_data_get_int(rec, "max audio bitrate"));
+			}
 			obs_data_array_push_back(out, d);
 		}
 		obs_data_set_array(result, "services", out);
@@ -2106,6 +2159,7 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 			obs_data_set_string(result, key, v.empty() ? fallback : v.c_str());
 		};
 		text("processPriority", "Normal");
+		text("hotkeyFocus", "always");
 		text("textScale", "100");
 		text("density", "normal");
 		for (const char *key : {"hideFromCapture", "alwaysOnTop", "highContrast", "colorAssist", "hotkeyStopSingle"})
@@ -2129,7 +2183,8 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 			return false;
 		if (!str_one_of(p, app, "processPriority", {"High", "AboveNormal", "Normal", "BelowNormal", "Idle"}, err) ||
 		    !str_one_of(p, app, "textScale", {"90", "100", "115", "130"}, err) ||
-		    !str_one_of(p, app, "density", {"compact", "normal", "comfortable"}, err))
+		    !str_one_of(p, app, "density", {"compact", "normal", "comfortable"}, err) ||
+		    !str_one_of(p, app, "hotkeyFocus", {"always", "offInFocus", "offOutOfFocus"}, err))
 			return false;
 		for (const char *key : {"hideFromCapture", "alwaysOnTop", "highContrast", "colorAssist", "hotkeyStopSingle"})
 			bool_field(p, app, key);
@@ -2736,18 +2791,88 @@ int strip_remote_paths(obs_data_t *data, int depth = 0)
 
 } // namespace
 
-bool ConfigService::import_file(const fs::path &file, std::string &new_profile_id, std::string &error)
+namespace {
+
+// A scene collection taken from a file: a browser source gets no control of the program (streaming, scenes)
+// and no address of another computer stays. Done on the parsed document, however it was written.
+OBSData imported_collection(obs_data_t *from)
+{
+	OBSDataAutoRelease copy = deep_copy(from);
+	limit_page_control(copy);
+	if (const int removed = strip_remote_paths(copy))
+		host_log::info("config: import removed %d address(es) of other computers", removed);
+	if (!valid_name(str(copy, "name")))
+		obs_data_set_string(copy, "name", "가져온 장면 컬렉션");
+	obs_data_erase(copy, "id");
+	obs_data_erase(copy, "template");
+	return OBSData(copy.Get());
+}
+
+} // namespace
+
+bool ConfigService::export_collection(const std::string &collection_id, const fs::path &file, std::string &error)
+{
+	flush();
+	obs_data_t *d = store_.get("sceneCollection", collection_id);
+	if (!d) {
+		error = "not_found|sceneCollection";
+		return false;
+	}
+	OBSDataAutoRelease bundle = obs_data_create();
+	obs_data_set_string(bundle, "format", "bs.collection-export");
+	obs_data_set_int(bundle, "version", 1);
+	obs_data_set_string(bundle, "exportedAt", SettingsStore::now_iso().c_str());
+	obs_data_set_bool(bundle, "includesCredentials", false);
+	// As in a profile export: secret-looking parts of widget addresses are masked on a copy.
+	OBSDataAutoRelease copy = deep_copy(d);
+	const int masked = url_redact::redact_collection(copy);
+	OBSDataAutoRelease items = obs_data_create();
+	OBSDataArrayAutoRelease arr = obs_data_array_create();
+	obs_data_array_push_back(arr, copy);
+	obs_data_set_array(items, "sceneCollection", arr);
+	obs_data_set_int(bundle, "maskedUrls", masked);
+	obs_data_set_obj(bundle, "items", items);
+	std::ofstream out(file, std::ios::binary | std::ios::trunc);
+	out << obs_data_get_json_pretty(bundle);
+	if (!out) {
+		error = "save_failed|export file";
+		return false;
+	}
+	host_log::info("settings: scene collection exported (no credentials, %d widget URL(s) masked)", masked);
+	return true;
+}
+
+bool ConfigService::import_file(const fs::path &file, std::string &new_id, bool &collection, std::string &error)
 {
 	std::ifstream in(file, std::ios::binary);
 	std::ostringstream ss;
 	ss << in.rdbuf();
 	OBSDataAutoRelease bundle = in ? obs_data_create_from_json(ss.str().c_str()) : nullptr;
-	if (!bundle || str(bundle, "format") != "bs.config-export" || obs_data_get_int(bundle, "version") != 1) {
+	collection = bundle && str(bundle, "format") == "bs.collection-export";
+	if (!bundle || (str(bundle, "format") != "bs.config-export" && !collection) || obs_data_get_int(bundle, "version") != 1) {
 		error = "import_invalid|format";
 		return false;
 	}
 	OBSDataAutoRelease items = obs_data_get_obj(bundle, "items");
 	OBSDataArrayAutoRelease profiles = obs_data_get_array(items, "profile");
+	if (collection) {
+		OBSDataArrayAutoRelease arr = obs_data_get_array(items, "sceneCollection");
+		OBSDataAutoRelease one = obs_data_array_count(arr) == 1 ? obs_data_array_item(arr, 0) : nullptr;
+		if (!one) {
+			error = "import_invalid|sceneCollection";
+			return false;
+		}
+		OBSDataAutoRelease out = imported_collection(one);
+		obs_data_set_string(out, "name", unique_name("sceneCollection", str(out, "name")).c_str());
+		new_id = SettingsStore::new_id();
+		protocol::Error e;
+		if (!save("sceneCollection", new_id, out, e)) {
+			error = "save_failed|" + e.message;
+			return false;
+		}
+		changed();
+		return true;
+	}
 	if (obs_data_array_count(profiles) != 1) {
 		error = "import_invalid|profile";
 		return false;
@@ -2764,15 +2889,8 @@ bool ConfigService::import_file(const fs::path &file, std::string &new_profile_i
 			protocol::Error e;
 			// Scene collections are copied as they are (sources/scenes are data the engine validates when loading).
 			if (std::string(kind) == "sceneCollection") {
-				// A browser source from an imported file gets no control of the program (streaming, scenes).
-				// Done on the parsed document: however the number or the key was written.
-				OBSDataAutoRelease copy = deep_copy(d);
-				limit_page_control(copy);
-				if (const int removed = strip_remote_paths(copy))
-					host_log::info("config: import removed %d address(es) of other computers", removed);
+				OBSDataAutoRelease copy = imported_collection(d);
 				obs_data_apply(out, copy);
-				if (!valid_name(str(out, "name")))
-					obs_data_set_string(out, "name", "가져온 장면 컬렉션");
 			} else if (std::string(kind) == "recordingPreset") {
 				// The shared stream preset is in this bundle (new id) or not at all
 				// ("own" encoder then). It is not saved yet, so link it after the check.
@@ -2838,8 +2956,8 @@ bool ConfigService::import_file(const fs::path &file, std::string &new_profile_i
 		}
 		saved.emplace_back(kind, nid);
 	}
-	new_profile_id = SettingsStore::new_id();
-	if (!store_.save("profile", new_profile_id, pdoc, e)) {
+	new_id = SettingsStore::new_id();
+	if (!store_.save("profile", new_id, pdoc, e)) {
 		for (auto &[k, i] : saved)
 			store_.remove(k, i, e);
 		error = "save_failed|" + e;

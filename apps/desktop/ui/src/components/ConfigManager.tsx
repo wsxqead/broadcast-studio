@@ -24,6 +24,7 @@ import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { Tabs } from './ui/Tabs';
 import { ServicePicker } from './ServicePicker';
+import { YouTubeAccount } from './YouTubeAccount';
 import { AutomationFields, RecordingFields, RecordingFolderField } from './RecordingSettings';
 import { AudioPresetFields } from './AudioDeviceSettings';
 import { PlatformSelect, PresetFindings } from './PlatformFields';
@@ -53,6 +54,8 @@ function Field({ label, children, hint }: { label: string; children: ReactNode; 
 function NumberInput({ value, onChange, min, max }: { value: number; onChange: (v: number) => void; min: number; max: number }) {
   return <input type="number" value={value} min={min} max={max} onChange={(e) => onChange(Number(e.target.value))} />;
 }
+
+const AUDIO_KBPS = [96, 128, 160, 192, 256, 320] as const;
 
 function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: { bitrateKbps: number } }; set: (d: Draft) => void }) {
   const t = useT();
@@ -121,7 +124,7 @@ function EncodingFields({ draft, set }: { draft: { video: VideoEncoding; audio: 
       <EncoderAdvanced desc={encoderDesc} settings={v.settings} onChange={(settings) => video({ settings })} />
       <Field label={t('cfg.audioBitrate')}>
         <select value={draft.audio.bitrateKbps} onChange={(e) => set({ ...draft, audio: { bitrateKbps: Number(e.target.value) } })}>
-          {[96, 128, 160, 192, 256, 320].map((b) => (
+          {AUDIO_KBPS.map((b) => (
             <option key={b} value={b}>
               {b}
             </option>
@@ -278,8 +281,16 @@ export function ConfigManager({
             />
           </Field>
           <Field label={t('service.pick')}>
-            <ServicePicker onPick={(server) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, server } } })} />
+            <ServicePicker
+              onPick={(server) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, server } } })}
+              encoding={{ videoKbps: s.video.bitrateKbps, keyintSec: s.video.keyintSec, audioKbps: s.audio.bitrateKbps }}
+              audioChoices={AUDIO_KBPS}
+              onApply={(n) => set({ ...doc, video: { ...s.video, bitrateKbps: n.videoKbps, keyintSec: n.keyintSec }, audio: { ...s.audio, bitrateKbps: n.audioKbps } })}
+            />
           </Field>
+          {s.service.adapter === 'youtube' && (
+            <YouTubeAccount presetId={current.id} onServer={(server) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, server } } })} />
+          )}
           <Field label={t('cfg.key')} hint={hasKey(current.id) ? t('cfg.keyStored') : t('cfg.keyMissing')}>
             <div className="cfg-row">
               <input
@@ -499,7 +510,8 @@ export function ConfigManager({
   };
 
   const editable = kind === 'profile' || kind === 'streamPreset' || kind === 'recordingPreset' || kind === 'audioPreset';
-  const isActive = (i: ConfigDoc) => (kind === 'profile' && i.id === cfg?.activeProfileId) || (kind === 'workspace' && i.id === cfg?.activeWorkspaceId);
+  const activeProfile = cfg?.items.profile.find((p) => p.id === cfg.activeProfileId) as ProfileDoc | undefined;
+  const isActive = (i: ConfigDoc) => (kind === 'sceneCollection' && i.id === activeProfile?.sceneCollectionId) || (kind === 'profile' && i.id === cfg?.activeProfileId) || (kind === 'workspace' && i.id === cfg?.activeWorkspaceId);
 
   return (
     <Dialog
@@ -555,6 +567,16 @@ export function ConfigManager({
                 {t('cfg.delete')}
               </Button>
             </div>
+            {kind === 'sceneCollection' && (
+              <div className="cfg-actions">
+                <Button small disabled={busy || !current} onClick={() => current && void call<{ file: string }>('config.export', { collectionId: current.id }, undefined, 600000).then((r) => r && setMsg({ level: 'info', text: t('cfg.exported', { file: r.file }) }))}>
+                  {t('cfg.export')}
+                </Button>
+                <Button small disabled={busy} onClick={() => void call<{ file: string; collectionId?: string; profileId?: string }>('config.import', {}, undefined, 600000).then((r) => { if (!r) return; if (r.collectionId) { select(r.collectionId); setMsg({ level: 'info', text: t('cfg.collectionImported', { file: r.file }) }); } else setMsg({ level: 'info', text: t('cfg.imported', { file: r.file }) }); })}>
+                  {t('cfg.import')}
+                </Button>
+              </div>
+            )}
             {kind === 'profile' && (
               <div className="cfg-actions">
                 <Button small disabled={busy || !current} onClick={() => current && void call<{ file: string }>('config.export', { profileId: current.id }, undefined, 600000).then((r) => r && setMsg({ level: 'info', text: t('cfg.exported', { file: r.file }) }))}>
@@ -589,6 +611,11 @@ export function ConfigManager({
                 )}
                 {current.template === 'dev-local' && <Badge tone="info">{t('cfg.template')}</Badge>}
                 {readOnly && <Badge tone="warn">{t('cfg.readOnly')}</Badge>}
+                {kind === 'sceneCollection' && activeProfile && current.id !== activeProfile.sceneCollectionId && (
+                  <Button small variant="primary" disabled={busy || live} title={live ? t('reason.on_air') : undefined} onClick={() => void call('config.update', { kind: 'profile', id: activeProfile.id, data: { sceneCollectionId: current.id } }, 'cfg.collectionApplied', 30000)} data-testid="cfg-use-collection">
+                    {t('cfg.useCollection')}
+                  </Button>
+                )}
                 {kind === 'profile' && current.id !== cfg?.activeProfileId && (
                   <Button small variant="primary" disabled={busy || live} title={live ? t('reason.on_air') : undefined} onClick={() => void call('profile.apply', { id: current.id }, 'cfg.applied', 30000)}>
                     {t('cfg.apply')}

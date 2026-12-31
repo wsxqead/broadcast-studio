@@ -33,6 +33,7 @@ constexpr UINT kFrontendMessage = WM_APP + 15;
 constexpr UINT kPreviewMenuMessage = WM_APP + 16;
 constexpr UINT kTrayMessage = WM_APP + 17;
 constexpr UINT kCollabMessage = WM_APP + 18; // co-broadcast: request finished / next piece of the call feed
+constexpr UINT kAccountMessage = WM_APP + 19; // platform account: a request finished
 constexpr size_t kLogTail = 200 * 1024;
 constexpr UINT kUpdateMessage = WM_APP + 13; // UpdateService worker -> UI thread
 constexpr UINT_PTR kTimerTick = 1;   // 100 ms: watchdog, state diff, animation
@@ -165,6 +166,10 @@ bool DesktopApp::create()
 
 	// Phase 5.5: keyboard shortcuts (global ones only when the user turned them on).
 	hotkeys_.init(hwnd_, [this](const hotkeys::Binding &b, const char *source) {
+		if (hotkeys_suppressed()) {
+			host_log::info("hotkeys: %s ignored (focus setting)", hotkeys::chord(b).c_str());
+			return;
+		}
 		OBSDataAutoRelease d = obs_data_create();
 		obs_data_set_string(d, "action", b.action.c_str());
 		obs_data_set_string(d, "arg", b.arg.c_str());
@@ -703,7 +708,9 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			return;
 		}
 		PendingFileCommand pf{req.id, req.cmd, {}};
-		if (req.cmd == "config.export" && !protocol::get_string(req.params, "profileId", pf.profile_id, err)) {
+		if (req.cmd == "config.export" && obs_data_has_user_value(req.params, "collectionId"))
+			pf.mode = "collection";
+		if (req.cmd == "config.export" && !protocol::get_string(req.params, pf.mode == "collection" ? "collectionId" : "profileId", pf.profile_id, err)) {
 			send_to(panel, protocol::make_error(req.id, err));
 			return;
 		}
@@ -717,6 +724,16 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 						      std::filesystem::path(options_.ui_dir).parent_path() / L"collab", web_);
 		if (!collab_->handle(req, panel, engine_ && engine_->ready() ? engine_.get() : nullptr, result, err))
 			return; // answered from kCollabMessage
+		ok = err.code.empty();
+	} else if (req.cmd.rfind("account.", 0) == 0) {
+		if (!account_)
+			account_ = std::make_unique<AccountHost>(
+				hwnd_, kAccountMessage, options_.account_test_base,
+				[this](const char *cmd, obs_data_t *params, OBSDataAutoRelease &out, protocol::Error &e) {
+					return outside_command(cmd, params, out, e);
+				});
+		if (!account_->handle(req, panel, result, err))
+			return; // answered from kAccountMessage
 		ok = err.code.empty();
 	} else if (req.cmd.rfind("update.", 0) == 0) {
 		ok = handle_update_command(req, result, err);
@@ -857,6 +874,21 @@ bool DesktopApp::outside_command(const char *cmd, obs_data_t *params, OBSDataAut
 	req.cmd = cmd;
 	obs_data_addref(params);
 	req.params = params;
+	// Shortcuts that plugins and scripts registered (remote control: GetHotkeyList / TriggerHotkeyByName).
+	if (req.cmd == "hotkey.engineList") {
+		result = obs_data_create();
+		OBSDataArrayAutoRelease list = engine_hotkeys::list();
+		obs_data_set_array(result, "hotkeys", list);
+		return true;
+	}
+	if (req.cmd == "hotkey.engineTrigger") {
+		if (!engine_hotkeys::trigger(obs_data_get_string(params, "id"))) {
+			err = {"not_found", "not_found|hotkey"};
+			return false;
+		}
+		result = obs_data_create();
+		return true;
+	}
 	if (VirtualCamera::owns(req.cmd))
 		return virtualcam_command(req, result, err);
 	if (req.cmd.rfind("projector.", 0) == 0)
@@ -1005,6 +1037,21 @@ bool DesktopApp::frontend_tool_command(const protocol::Request &req, OBSDataAuto
 	return true;
 }
 
+bool DesktopApp::in_focus()
+{
+	DWORD process = 0;
+	GetWindowThreadProcessId(GetForegroundWindow(), &process);
+	return process == GetCurrentProcessId();
+}
+
+bool DesktopApp::hotkeys_suppressed() const
+{
+	const std::string mode = config_ ? config_->app_text("hotkeyFocus") : std::string();
+	if (mode == "offInFocus")
+		return in_focus();
+	return mode == "offOutOfFocus" && !in_focus();
+}
+
 void DesktopApp::apply_hotkeys()
 {
 	if (!config_)
@@ -1127,7 +1174,7 @@ void DesktopApp::run_file_command()
 			if (is_report) {
 				wcscpy_s(buf, L"onframe-diagnostics");
 			} else if (is_export) {
-				const std::string name = config_->profile_name(pf.profile_id);
+				const std::string name = pf.mode == "collection" ? config_->collection_name(pf.profile_id) : config_->profile_name(pf.profile_id);
 				const int n = MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, buf, MAX_PATH - 8);
 				if (n <= 0)
 					buf[0] = L'\0';
@@ -1150,14 +1197,15 @@ void DesktopApp::run_file_command()
 			path = buf;
 		}
 		std::string error, new_id;
-		bool ok;
+		bool ok, collection = false;
 		if (is_report) {
 			ok = diag_export::write(path, options_.log_path, diagnostic_facts());
 			if (!ok)
 				error = "write_failed|";
 		} else {
-			ok = is_export ? config_->export_profile(pf.profile_id, path, error)
-				       : config_->import_file(path, new_id, error);
+			ok = !is_export			? config_->import_file(path, new_id, collection, error)
+			     : pf.mode == "collection" ? config_->export_collection(pf.profile_id, path, error)
+						       : config_->export_profile(pf.profile_id, path, error);
 		}
 		if (!ok) {
 			send_to(pf.panel, protocol::make_error(pf.id, {"rejected", error}));
@@ -1166,7 +1214,7 @@ void DesktopApp::run_file_command()
 		OBSDataAutoRelease r = obs_data_create();
 		obs_data_set_string(r, "file", narrow(std::filesystem::path(path).filename().wstring()).c_str());
 		if (!is_export)
-			obs_data_set_string(r, "profileId", new_id.c_str());
+			obs_data_set_string(r, collection ? "collectionId" : "profileId", new_id.c_str());
 		send_to(pf.panel, protocol::make_response(pf.id, r));
 	}
 }
@@ -1648,6 +1696,7 @@ void DesktopApp::finish_shutdown()
 		scripts_.reset(); // scripts may hold sources: unload them before the content goes
 		engine_->release();
 		collab_.reset(); // holds sources of the engine
+		account_.reset(); // waits for a sign-in that is still open
 		leaks = engine_->shutdown_runtime();
 		engine_.reset();
 		frontend_.reset(); // modules may call it until libobs is shut down
@@ -1705,6 +1754,12 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 			for (const auto &reply : collab_->drain())
 				send_to(reply.panel, protocol::make_response(reply.id, reply.result));
 		return 0;
+	case kAccountMessage:
+		if (account_)
+			for (const auto &reply : account_->drain())
+				send_to(reply.panel, reply.ok ? protocol::make_response(reply.id, reply.result)
+							      : protocol::make_error(reply.id, reply.err));
+		return 0;
 	case WM_APP + 12:
 		run_file_command();
 		return 0;
@@ -1718,10 +1773,8 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		if (wparam == kTimerTick && vcam_ && vcam_->following())
 			vcam_->tick();
 		if (wparam == kTimerPush) {
-			DWORD process = 0;
-			GetWindowThreadProcessId(GetForegroundWindow(), &process);
 			if (engine_ && engine_->ready())
-				engine_->set_push_mutes(hotkeys_.push_mutes(process == GetCurrentProcessId()));
+				engine_->set_push_mutes(hotkeys_.push_mutes(in_focus(), hotkeys_suppressed()));
 			return 0;
 		}
 		if (wparam == WebViewHost::kRetryTimerId) {

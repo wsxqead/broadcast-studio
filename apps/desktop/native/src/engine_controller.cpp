@@ -12,6 +12,7 @@
 
 #include <obs.h>
 #include <util/platform.h>
+#include <util/util.hpp>
 
 #include <audiopolicy.h>
 #include <mmdeviceapi.h>
@@ -68,7 +69,8 @@ static void disable_ducking()
 constexpr const char *kModules[] = {"image-source",  "nv-filters",   "obs-ffmpeg",   "obs-filters", "obs-nvenc",
 				    "obs-outputs",   "obs-qsv11",    "obs-text",     "obs-transitions", "obs-x264",
 				    "rtmp-services", "text-freetype2", "win-capture", "win-dshow",   "win-wasapi",
-				    "obs-webrtc",   "decklink",    "aja"}; // capture cards: list no device without their drivers
+				    "obs-webrtc",   "decklink",    "aja", // capture cards: list no device without their drivers
+				    "vlc-video"}; // registers its source only when VLC is installed
 
 void place(obs_sceneitem_t *item, float x, float y, float scale)
 {
@@ -941,7 +943,9 @@ obs_data_t *EngineController::output_json(OutputSession &s, bool advance_rate)
 		const auto &p = d.profile;
 		std::ostringstream desc;
 		desc << p.width << "x" << p.height << " " << (video_.rounded_fps() / std::max(1u, p.fps_divisor)) << "fps ";
-		if (p.rate_control == "cqp")
+		if (p.rate_control == "lossless")
+			desc << "lossless";
+		else if (p.rate_control == "cqp")
 			desc << "CQ " << p.cq_level;
 		else
 			desc << p.video_bitrate_kbps << "kbps";
@@ -2330,6 +2334,34 @@ void EngineController::add_recording_sessions(const Destination &d)
 	replay_.add(replay);
 }
 
+namespace {
+
+// A file the UI names: inside the recording folder, at most as deep as a file name pattern goes
+// ("a/b/name.mkv"), video extensions only. No "..", drive, root or backslash.
+bool recording_file_name(const std::string &name)
+{
+	if (name.empty() || name.find_first_of("\\:*?\"<>|") != std::string::npos)
+		return false;
+	size_t from = 0;
+	for (int parts = 1; parts <= 3; ++parts) {
+		const size_t slash = name.find('/', from);
+		const std::string part = name.substr(from, slash == std::string::npos ? std::string::npos : slash - from);
+		if (part.empty() || part.back() == '.' || part.back() == ' ' || part == "." || part == "..")
+			return false;
+		if (slash == std::string::npos) {
+			const std::filesystem::path last = upath(part);
+			std::wstring e = last.extension().wstring();
+			for (auto &ch : e)
+				ch = static_cast<wchar_t>(std::towlower(ch));
+			return e == L".mp4" || e == L".mkv" || e == L".mov" || e == L".flv" || e == L".ts";
+		}
+		from = slash + 1;
+	}
+	return false;
+}
+
+} // namespace
+
 // WP2: pause / resume / split / remux and the replay buffer.
 bool EngineController::handle_recording_control(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
 {
@@ -2387,7 +2419,7 @@ bool EngineController::handle_recording_control(const protocol::Request &req, OB
 		long long free_bytes = -1;
 		if (!prepare_folder(free_bytes, err))
 			return false;
-		replay->set_record_path(recording_folder(), "replay-" + replay_pattern());
+		replay->set_record_path(recording_folder(), prefixed(replay_pattern(), "replay-"));
 		if (!replay_.start("REPLAY")) {
 			err = {"rejected", "rec_start_failed|" + replay->stats().last_error};
 			return false;
@@ -2419,8 +2451,7 @@ bool EngineController::handle_recording_control(const protocol::Request &req, OB
 	if (!protocol::get_string(req.params, "name", name, err, 260))
 		return false;
 	const std::filesystem::path file = upath(name);
-	if (name.empty() || file.filename() != file || file.has_root_name() ||
-	    name.find_first_of("\\/:*?\"<>|") != std::string::npos || !is_video_name(file)) {
+	if (!recording_file_name(name)) {
 		err = {"invalid_params", "invalid|name"};
 		return false;
 	}
@@ -2432,7 +2463,7 @@ bool EngineController::handle_recording_control(const protocol::Request &req, OB
 	}
 	if (rec->state() != SessionState::Idle && rec->state() != SessionState::Failed) {
 		for (const auto &f : rec->files())
-			if (upath(f).filename() == file) {
+			if (upath(f).lexically_relative(upath(recording_folder())).generic_wstring() == file.generic_wstring()) {
 				err = {"rejected", "rec_file_active|" + name};
 				return false;
 			}
@@ -2504,14 +2535,10 @@ bool EngineController::start_recording(OBSDataAutoRelease &result, protocol::Err
 	std::error_code ec;
 	constexpr long long kLowFree = 5LL * 1024 * 1024 * 1024; // warn below 5 GB
 	// File name from the pattern (local time), then " (2)", " (3)", ... if taken.
-	char name[160];
-	const std::time_t now = std::time(nullptr);
-	std::tm tm{};
-	localtime_s(&tm, &now);
-	if (std::strftime(name, sizeof(name), safe_pattern(recording_pattern_).c_str(), &tm) == 0)
-		std::strftime(name, sizeof(name), "rec-%Y%m%d-%H%M%S", &tm);
-	// A named instance marks its files, so two instances writing into one folder cannot pick the same name.
-	const std::string stem = (config_.instance.empty() ? std::string() : config_.instance + "-") + name;
+	BPtr<char> name = os_generate_formatted_filename(nullptr, true, instance_pattern().c_str());
+	const std::string stem = name && *name ? std::string(name) : std::string("recording");
+	// Sub-folders of the pattern are made now.
+	std::filesystem::create_directories((dir / upath(stem)).parent_path(), ec);
 	std::string file;
 	for (int n = 1; n < 1000; ++n) {
 		const std::string candidate = stem + (n > 1 ? " (" + std::to_string(n) + ")" : "") + fmt.extension;
@@ -2572,7 +2599,7 @@ bool EngineController::handle_recording_files(const protocol::Request &req, OBSD
 	std::filesystem::path active;
 	if (OutputSession *rec = recording_.session("REC")) {
 		if (rec->state() != SessionState::Idle && rec->state() != SessionState::Failed && !rec->destination().record_path.empty())
-			active = upath(rec->destination().record_path).filename();
+			active = upath(rec->destination().record_path).lexically_relative(dir);
 	}
 
 	if (c == "recording.list") {
@@ -2583,9 +2610,11 @@ bool EngineController::handle_recording_files(const protocol::Request &req, OBSD
 		};
 		std::vector<Row> rows;
 		if (dir_ok) {
-			for (std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+			for (std::filesystem::recursive_directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
 			     !ec && it != end; it.increment(ec)) {
 				std::error_code e2;
+				if (it.depth() >= 2 && it->is_directory(e2))
+					it.disable_recursion_pending(); // as deep as a file name pattern can go
 				if (!it->is_regular_file(e2) || !is_video_name(it->path()) || Remuxer::is_unfinished(it->path()))
 					continue;
 				const auto ft = it->last_write_time(e2);
@@ -2594,9 +2623,9 @@ bool EngineController::handle_recording_files(const protocol::Request &req, OBSD
 					continue;
 				const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
 					std::chrono::clock_cast<std::chrono::system_clock>(ft).time_since_epoch());
-				const std::u8string n = it->path().filename().u8string();
+				const std::u8string n = it->path().lexically_relative(dir).generic_u8string();
 				rows.push_back({std::string(n.begin(), n.end()), static_cast<long long>(size), static_cast<long long>(ms.count()),
-						!active.empty() && it->path().filename() == active});
+						!active.empty() && it->path().lexically_relative(dir).generic_wstring() == active.generic_wstring()});
 			}
 		}
 		std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.mtime_ms > b.mtime_ms; });
@@ -2635,9 +2664,7 @@ bool EngineController::handle_recording_files(const protocol::Request &req, OBSD
 	if (!protocol::get_string(req.params, "name", name, err, 260))
 		return false;
 	const std::filesystem::path file = upath(name);
-	const bool bare = !name.empty() && file.filename() == file && !file.has_root_name() && !file.has_root_directory() &&
-			  name.find_first_of("\\/:*?\"<>|") == std::string::npos && name != "." && name != ".." && is_video_name(file);
-	if (!bare) {
+	if (!recording_file_name(name)) {
 		err = {"invalid_params", "invalid|name"};
 		return false;
 	}
@@ -2646,7 +2673,7 @@ bool EngineController::handle_recording_files(const protocol::Request &req, OBSD
 		err = {"not_found", "rec_file_missing|" + name}; // moved or deleted since the list was made
 		return false;
 	}
-	const bool is_active = !active.empty() && file == active;
+	const bool is_active = !active.empty() && file.generic_wstring() == active.generic_wstring();
 	if (c == "recording.open") {
 		if (is_active) {
 			err = {"rejected", "rec_file_active|" + name}; // still being written: playing it would lock or truncate it

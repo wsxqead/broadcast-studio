@@ -89,8 +89,8 @@ const char *rate_control_value(const std::string &kind, const std::string &rc)
 		return kind == "x264" ? "CRF" : "CQP";
 	if (rc == "cqvbr")
 		return "CQVBR";
-	if (rc == "lossless")
-		return "lossless";
+	if (rc == "lossless") // x264 has no such mode: constant quality at factor 0 is lossless
+		return kind == "x264" ? "CRF" : "lossless";
 	if (rc == "abr")
 		return "ABR";
 	return "CBR"; // NVENC compares it case-sensitively for H.264 buffering SEI (nvenc.c)
@@ -110,7 +110,9 @@ bool rate_control_offered(const std::string &kind, const std::string &rc)
 void apply_rate(obs_data_t *s, const std::string &kind, const std::string &rc, int cq_level, int bitrate_kbps)
 {
 	obs_data_set_string(s, "rate_control", rate_control_value(kind, rc));
-	obs_data_set_int(s, kind == "x264" ? "crf" : "cqp", cq_level);
+	obs_data_set_int(s, kind == "x264" ? "crf" : "cqp", kind == "x264" && rc == "lossless" ? 0 : cq_level);
+	if (kind == "x264" && rc == "lossless")
+		obs_data_set_string(s, "profile", ""); // only x264's High 4:4:4 Predictive profile can be lossless
 	if (rc == "cqvbr")
 		obs_data_set_int(s, "target_quality", cq_level);
 	if (kind != "x264" && rc == "vbr")

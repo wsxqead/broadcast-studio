@@ -1,6 +1,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <regex>
 #include <util/platform.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -123,10 +124,26 @@ std::string close_frame(unsigned code)
 	return frame(8, body);
 }
 
+// libobs data arrays hold objects only, while obs-websocket answers some lists as plain strings: such a list is
+// built from {"$s": value} objects and unwrapped here. A value cannot imitate the wrapper: its quotes are escaped.
 std::string text_of(obs_data_t *data)
 {
 	const char *json = obs_data_get_json(data);
-	return json ? json : "{}";
+	if (!json)
+		return "{}";
+	static const std::regex wrapped(R"(\{\s*"\$s"\s*:\s*("(?:\\.|[^"\\])*")\s*\})");
+	return std::strstr(json, "\"$s\"") ? std::regex_replace(json, wrapped, "$1") : std::string(json);
+}
+
+obs_data_array_t *string_list(const std::vector<OBSDataAutoRelease> &rows, const char *key)
+{
+	obs_data_array_t *out = obs_data_array_create();
+	for (const auto &row : rows) {
+		OBSDataAutoRelease item = obs_data_create();
+		obs_data_set_string(item, "$s", obs_data_get_string(row, key));
+		obs_data_array_push_back(out, item);
+	}
+	return out;
 }
 
 std::string envelope(int op, obs_data_t *d)
@@ -179,7 +196,10 @@ const char *const kRequests[] = {
 	"GetStats", "GetVideoSettings", "BroadcastCustomEvent", "GetVirtualCamStatus", "StartVirtualCam", "StopVirtualCam",
 	"ToggleVirtualCam", "GetSceneTransitionList", "GetCurrentSceneTransition", "SetCurrentSceneTransition",
 	"SetCurrentSceneTransitionDuration", "CreateRecordChapter", "GetSourceScreenshot", "GetStreamServiceSettings",
-	"SetStreamServiceSettings"};
+	"SetStreamServiceSettings", "GetSceneCollectionList", "SetCurrentSceneCollection", "GetProfileList", "SetCurrentProfile",
+	"CreateScene", "RemoveScene", "SetSceneName", "GetSceneItemLocked", "SetSceneItemLocked", "SplitRecordFile",
+	"GetSourceFilterList", "SetSourceFilterEnabled", "GetMediaInputStatus", "TriggerMediaInputAction", "GetHotkeyList",
+	"TriggerHotkeyByName"};
 
 } // namespace
 
@@ -921,6 +941,161 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 		publish("CustomEvent", kGeneral, data);
 		return true;
 	}
+	// ---- profiles and scene collections (the program's own rules: no change of video while a stream runs)
+	if (type.find("Profile") != std::string::npos || type.find("SceneCollection") != std::string::npos) {
+		const bool profiles = type.find("Profile") != std::string::npos;
+		OBSDataAutoRelease all, r, p = obs_data_create();
+		if (!call("config.list", nullptr, all))
+			return false;
+		OBSDataAutoRelease kinds = obs_data_get_obj(all, "items");
+		const auto rows = array_of(kinds, profiles ? "profile" : "sceneCollection");
+		const std::string profile = obs_data_get_string(all, "activeProfileId");
+		std::string current = profile;
+		if (!profiles)
+			for (const auto &row : array_of(kinds, "profile"))
+				if (profile == obs_data_get_string(row, "id"))
+					current = obs_data_get_string(row, "sceneCollectionId");
+		const char *key = profiles ? "profileName" : "sceneCollectionName";
+		if (type.rfind("Get", 0) == 0) {
+			OBSDataArrayAutoRelease names = string_list(rows, "name");
+			obs_data_set_array(out, profiles ? "profiles" : "sceneCollections", names);
+			for (const auto &row : rows)
+				if (current == obs_data_get_string(row, "id"))
+					obs_data_set_string(out, profiles ? "currentProfileName" : "currentSceneCollectionName",
+							    obs_data_get_string(row, "name"));
+			return true;
+		}
+		std::string name;
+		if (!param(key, name))
+			return false;
+		for (const auto &row : rows)
+			if (name == obs_data_get_string(row, "name")) {
+				const std::string id = obs_data_get_string(row, "id");
+				if (id == current)
+					return true;
+				if (profiles) {
+					obs_data_set_string(p, "id", id.c_str());
+					return call("profile.apply", p, r);
+				}
+				OBSDataAutoRelease data = obs_data_create();
+				obs_data_set_string(data, "sceneCollectionId", id.c_str());
+				obs_data_set_string(p, "kind", "profile");
+				obs_data_set_string(p, "id", profile.c_str());
+				obs_data_set_obj(p, "data", data);
+				return call("config.update", p, r);
+			}
+		return fail(600, profiles ? "no such profile" : "no such scene collection");
+	}
+	// ---- shortcuts of plugins and scripts
+	if (type == "GetHotkeyList" || type == "TriggerHotkeyByName") {
+		OBSDataAutoRelease list, r, p = obs_data_create();
+		if (!call("hotkey.engineList", nullptr, list))
+			return false;
+		const auto rows = array_of(list, "hotkeys");
+		if (type == "GetHotkeyList") {
+			OBSDataArrayAutoRelease names = string_list(rows, "name");
+			obs_data_set_array(out, "hotkeys", names);
+			return true;
+		}
+		std::string name;
+		if (!param("hotkeyName", name))
+			return false;
+		for (const auto &row : rows)
+			if (name == obs_data_get_string(row, "name")) {
+				obs_data_set_string(p, "id", obs_data_get_string(row, "id"));
+				return call("hotkey.engineTrigger", p, r);
+			}
+		return fail(600, "no such hotkey");
+	}
+	// ---- filters and media playback, by source name
+	if (type.find("SourceFilter") != std::string::npos || type.find("MediaInput") != std::string::npos) {
+		const bool filters = type.find("SourceFilter") != std::string::npos;
+		const std::string uuid = obs_data_get_string(in, filters ? "sourceUuid" : "inputUuid"),
+				  name = obs_data_get_string(in, filters ? "sourceName" : "inputName");
+		if (uuid.empty() && name.empty())
+			return fail(300, filters ? "missing sourceName" : "missing inputName");
+		OBSDataAutoRelease all, scenes, r, p = obs_data_create();
+		if (!call("source.listAll", nullptr, all) || !call("scene.list", nullptr, scenes))
+			return false;
+		std::string id;
+		for (const auto &row : array_of(all, "sources"))
+			if (uuid.empty() ? name == obs_data_get_string(row, "name") : uuid == obs_data_get_string(row, "id"))
+				id = obs_data_get_string(row, "id");
+		for (const auto &row : array_of(scenes, "scenes")) // scenes take filters too
+			if (filters && id.empty() &&
+			    (uuid.empty() ? name == obs_data_get_string(row, "name") : uuid == obs_data_get_string(row, "id")))
+				id = obs_data_get_string(row, "id");
+		if (id.empty())
+			return fail(600, "no such source");
+		obs_data_set_string(p, "sourceId", id.c_str());
+		if (filters) {
+			if (type == "SetSourceFilterEnabled") {
+				std::string filter;
+				if (!param("filterName", filter))
+					return false;
+				if (!obs_data_has_user_value(in, "filterEnabled"))
+					return fail(300, "missing filterEnabled");
+				obs_data_set_string(p, "name", filter.c_str());
+				obs_data_set_bool(p, "enabled", obs_data_get_bool(in, "filterEnabled"));
+				return call("filter.update", p, r);
+			}
+			OBSDataAutoRelease list;
+			if (!call("filter.list", p, list))
+				return false;
+			OBSDataArrayAutoRelease rows = obs_data_array_create();
+			long long index = 0;
+			for (const auto &f : array_of(list, "filters")) { // names and states only: settings stay in the program
+				obs_data_t *row = obs_data_create();
+				obs_data_set_string(row, "filterName", obs_data_get_string(f, "name"));
+				obs_data_set_string(row, "filterKind", obs_data_get_string(f, "type"));
+				obs_data_set_bool(row, "filterEnabled", obs_data_get_bool(f, "enabled"));
+				obs_data_set_int(row, "filterIndex", index++);
+				obs_data_array_push_back(rows, row);
+				obs_data_release(row);
+			}
+			obs_data_set_array(out, "filters", rows);
+			return true;
+		}
+		OBSDataAutoRelease media;
+		if (!call("source.media", p, media))
+			return false;
+		if (!obs_data_get_bool(media, "controllable"))
+			return fail(604, "the source does not play media");
+		std::string state = obs_data_get_string(media, "state");
+		if (type == "GetMediaInputStatus") {
+			std::string upper = "OBS_MEDIA_STATE_";
+			for (const char ch : state)
+				upper += static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+			obs_data_set_string(out, "mediaState", upper.c_str());
+			obs_data_set_int(out, "mediaDuration", obs_data_get_int(media, "durationMs"));
+			obs_data_set_int(out, "mediaCursor", obs_data_get_int(media, "timeMs"));
+			return true;
+		}
+		std::string action;
+		if (!param("mediaAction", action))
+			return false;
+		const std::string prefix = "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_";
+		action = action.rfind(prefix, 0) == 0 ? action.substr(prefix.size()) : "";
+		const char *ours = action == "RESTART"    ? "restart"
+				   : action == "STOP"     ? "stop"
+				   : action == "NEXT"     ? "next"
+				   : action == "PREVIOUS" ? "previous"
+				   : action == "PLAY"     ? "playPause"
+				   : action == "PAUSE"    ? "playPause"
+							  : nullptr;
+		if (!ours)
+			return fail(400, "unknown mediaAction");
+		// This program has one play/pause switch: nothing to do when the state is already the asked one.
+		if ((action == "PLAY" && state == "playing") || (action == "PAUSE" && state != "playing"))
+			return true;
+		obs_data_set_string(p, "action", ours);
+		return call("source.mediaControl", p, r);
+	}
+	if (type == "SplitRecordFile") {
+		OBSDataAutoRelease r;
+		return call("recording.split", nullptr, r);
+	}
+
 	if (type.find("VirtualCam") != std::string::npos) {
 		OBSDataAutoRelease state, r;
 		if (!call("virtualcam.get", nullptr, state))
@@ -1059,11 +1234,34 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 		}
 		if (type == "TriggerStudioModeTransition")
 			return studio_on ? call("studio.transition", nullptr, r) : fail(506, "studio mode is not on");
+		if (type == "CreateScene") {
+			std::string name;
+			if (!param("sceneName", name))
+				return false;
+			if (id_of.count(name))
+				return fail(601, "a scene with that name exists");
+			obs_data_set_string(p, "name", name.c_str());
+			if (!call("scene.create", p, r))
+				return false;
+			obs_data_set_string(out, "sceneUuid", obs_data_get_string(r, "sceneId"));
+			return true;
+		}
 
 		std::string id;
 		if (!target(id))
 			return false;
 		obs_data_set_string(p, "sceneId", id.c_str());
+		if (type == "RemoveScene")
+			return call("scene.remove", p, r);
+		if (type == "SetSceneName") {
+			std::string name;
+			if (!param("newSceneName", name))
+				return false;
+			if (id_of.count(name))
+				return fail(601, "a scene with that name exists");
+			obs_data_set_string(p, "name", name.c_str());
+			return call("scene.rename", p, r);
+		}
 		if (type == "SetCurrentPreviewScene")
 			return studio_on ? call("studio.setPreview", p, r) : fail(506, "studio mode is not on");
 		if (type == "SetCurrentProgramScene") {
@@ -1154,6 +1352,17 @@ bool RemoteControl::request(const std::string &type, obs_data_t *in, OBSDataAuto
 			if (cropped)
 				obs_data_set_obj(p, "crop", crop);
 			return call("source.setTransform", p, r);
+		}
+		if (type == "GetSceneItemLocked") {
+			obs_data_set_bool(out, "sceneItemLocked", obs_data_get_bool(*found, "locked"));
+			return true;
+		}
+		if (type == "SetSceneItemLocked") {
+			if (!obs_data_has_user_value(in, "sceneItemLocked"))
+				return fail(300, "missing sceneItemLocked");
+			obs_data_set_int(p, "itemId", item);
+			obs_data_set_bool(p, "locked", obs_data_get_bool(in, "sceneItemLocked"));
+			return call("source.setLocked", p, r);
 		}
 		if (type == "GetSceneItemEnabled") {
 			obs_data_set_bool(out, "sceneItemEnabled", obs_data_get_bool(*found, "visible"));

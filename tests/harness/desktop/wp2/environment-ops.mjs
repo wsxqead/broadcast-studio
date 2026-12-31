@@ -293,6 +293,10 @@ try {
   await app.click('[data-testid=wiz-trial-run]');
   check('the wizard runs the trial and shows a suggestion', await until(() => ui(app, `!!document.querySelector('[data-testid=wiz-trial-pick]')`), 60000), await ui(app, `document.querySelector('[data-testid=wiz-trial]')?.textContent`));
   await savePage(app, 'wizard-trial');
+  // The suggestion can be taken over (ENV-11). "One step lower" is offered only when no encoder worked.
+  if (await ui(app, `!!document.querySelector('[data-testid=wiz-trial-use]')`)) await app.click('[data-testid=wiz-trial-use]');
+  check('the suggested encoder is the one the wizard uses', await until(() => ui(app, `!document.querySelector('[data-testid=wiz-trial-use]') && (document.querySelector('[data-testid=wiz-trial]')?.textContent ?? '').includes('새 채널에 사용합니다')`), 3000), await ui(app, `document.querySelector('[data-testid=wiz-trial]')?.textContent`));
+  check('a working trial does not offer a lower setting', await ui(app, `!document.querySelector('[data-testid=wiz-trial-lower]')`));
   await app.quit();
   purgeKeys(`${work}/wizard`);
 

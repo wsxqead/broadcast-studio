@@ -595,6 +595,13 @@ bool CollabHost::handle(const protocol::Request &req, const std::string &panel, 
 				key = local_key();
 			else
 				credential_store::get(kKeyId, key);
+			if (key.empty() && local_mode() && server_running()) {
+				// The server writes its key while starting: until then it cannot be reached.
+				result = obs_data_create();
+				obs_data_set_int(result, "status", 0);
+				obs_data_set_string(result, "body", "");
+				return true;
+			}
 			if (key.empty()) {
 				err = {"rejected", "collab_no_key|"};
 				return true;
