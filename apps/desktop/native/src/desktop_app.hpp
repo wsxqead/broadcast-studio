@@ -162,6 +162,8 @@ private:
 	WebViewHost web_;
 	std::unique_ptr<CollabHost> collab_; // made on first use
 	std::unique_ptr<AccountHost> account_; // platform account link, made on first use
+	AccountHost &account();
+	bool prepare_flextv(const protocol::Request &req, const std::string &panel);
 	std::unique_ptr<EngineController> engine_;
 	std::unique_ptr<ConfigService> config_;
 	std::unique_ptr<ScriptHost> scripts_; // exists while the engine runs

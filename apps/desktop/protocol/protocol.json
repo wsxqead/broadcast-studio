@@ -169,6 +169,11 @@
     "account.broadcasts",
     "account.setBroadcast",
     "account.apply",
+    "account.flextvGet",
+    "account.flextvConnect",
+    "account.flextvDisconnect",
+    "account.flextvProfile",
+    "account.flextvApply",
     "projector.open",
     "projector.close",
     "projector.list",
@@ -1498,6 +1503,31 @@
       "params": {"presetId": "string"},
       "result": "{server}",
       "notes": "writes the ingest server into the stream preset and the key into the Credential Manager"
+    },
+    "account.flextvGet": {
+      "params": {},
+      "result": "{available, connected, busy}",
+      "notes": "FLEXTV link (public client, PKCE, loopback ports 47613-47615); available = the build has a client id"
+    },
+    "account.flextvConnect": {
+      "params": {},
+      "result": "{connected}",
+      "notes": "system browser; answered when the browser returns or after 180 s; account.cancel ends the wait"
+    },
+    "account.flextvDisconnect": {
+      "params": {},
+      "result": "{revoked}",
+      "notes": "removes the stored grant first, then asks FLEXTV to revoke it"
+    },
+    "account.flextvProfile": {
+      "params": {},
+      "result": "{nickname, channelId?}",
+      "notes": "read only; does not change the channel"
+    },
+    "account.flextvApply": {
+      "params": {"presetId": "string"},
+      "result": "{server}",
+      "notes": "as account.apply with FLEXTV stream-info; output.start/startAll to that server first call broadcast/prepare"
     },
     "collab.get": {
       "params": {},

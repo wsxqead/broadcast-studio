@@ -165,6 +165,16 @@ public:
 	{
 		return scenes_.has_scene(id) ? obs_source_get_ref(scenes_.source(id)) : nullptr;
 	}
+	// Whether starting output `id` ("" = start all) would stream to `server` (linked platform channel).
+	bool starts_server(const std::string &server, const std::string &id)
+	{
+		for (const auto &each : streams_.ids()) {
+			const OutputSession *s = streams_.session(each);
+			if (s && (id.empty() ? s->destination().enabled : each == id) && s->destination().server == server)
+				return true;
+		}
+		return false;
+	}
 	int transition_ms() const { return static_cast<int>(scenes_.transition_duration()); }
 	obs_source_t *transition_ref() const { return obs_source_get_ref(scenes_.transition_source()); }
 

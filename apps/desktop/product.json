@@ -8,5 +8,6 @@
   "installDirName": "Onframe",
   "previousName": "Broadcast Studio",
   "updateChannel": "dev",
+  "flextv": {"clientId": "", "authorizeUrl": "", "apiBaseUrl": ""},
   "note": "Identity fixed as Onframe in WP5 (D-127): it names data folders, credentials, install paths, registry key and mutex. previousName is only used to copy the settings and stored keys of the old development name once. Read by apps/desktop/native/CMakeLists.txt and apps/desktop/ui; do not repeat the names elsewhere."
 }

@@ -21,6 +21,10 @@ constexpr const char *kRefresh = "account:youtube:refresh-token";
 constexpr const char *kScope = "https://www.googleapis.com/auth/youtube";
 constexpr size_t kMaxReply = 1 << 20;
 constexpr DWORD kSignInMs = 180000;
+constexpr const char *kFlextvRefresh = "account:flextv:refresh-token";
+constexpr const char *kFlextvServer = "account:flextv:server"; // not secret; kept with the link it belongs to
+// The callbacks registered for the FLEXTV client; the service compares them exactly.
+constexpr unsigned short kFlextvPorts[] = {47613, 47614, 47615};
 
 std::wstring widen(const std::string &s)
 {
@@ -152,6 +156,57 @@ DWORD http(const char *method, const std::string &url, const std::string &bearer
 	return code;
 }
 
+// Serves the loopback listener until the browser returns with our state, the wait ends or it is cancelled.
+bool wait_for_code(SOCKET listener, const std::string &state, const std::atomic<bool> &cancel, std::string &code)
+{
+	bool answered = false;
+	const ULONGLONG until = GetTickCount64() + kSignInMs;
+	while (!answered && !cancel && GetTickCount64() < until) {
+		fd_set set;
+		FD_ZERO(&set);
+		FD_SET(listener, &set);
+		timeval wait{0, 200000};
+		if (select(0, &set, nullptr, nullptr, &wait) <= 0)
+			continue;
+		const SOCKET peer = accept(listener, nullptr, nullptr);
+		if (peer == INVALID_SOCKET)
+			continue;
+		const DWORD timeout = 2000;
+		setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout), sizeof timeout);
+		std::string request(8192, '\0');
+		const int got = recv(peer, request.data(), static_cast<int>(request.size()), 0);
+		request.resize(got > 0 ? got : 0);
+		const size_t q = request.find('?'), end = request.find(' ', q == std::string::npos ? 0 : q);
+		std::string got_code, got_state;
+		if (request.rfind("GET /", 0) == 0 && q != std::string::npos && end != std::string::npos) {
+			const std::string query = request.substr(q + 1, end - q - 1);
+			for (size_t from = 0; from < query.size();) {
+				const size_t amp = std::min(query.find('&', from), query.size());
+				const std::string pair = query.substr(from, amp - from);
+				if (pair.rfind("code=", 0) == 0)
+					got_code = url_decode(pair.substr(5));
+				else if (pair.rfind("state=", 0) == 0)
+					got_state = url_decode(pair.substr(6));
+				from = amp + 1;
+			}
+		}
+		// Anything without our own state (another program, a favicon) is ignored.
+		const bool ours = got_state == state;
+		const std::string page = ours ? "<!doctype html><meta charset=utf-8><p>Onframe: you can close this window.</p>" : "";
+		const std::string response = std::string(ours ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") +
+					     "\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: " + std::to_string(page.size()) +
+					     "\r\n\r\n" + page;
+		send(peer, response.data(), static_cast<int>(response.size()), 0);
+		shutdown(peer, SD_SEND);
+		closesocket(peer);
+		if (ours) {
+			answered = true;
+			code = got_code;
+		}
+	}
+	return answered;
+}
+
 protocol::Error service_error(DWORD status)
 {
 	if (status == 0)
@@ -163,12 +218,14 @@ protocol::Error service_error(DWORD status)
 
 } // namespace
 
-AccountHost::AccountHost(HWND hwnd, UINT message, std::string test_base, Call call)
-	: hwnd_(hwnd), message_(message), test_base_(std::move(test_base)), call_(std::move(call))
+AccountHost::AccountHost(HWND hwnd, UINT message, std::string test_base, Flextv flextv, Call call)
+	: hwnd_(hwnd), message_(message), test_base_(std::move(test_base)), flextv_(std::move(flextv)), call_(std::move(call))
 {
 	// Only this computer may stand in for the service.
 	if (test_base_.rfind("http://127.0.0.1:", 0) != 0)
 		test_base_.clear();
+	if (!test_base_.empty()) // the stand-in serves FLEXTV too
+		flextv_ = {"onframe-dev", test_base_ + "/partner/oauth/signin", test_base_};
 }
 
 AccountHost::~AccountHost()
@@ -286,51 +343,7 @@ void AccountHost::connect(Done &done, const std::string &client, const std::stri
 		pending_url_ = url;
 	}
 	std::string code;
-	bool answered = false;
-	const ULONGLONG until = GetTickCount64() + kSignInMs;
-	while (!answered && !cancel_ && GetTickCount64() < until) {
-		fd_set set;
-		FD_ZERO(&set);
-		FD_SET(listener, &set);
-		timeval wait{0, 200000};
-		if (select(0, &set, nullptr, nullptr, &wait) <= 0)
-			continue;
-		const SOCKET peer = accept(listener, nullptr, nullptr);
-		if (peer == INVALID_SOCKET)
-			continue;
-		const DWORD timeout = 2000;
-		setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout), sizeof timeout);
-		std::string request(8192, '\0');
-		const int got = recv(peer, request.data(), static_cast<int>(request.size()), 0);
-		request.resize(got > 0 ? got : 0);
-		const size_t q = request.find('?'), end = request.find(' ', q == std::string::npos ? 0 : q);
-		std::string got_code, got_state;
-		if (request.rfind("GET /", 0) == 0 && q != std::string::npos && end != std::string::npos) {
-			const std::string query = request.substr(q + 1, end - q - 1);
-			for (size_t from = 0; from < query.size();) {
-				const size_t amp = std::min(query.find('&', from), query.size());
-				const std::string pair = query.substr(from, amp - from);
-				if (pair.rfind("code=", 0) == 0)
-					got_code = url_decode(pair.substr(5));
-				else if (pair.rfind("state=", 0) == 0)
-					got_state = url_decode(pair.substr(6));
-				from = amp + 1;
-			}
-		}
-		// Anything without our own state (another program, a favicon) is ignored.
-		const bool ours = got_state == state;
-		const std::string page = ours ? "<!doctype html><meta charset=utf-8><p>Onframe: you can close this window.</p>" : "";
-		const std::string response = std::string(ours ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") +
-					     "\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: " + std::to_string(page.size()) +
-					     "\r\n\r\n" + page;
-		send(peer, response.data(), static_cast<int>(response.size()), 0);
-		shutdown(peer, SD_SEND);
-		closesocket(peer);
-		if (ours) {
-			answered = true;
-			code = got_code;
-		}
-	}
+	const bool answered = wait_for_code(listener, state, cancel_, code);
 	closesocket(listener);
 	WSACleanup();
 	if (cancel_)
@@ -379,6 +392,8 @@ bool AccountHost::handle(const protocol::Request &req, const std::string &panel,
 		err = {"invalid_params", std::string(key) + " must be a string of at most " + std::to_string(max)};
 		return false;
 	};
+	if (c.rfind("account.flextv", 0) == 0)
+		return flextv_handle(req, panel, result, err);
 	if (c == "account.get")
 		return answer_status();
 	if (c == "account.cancel") {
@@ -587,9 +602,276 @@ std::vector<AccountHost::Reply> AccountHost::drain()
 				}
 			}
 			SecureZeroMemory(d.key.data(), d.key.size());
+			std::string ignored;
+			if (d.flextv && d.err.code.empty())
+				credential_store::set(kFlextvServer, d.server, ignored, "FLEXTV account");
+		}
+		if (!d.next_cmd.empty()) {
+			OBSDataAutoRelease result;
+			protocol::Error e;
+			if (call_(d.next_cmd.c_str(), d.next_params, result, e))
+				d.result = result.Get();
+			else
+				d.err = e;
 		}
 		const bool ok = d.err.code.empty();
 		out.push_back({d.id, d.panel, ok, d.result, d.err});
 	}
 	return out;
+}
+
+std::string AccountHost::flextv_api(const char *path) const
+{
+	return flextv_.api_base + "/api/openapi" + path;
+}
+
+std::string AccountHost::flextv_server() const
+{
+	std::string server;
+	if (!credential_store::exists(kFlextvRefresh) || !credential_store::get(kFlextvServer, server))
+		return "";
+	return server;
+}
+
+void AccountHost::flextv_status(obs_data_t *out) const
+{
+	obs_data_set_bool(out, "available", !flextv_.client_id.empty());
+	obs_data_set_bool(out, "connected", credential_store::exists(kFlextvRefresh));
+	obs_data_set_bool(out, "busy", busy_);
+	if (!test_base_.empty()) {
+		std::lock_guard<std::mutex> lock(const_cast<std::mutex &>(mutex_));
+		obs_data_set_string(out, "pendingUrl", pending_url_.c_str());
+	}
+}
+
+// The service replaces the refresh token on every use: the new one is stored before anything else happens.
+bool AccountHost::flextv_access_token(std::string &token, protocol::Error &err) const
+{
+	std::string refresh, error;
+	if (flextv_.client_id.empty() || !credential_store::get(kFlextvRefresh, refresh)) {
+		err = {"rejected", "account_signin|"};
+		return false;
+	}
+	OBSDataAutoRelease body = obs_data_create();
+	obs_data_set_string(body, "grant_type", "refresh_token");
+	obs_data_set_string(body, "client_id", flextv_.client_id.c_str());
+	obs_data_set_string(body, "refresh_token", refresh.c_str());
+	std::string reply;
+	const DWORD status = http("POST", flextv_api("/auth/token"), "", "application/json", obs_data_get_json(body), reply);
+	OBSDataAutoRelease d = obs_data_create_from_json(reply.c_str());
+	token = d ? obs_data_get_string(d, "access_token") : "";
+	const std::string next = d ? obs_data_get_string(d, "refresh_token") : "";
+	if (status == 400) {
+		// Withdrawn, expired or the member is blocked: the link is over.
+		credential_store::remove(kFlextvRefresh);
+		err = {"rejected", "account_signin|"};
+		return false;
+	}
+	if (status != 200 || token.empty() || next.empty()) {
+		err = service_error(status);
+		return false;
+	}
+	if (!credential_store::set(kFlextvRefresh, next, error, "FLEXTV account")) {
+		err = {"rejected", "credential|" + error};
+		return false;
+	}
+	return true;
+}
+
+bool AccountHost::flextv_call(const char *method, const char *path, OBSDataAutoRelease &out, protocol::Error &err) const
+{
+	std::string token, reply;
+	if (!flextv_access_token(token, err))
+		return false;
+	const DWORD status = http(method, flextv_api(path), token, "application/json", "", reply);
+	out = obs_data_create_from_json(reply.c_str());
+	if (status == 404 && out && std::string(obs_data_get_string(out, "error")) == "no_stream_key") {
+		err = {"rejected", "account_flextv_no_key|"};
+		return false;
+	}
+	if (status != 200 || !out) {
+		err = service_error(status);
+		return false;
+	}
+	return true;
+}
+
+void AccountHost::flextv_connect(Done &done)
+{
+	const std::string verifier = random_text(), state = random_text(), challenge = sha256_url(verifier);
+	const auto failed = [&](const char *why) { done.err = {"rejected", why}; };
+	if (verifier.empty() || state.empty() || challenge.empty())
+		return failed("account_failed|random");
+	WSADATA wsa{};
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+		return failed("account_failed|network");
+	SOCKET listener = INVALID_SOCKET;
+	unsigned short port = 0;
+	for (const unsigned short candidate : kFlextvPorts) {
+		const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		const BOOL exclusive = TRUE; // no other program may share the callback port
+		setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&exclusive), sizeof exclusive);
+		sockaddr_in at{};
+		at.sin_family = AF_INET;
+		at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		at.sin_port = htons(candidate);
+		if (s != INVALID_SOCKET && bind(s, reinterpret_cast<sockaddr *>(&at), sizeof at) == 0 && listen(s, 4) == 0) {
+			listener = s;
+			port = candidate;
+			break;
+		}
+		if (s != INVALID_SOCKET)
+			closesocket(s);
+	}
+	if (listener == INVALID_SOCKET) {
+		WSACleanup();
+		return failed("account_failed|listen");
+	}
+	const std::string redirect = "http://127.0.0.1:" + std::to_string(port) + "/callback";
+	const std::string url = flextv_.authorize_url + "?response_type=code&client_id=" + url_encode(flextv_.client_id) +
+				"&redirect_uri=" + url_encode(redirect) + "&state=" + state + "&code_challenge=" + challenge +
+				"&code_challenge_method=S256";
+	if (test_base_.empty()) {
+		ShellExecuteW(nullptr, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	} else {
+		std::lock_guard<std::mutex> lock(mutex_);
+		pending_url_ = url;
+	}
+	std::string code;
+	const bool answered = wait_for_code(listener, state, cancel_, code);
+	closesocket(listener);
+	WSACleanup();
+	if (cancel_)
+		return failed("cancelled|");
+	if (code.empty())
+		return failed(answered ? "account_denied|" : "account_timeout|");
+	OBSDataAutoRelease body = obs_data_create();
+	obs_data_set_string(body, "grant_type", "authorization_code");
+	obs_data_set_string(body, "client_id", flextv_.client_id.c_str());
+	obs_data_set_string(body, "code", code.c_str());
+	obs_data_set_string(body, "code_verifier", verifier.c_str());
+	obs_data_set_string(body, "redirect_uri", redirect.c_str());
+	std::string reply, error;
+	const DWORD status = http("POST", flextv_api("/auth/token"), "", "application/json", obs_data_get_json(body), reply);
+	OBSDataAutoRelease d = obs_data_create_from_json(reply.c_str());
+	const std::string refresh = d ? obs_data_get_string(d, "refresh_token") : "";
+	if (status != 200 || refresh.empty()) {
+		done.err = service_error(status);
+		return;
+	}
+	if (!credential_store::set(kFlextvRefresh, refresh, error, "FLEXTV account")) {
+		done.err = {"rejected", "credential|" + error};
+		return;
+	}
+	credential_store::remove(kFlextvServer); // another account may own the earlier one
+	host_log::info("account: flextv connected");
+	OBSDataAutoRelease result = obs_data_create();
+	obs_data_set_bool(result, "connected", true);
+	done.result = result.Get();
+}
+
+bool AccountHost::flextv_handle(const protocol::Request &req, const std::string &panel, OBSDataAutoRelease &result,
+				protocol::Error &err)
+{
+	const std::string &c = req.cmd;
+	if (c == "account.flextvGet") {
+		result = obs_data_create();
+		flextv_status(result);
+		return true;
+	}
+	if (flextv_.client_id.empty()) {
+		err = {"rejected", "account_flextv_off|"};
+		return true;
+	}
+	if (busy_) {
+		err = {"rejected", "account_busy|"};
+		return true;
+	}
+	if (c == "account.flextvConnect") {
+		start([this](Done &done) { flextv_connect(done); }, req.id, panel);
+		return false;
+	}
+	if (c == "account.flextvDisconnect") {
+		std::string refresh;
+		if (!credential_store::get(kFlextvRefresh, refresh)) {
+			result = obs_data_create();
+			flextv_status(result);
+			return true;
+		}
+		// The stored copy goes first: the link is gone here even if the service cannot be reached.
+		credential_store::remove(kFlextvRefresh);
+		credential_store::remove(kFlextvServer);
+		OBSDataAutoRelease body = obs_data_create();
+		obs_data_set_string(body, "client_id", flextv_.client_id.c_str());
+		obs_data_set_string(body, "token", refresh.c_str());
+		const std::string url = flextv_api("/auth/revoke"), json = obs_data_get_json(body);
+		start(
+			[url, json](Done &done) {
+				std::string reply;
+				const DWORD status = http("POST", url, "", "application/json", json, reply);
+				OBSDataAutoRelease r = obs_data_create();
+				obs_data_set_bool(r, "revoked", status == 200);
+				done.result = r.Get();
+			},
+			req.id, panel);
+		return false;
+	}
+	if (c == "account.flextvProfile") {
+		start(
+			[this](Done &done) {
+				OBSDataAutoRelease d;
+				if (!flextv_call("GET", "/my/profile", d, done.err))
+					return;
+				OBSDataAutoRelease out = obs_data_create();
+				obs_data_set_string(out, "nickname", obs_data_get_string(d, "nickname"));
+				if (obs_data_get_int(d, "channelId") > 0)
+					obs_data_set_int(out, "channelId", obs_data_get_int(d, "channelId"));
+				done.result = out.Get();
+			},
+			req.id, panel);
+		return false;
+	}
+	if (c == "account.flextvApply") {
+		std::string preset;
+		if (!protocol::get_string(req.params, "presetId", preset, err, 128))
+			return true;
+		start(
+			[this, preset](Done &done) {
+				OBSDataAutoRelease d;
+				if (!flextv_call("GET", "/broadcast/stream-info", d, done.err))
+					return;
+				done.server = obs_data_get_string(d, "url");
+				done.key = obs_data_get_string(d, "streamKey");
+				if ((done.server.rfind("rtmps://", 0) != 0 && done.server.rfind("rtmp://", 0) != 0) || done.key.empty()) {
+					done.key.clear();
+					done.err = {"rejected", "account_flextv_no_key|"};
+					return;
+				}
+				done.preset = preset;
+				done.flextv = true;
+			},
+			req.id, panel);
+		return false;
+	}
+	err = {"unknown_command", c};
+	return true;
+}
+
+bool AccountHost::prepare_then(const protocol::Request &req, const std::string &panel)
+{
+	if (busy_ || flextv_.client_id.empty())
+		return false;
+	OBSData params = req.params.Get();
+	const std::string cmd = req.cmd;
+	start(
+		[this, cmd, params](Done &done) {
+			OBSDataAutoRelease d;
+			protocol::Error e;
+			if (!flextv_call("POST", "/broadcast/prepare", d, e))
+				host_log::error("account: flextv prepare failed (%s)", e.message.c_str());
+			done.next_cmd = cmd;
+			done.next_params = params;
+		},
+		req.id, panel);
+	return true;
 }

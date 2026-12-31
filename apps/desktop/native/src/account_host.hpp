@@ -1,9 +1,10 @@
 #pragma once
 
-// Platform account link (OUT-04), YouTube first: OAuth 2.0 for installed programs (system browser, PKCE, a
-// listener on this computer only). The user brings their own Google Cloud "desktop app" client. Client id and
-// secret, the refresh token and the stream key stay in the Windows Credential Manager; none goes to the page or
-// to a log. Nothing is sent unless the user presses a button.
+// Platform account link (OUT-04): OAuth 2.0 for installed programs (system browser, PKCE, a listener on this
+// computer only). YouTube: the user brings their own Google Cloud "desktop app" client. FLEXTV: a public client
+// (no secret) whose id comes with the build. Secrets, refresh tokens and stream keys stay in the Windows
+// Credential Manager; none goes to the page or to a log. Nothing is sent unless the user presses a button (for
+// FLEXTV also when a linked channel starts streaming).
 
 #include <obs.hpp>
 
@@ -29,13 +30,23 @@ public:
 	};
 	using Call = std::function<bool(const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err)>;
 
+	// Where the FLEXTV sign-in lives (product.json "flextv"); an empty client id means the link is not offered.
+	struct Flextv {
+		std::string client_id, authorize_url, api_base;
+	};
+
 	// test_base: "" for the real service; otherwise every request goes to this loopback address (tests).
-	AccountHost(HWND hwnd, UINT message, std::string test_base, Call call);
+	AccountHost(HWND hwnd, UINT message, std::string test_base, Flextv flextv, Call call);
 	~AccountHost();
 
 	// true: `result` or `err` is the answer. false: it comes later from drain().
 	bool handle(const protocol::Request &req, const std::string &panel, OBSDataAutoRelease &result, protocol::Error &err);
 	std::vector<Reply> drain(); // UI thread, on `message`
+	// The server address of the linked FLEXTV channel ("" when not linked), to know which starts need prepare.
+	std::string flextv_server() const;
+	// Opens the FLEXTV channel, then runs `cmd` (an output start) and answers `req` with its result. A failed
+	// prepare never blocks the start: a hand-typed server and key keep working. false: run `cmd` now instead.
+	bool prepare_then(const protocol::Request &req, const std::string &panel);
 	void stop();
 
 private:
@@ -46,6 +57,9 @@ private:
 		OBSData result;
 		protocol::Error err;
 		std::string preset, server, key; // account.apply: written by the UI thread, never returned
+		bool flextv = false;             // the applied server belongs to the FLEXTV link
+		std::string next_cmd;            // run by the UI thread after prepare
+		OBSData next_params;
 	};
 
 	void start(std::function<void(Done &)> work, int64_t id, const std::string &panel);
@@ -55,10 +69,19 @@ private:
 	std::string auth_page() const;
 	std::string token_url() const;
 	void status(obs_data_t *out);
+	bool flextv_handle(const protocol::Request &req, const std::string &panel, OBSDataAutoRelease &result,
+			   protocol::Error &err);
+	void flextv_status(obs_data_t *out) const;
+	void flextv_connect(Done &done);
+	bool flextv_access_token(std::string &token, protocol::Error &err) const;
+	// One call with a fresh access token; false with `err` set when it did not answer 200.
+	bool flextv_call(const char *method, const char *path, OBSDataAutoRelease &out, protocol::Error &err) const;
+	std::string flextv_api(const char *path) const;
 
 	HWND hwnd_;
 	UINT message_;
 	std::string test_base_;
+	Flextv flextv_;
 	Call call_;
 	std::thread worker_;
 	std::atomic<bool> busy_{false};

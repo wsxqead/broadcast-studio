@@ -732,13 +732,7 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			return; // answered from kCollabMessage
 		ok = err.code.empty();
 	} else if (req.cmd.rfind("account.", 0) == 0) {
-		if (!account_)
-			account_ = std::make_unique<AccountHost>(
-				hwnd_, kAccountMessage, options_.account_test_base,
-				[this](const char *cmd, obs_data_t *params, OBSDataAutoRelease &out, protocol::Error &e) {
-					return outside_command(cmd, params, out, e);
-				});
-		if (!account_->handle(req, panel, result, err))
+		if (!account().handle(req, panel, result, err))
 			return; // answered from kAccountMessage
 		ok = err.code.empty();
 	} else if (req.cmd.rfind("update.", 0) == 0) {
@@ -855,6 +849,8 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			err = {"not_ready", "engine is starting"};
 		else
 			ok = remote_->handle(req, result, err);
+	} else if ((req.cmd == "output.start" || req.cmd == "output.startAll") && prepare_flextv(req, panel)) {
+		return; // the channel is opened first; answered from kAccountMessage
 	} else {
 		ok = engine_command(req, result, err);
 	}
@@ -865,6 +861,31 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			host_log::info("bridge: %s -> %s (%s)", req.cmd.c_str(), err.code.c_str(), err.message.c_str());
 		send_to(panel, protocol::make_error(req.id, err));
 	}
+}
+
+AccountHost &DesktopApp::account()
+{
+	if (!account_)
+		account_ = std::make_unique<AccountHost>(
+			hwnd_, kAccountMessage, options_.account_test_base,
+			AccountHost::Flextv{product::kFlextvClientId, product::kFlextvAuthorizeUrl, product::kFlextvApiBase},
+			[this](const char *cmd, obs_data_t *params, OBSDataAutoRelease &out, protocol::Error &e) {
+				return outside_command(cmd, params, out, e);
+			});
+	return *account_;
+}
+
+// A start that streams to the linked FLEXTV channel opens that channel first (this is the only moment its
+// state is changed). Starts by hotkey, plugin or remote control do not pass here.
+bool DesktopApp::prepare_flextv(const protocol::Request &req, const std::string &panel)
+{
+	if (!engine_ || !engine_->ready() || engine_depth_ > 0)
+		return false;
+	const std::string server = account().flextv_server();
+	const std::string id = req.cmd == "output.start" ? obs_data_get_string(req.params, "id") : "";
+	if (server.empty() || (req.cmd == "output.start" && id.empty()) || !engine_->starts_server(server, id))
+		return false;
+	return account().prepare_then(req, panel);
 }
 
 bool DesktopApp::outside_command(const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err)

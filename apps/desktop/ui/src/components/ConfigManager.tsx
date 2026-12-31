@@ -24,6 +24,7 @@ import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { Tabs } from './ui/Tabs';
 import { ServicePicker } from './ServicePicker';
+import { FlextvAccount } from './FlextvAccount';
 import { YouTubeAccount } from './YouTubeAccount';
 import { AutomationFields, RecordingFields, RecordingFolderField } from './RecordingSettings';
 import { AudioPresetFields } from './AudioDeviceSettings';
@@ -290,6 +291,9 @@ export function ConfigManager({
           </Field>
           {s.service.adapter === 'youtube' && (
             <YouTubeAccount presetId={current.id} onServer={(server) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, server } } })} />
+          )}
+          {s.service.adapter === 'flextv' && (
+            <FlextvAccount presetId={current.id} onServer={(server) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, server } } })} />
           )}
           <Field label={t('cfg.key')} hint={hasKey(current.id) ? t('cfg.keyStored') : t('cfg.keyMissing')}>
             <div className="cfg-row">
