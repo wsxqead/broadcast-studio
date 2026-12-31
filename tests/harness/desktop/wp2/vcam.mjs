@@ -38,7 +38,9 @@ try {
   check('off at start', probe() === 'closed' && (await app.req('virtualcam.get')).active === false);
   const started = await app.req('virtualcam.start');
   await sleep(1000);
-  check('starts (not registered on this PC)', started.active === true && started.registered === false, JSON.stringify(started));
+  // Whether Windows knows the camera is up to the user: the app must say what the registry says.
+  const registered = spawnSync('reg', ['query', `HKCR\\CLSID\\${guid}\\InprocServer32`]).status === 0;
+  check('starts and tells whether it is registered', started.active === true && started.registered === registered, JSON.stringify(started));
   const info = probe();
   check('writes Program size and frame rate', /^state=2 \d+x\d+ interval=\d+$/.test(info), info);
   await app.req('recording.start');
