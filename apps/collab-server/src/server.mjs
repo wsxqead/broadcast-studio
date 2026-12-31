@@ -4,7 +4,8 @@ import { createServer } from 'node:http';
 import { createReadStream, existsSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from './config.mjs';
+import { loadConfig, useLocal } from './config.mjs';
+import { checkTurnPorts, externalStatus, startExternal } from './external.mjs';
 import { roomService } from './livekit.mjs';
 import { createRooms, ApiError, same, isHelper } from './rooms.mjs';
 import { startServices } from './services.mjs';
@@ -43,14 +44,17 @@ function limiter(max) {
   };
 }
 
-export function createApp(cfg, lk = roomService(cfg), stop = () => undefined, ready = () => true) {
+export function createApp(cfg, lk = roomService(cfg), stop = () => undefined, ready = () => true, door = () => undefined) {
   const rooms = createRooms(cfg, lk);
   const joinLimit = limiter(30);
 
   const relayState = async () => {
     if (!cfg.relay.enabled) return new Map();
     try {
-      const res = await fetch(`http://127.0.0.1:${cfg.relay.apiPort}/v3/paths/list?itemsPerPage=200`, { signal: AbortSignal.timeout(2000) });
+      const res = await fetch(`http://127.0.0.1:${cfg.relay.apiPort}/v3/paths/list?itemsPerPage=200`, {
+        headers: { authorization: `Basic ${Buffer.from(`server:${cfg.secrets.relayApiPass}`).toString('base64')}` },
+        signal: AbortSignal.timeout(2000),
+      });
       return new Map((await res.json()).items.map((i) => [i.name, i]));
     } catch {
       return new Map();
@@ -82,6 +86,9 @@ export function createApp(cfg, lk = roomService(cfg), stop = () => undefined, re
   async function api(req, url) {
     const m = req.method;
     const p = url.pathname.split('/').filter(Boolean).slice(1);
+    // Through the external door only a guest's calls exist: nothing of the host's, whatever key is sent.
+    if (req.external && !['health', 'join', 'me'].includes(p[0])) throw new ApiError(404, 'not_found');
+    if (req.external && p[0] === 'health') return { ok: true };
     if (p[0] === 'health') return { ok: true, relay: cfg.relay.enabled, defaultParticipants: cfg.limits.defaultParticipants, maxParticipants: cfg.limits.maxParticipants };
     if (p[0] === 'join') {
       joinLimit(req.socket.remoteAddress);
@@ -101,6 +108,7 @@ export function createApp(cfg, lk = roomService(cfg), stop = () => undefined, re
 
     // Everything below is the host's.
     if (!isHost(req)) throw new ApiError(401, 'host_key_required');
+    if (p[0] === 'status' && m === 'GET') return { external: await externalStatus(cfg, door()), relay: cfg.relay.enabled };
     if (p[0] === 'admin' && p[1] === 'stop' && m === 'POST') {
       setTimeout(stop, 100);
       return {};
@@ -139,7 +147,7 @@ export function createApp(cfg, lk = roomService(cfg), stop = () => undefined, re
     createReadStream(file).pipe(res);
   }
 
-  const server = createServer(async (req, res) => {
+  const handle = async (req, res) => {
     const url = new URL(req.url, 'http://local');
     const send = (status, value) => {
       res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -147,9 +155,11 @@ export function createApp(cfg, lk = roomService(cfg), stop = () => undefined, re
     };
     try {
       if (url.pathname === '/internal/mtx-auth') {
-        if (!loopback(req)) return send(404, {});
+        if (req.external || !loopback(req)) return send(404, {});
         const q = await body(req);
-        return send(rooms.relayAllowed(q) ? 200 : 401, {});
+        // The relay asks about its own status API too: only this server, with its password, may use it.
+        const allowed = q.action === 'api' ? q.user === 'server' && same(q.password, cfg.secrets.relayApiPass) : rooms.relayAllowed(q);
+        return send(allowed ? 200 : 401, {});
       }
       // Nobody is let in before LiveKit (and the relay) answer: a room made earlier could not be used.
       if (url.pathname.startsWith('/api/')) return ready() ? send(200, await api(req, url)) : send(503, { error: 'starting' });
@@ -159,30 +169,50 @@ export function createApp(cfg, lk = roomService(cfg), stop = () => undefined, re
       if (!(e instanceof ApiError)) console.error(`request failed: ${req.method} ${url.pathname}: ${e.message}`);
       send(e instanceof ApiError ? e.status : 500, { error: e instanceof ApiError ? e.code : 'server_error' });
     }
-  });
-  return { server, rooms };
+  };
+  const server = createServer(handle);
+  const external = (req, res) => {
+    req.external = true;
+    return handle(req, res);
+  };
+  return { server, rooms, external };
 }
 
 export async function startServer(cfg) {
   let services;
   let server;
+  let door;
   const stop = () => {
+    door?.stop();
     server?.close();
     server?.closeAllConnections();
     services?.stop();
     rmSync(join(cfg.data, 'server.pid'), { force: true });
   };
-  const app = createApp(cfg, roomService(cfg), stop, () => !!services);
+  const app = createApp(cfg, roomService(cfg), stop, () => !!services, () => door);
   server = app.server;
   await new Promise((r, j) => server.once('error', j).listen(cfg.port, cfg.bind, r));
+  if (cfg.external.active) {
+    try {
+      door = await startExternal(cfg, app.external);
+    } catch (e) {
+      // The room still works on this computer; the host is told why outsiders cannot come.
+      console.error(`external access off: ${e.message}`);
+      cfg.external.active = false;
+      cfg.external.problems = [e.code === 'EADDRINUSE' ? 'port_in_use' : 'listen_failed'];
+      useLocal(cfg);
+    }
+  }
+  await checkTurnPorts(cfg);
   try {
     services = await startServices(cfg, (name, code) => console.error(`${name} stopped unexpectedly (${code})`));
   } catch (e) {
+    door?.stop();
     server.close();
     throw e;
   }
   writeFileSync(join(cfg.data, 'server.pid'), String(process.pid));
-  return { ...app, stop, services };
+  return { ...app, stop, services, door };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

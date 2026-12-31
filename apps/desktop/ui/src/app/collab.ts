@@ -55,7 +55,39 @@ export interface CollabSettings {
   maxParticipants: number;
   name: string;
 }
+export interface ExternalSettings {
+  enabled?: boolean;
+  host?: string;
+  port?: number;
+  cert?: string;
+  key?: string;
+  lanIp?: string;
+  publicIp?: string;
+  turn?: boolean;
+  turnTlsPort?: number;
+}
+/** What the running server says about outside access (server external.mjs). */
+export interface AccessStatus {
+  enabled: boolean;
+  active: boolean;
+  problems: string[];
+  warnings: string[];
+  addresses: { name: string; address: string; virtual: boolean; kind: string }[];
+  url?: string;
+  lanIp?: string;
+  publicIp?: string;
+  reach?: 'lan' | 'forward' | 'direct' | 'cgnat' | 'not_public';
+  certExpires?: string;
+  trusted?: boolean | null;
+  trustError?: string;
+  remoteSeenAt?: number;
+  dnsOk?: boolean;
+  turn?: { udp: number; tls: number };
+  externalLivekit?: boolean;
+  ports?: { port: number; to?: number; protocol: string; use: string }[];
+}
 export interface ServerConfig {
+  external?: ExternalSettings;
   mode: 'local' | 'remote';
   serverUrl: string;
   hasKey: boolean;
@@ -70,6 +102,8 @@ export interface CollabState {
   serverUrl: string;
   hasKey: boolean;
   serverOk: boolean | null;
+  access: AccessStatus | null;
+  checking: boolean;
   room: RoomView | null;
   guests: Guest[];
   call: 'off' | 'connecting' | 'on' | 'reconnecting';
@@ -214,6 +248,8 @@ export class CollabController {
     serverUrl: '',
     hasKey: false,
     serverOk: null,
+    access: null,
+    checking: false,
     room: null,
     guests: [],
     call: 'off',
@@ -284,7 +320,7 @@ export class CollabController {
     }
   }
 
-  async saveServer(change: Record<string, string>): Promise<boolean> {
+  async saveServer(change: Record<string, unknown>): Promise<boolean> {
     try {
       this.applyConfig(await this.bridge.request<ServerConfig>('collab.set', change));
       this.set({ error: '' });
@@ -324,6 +360,28 @@ export class CollabController {
       .request<ServerConfig>('collab.server', { action: 'stop' }, 10000)
       .then((c) => this.applyConfig(c))
       .catch(() => undefined);
+  }
+
+  private polls = 0;
+
+  private async readAccess(): Promise<void> {
+    const r = await this.api<{ external: AccessStatus }>('GET', '/status');
+    this.set({ access: r.external });
+  }
+
+  /** Asks the server what outsiders can reach; with no room open it is started for this and stopped again. */
+  async checkAccess(): Promise<void> {
+    if (this.state.checking || this.state.starting) return;
+    this.set({ checking: true, error: '' });
+    try {
+      if (!this.state.room) await this.startServer();
+      await this.readAccess();
+    } catch (e) {
+      this.fail(e);
+    } finally {
+      if (!this.state.room) await this.stopServer();
+      this.set({ checking: false });
+    }
   }
 
   // ------------------------------------------------------------ room (host)
@@ -370,7 +428,7 @@ export class CollabController {
     await this.stopCall();
     const gone = [...this.seats.keys()];
     await Promise.all(gone.map((id) => this.release(id)));
-    this.set({ room: null, guests: [] });
+    this.set({ room: null, guests: [], access: null });
     await this.bridge.request('collab.sourceState', { sources: [] }).catch(() => undefined);
     await this.stopServer();
   }
@@ -396,6 +454,7 @@ export class CollabController {
       if (this.state.room?.id !== open.id) return;
       this.set({ room, error: this.state.error === 'server_unreachable' ? '' : this.state.error });
       await this.syncGuests(room);
+      if (this.state.config?.mode === 'local' && this.state.config.external?.enabled && this.polls++ % 4 === 0) await this.readAccess();
     } catch (e) {
       if (e instanceof ApiFailure && e.message === 'no_room') await this.leaveRoom();
       this.fail(e);

@@ -67,12 +67,12 @@ function Tile({ person }: { person: Person }) {
 
 function Addresses({ relay }: { relay: Relay }) {
   const t = useT();
-  const rows: [string, string][] = [
+  const rows = [
     ['SRT', relay.srt],
     ['RTMP', relay.rtmp],
     [t('whipUrl'), relay.whip],
     [t('whipToken'), relay.whipToken],
-  ];
+  ].filter(([, value]) => value) as [string, string][];
   return (
     <section className="addresses">
       <h2>{t('send.title')}</h2>

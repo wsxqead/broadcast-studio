@@ -86,6 +86,40 @@ bool usable_url(const std::string &url)
 	return host == "127.0.0.1" || host == "localhost";
 }
 
+// Outside access (server external.mjs): only known fields of the expected shape are kept. Paths are the user's
+// certificate and key files; their content is read by the server only.
+bool external_settings(obs_data_t *in, OBSDataAutoRelease &out)
+{
+	out = obs_data_create();
+	const auto text = [&](const char *name, size_t max, const char *allowed) {
+		if (!obs_data_has_user_value(in, name))
+			return true;
+		const std::string v = obs_data_get_string(in, name);
+		if (v.size() > max || (allowed && v.find_first_not_of(allowed) != std::string::npos) ||
+		    std::any_of(v.begin(), v.end(), [](unsigned char c) { return c < 0x20; }))
+			return false;
+		if (!v.empty())
+			obs_data_set_string(out, name, v.c_str());
+		return true;
+	};
+	const auto port = [&](const char *name, long long lowest) {
+		if (!obs_data_has_user_value(in, name))
+			return true;
+		const long long v = obs_data_get_int(in, name);
+		if (v < lowest || v > 65535)
+			return false;
+		obs_data_set_int(out, name, v);
+		return true;
+	};
+	for (const char *name : {"enabled", "turn"})
+		if (obs_data_has_user_value(in, name))
+			obs_data_set_bool(out, name, obs_data_get_bool(in, name));
+	constexpr const char *kName = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-";
+	constexpr const char *kAddress = "0123456789.";
+	return text("host", 253, kName) && text("cert", 500, nullptr) && text("key", 500, nullptr) &&
+	       text("lanIp", 15, kAddress) && text("publicIp", 15, kAddress) && port("port", 1) && port("turnTlsPort", 0);
+}
+
 struct Handle {
 	HINTERNET h = nullptr;
 	~Handle()
@@ -390,6 +424,10 @@ bool CollabHost::start_server(protocol::Error &err)
 		extra.emplace_back(L"ONFRAME_LIVEKIT_API_SECRET", widen(secret));
 	}
 
+	OBSDataAutoRelease outside = obs_data_get_obj(d, "external");
+	if (outside && obs_data_get_bool(outside, "enabled"))
+		extra.emplace_back(L"ONFRAME_EXTERNAL", widen(obs_data_get_json(outside)));
+
 	job_ = CreateJobObjectW(nullptr, nullptr);
 	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
 	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -478,6 +516,9 @@ bool CollabHost::handle(const protocol::Request &req, const std::string &panel, 
 				  credential_store::exists(kLiveKitKey) && credential_store::exists(kLiveKitSecret));
 		obs_data_set_bool(result, "bundled", std::filesystem::exists(bundle_dir_ / L"bin" / L"livekit-server.exe", ec));
 		obs_data_set_bool(result, "running", server_running());
+		OBSDataAutoRelease outside = obs_data_get_obj(d, "external");
+		if (outside)
+			obs_data_set_obj(result, "external", outside);
 	};
 	if (req.cmd == "collab.get") {
 		describe();
@@ -549,6 +590,15 @@ bool CollabHost::handle(const protocol::Request &req, const std::string &panel, 
 				return true;
 			}
 			obs_data_set_string(d, "livekitUrl", value.c_str());
+		}
+		if (obs_data_has_user_value(req.params, "external")) {
+			OBSDataAutoRelease in = obs_data_get_obj(req.params, "external");
+			OBSDataAutoRelease kept;
+			if (!in || !external_settings(in, kept)) {
+				err = {"invalid_params", "invalid|external"};
+				return true;
+			}
+			obs_data_set_obj(d, "external", kept);
 		}
 		if ((text("hostKey", value) && !keep(kKeyId, value, "co-broadcast server host key")) ||
 		    (text("livekitKey", value) && !keep(kLiveKitKey, value, "external LiveKit API key")) ||

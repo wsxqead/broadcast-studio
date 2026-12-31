@@ -6,6 +6,7 @@ import { useOcclusion } from '../app/occlusion';
 import { useT, type MessageKey } from '../i18n';
 import { ko } from '../i18n/ko';
 import { Button } from './ui/Button';
+import { AccessReport, AccessSettings } from './CollabAccess';
 
 function Picture({ track }: { track: Track }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -86,6 +87,7 @@ function ServerSettings({ controller }: { controller: CollabController }) {
       <Button small data-testid="collab-save" onClick={save}>
         {t('collab.server.save')}
       </Button>
+      {config.mode === 'local' && <AccessSettings controller={controller} />}
     </details>
   );
 }
@@ -239,7 +241,7 @@ export function CollabPanel({ onClose }: { onClose: () => void }) {
         {tab === 'host' && !room && (
           <>
             <ServerSettings controller={controller} />
-            <p className="small muted" data-testid="collab-reach">{t(collab.config?.mode === 'remote' ? 'collab.reach.remote' : 'collab.reach.local')}</p>
+            <p className="small muted" data-testid="collab-reach">{t(collab.config?.mode === 'remote' ? 'collab.reach.remote' : collab.config?.external?.enabled ? 'collab.reach.outside' : 'collab.reach.local')}</p>
             <label className="small">
               {t('collab.room.name')}
               <input className="ui-input" data-testid="collab-room-name" value={roomName} maxLength={40} onChange={(e) => setRoomName(e.target.value)} />
@@ -286,6 +288,7 @@ export function CollabPanel({ onClose }: { onClose: () => void }) {
                 </Button>
               </span>
             </label>
+            <AccessReport controller={controller} />
             <div className="collab-row small">
               <span className="grow" data-testid="collab-call">
                 {t('collab.call')}: {t(`collab.call.${collab.call}`)}

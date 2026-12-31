@@ -46,18 +46,19 @@ export function createRooms(cfg, lk, now = () => Date.now()) {
     r.invite = { code: id(18), expires: now() + cfg.limits.inviteHours * 3600_000 };
   };
   const inviteUrl = (r) => `${cfg.publicUrl}/join#${r.invite.code}`;
-  const sourceUrl = (r, pid) => `${cfg.publicUrl}/source#r=${r.id}&p=${pid}&k=${r.sourceKey}`;
+  const sourceUrl = (r, pid) => `${cfg.localUrl ?? cfg.publicUrl}/source#r=${r.id}&p=${pid}&k=${r.sourceKey}`;
 
   const relayFor = (r, p) => {
     if (!cfg.relay.enabled || !p.relay) return null;
     const host = cfg.relay.publicHost;
+    const ext = cfg.external?.active ? cfg.external : null;
     const { path, user, pass, readUser, readPass } = p.relay;
     return {
-      srt: `srt://${host}:${cfg.relay.srtPort}?streamid=publish:${path}:${user}:${pass}&pkt_size=1316`,
-      rtmp: `rtmp://${host}:${cfg.relay.rtmpPort}/${path}?user=${user}&pass=${pass}`,
-      whip: `http://${host}:${cfg.relay.whipPort}/${path}/whip`,
+      srt: `srt://${host}:${cfg.relay.srtPort}?streamid=publish:${path}:${user}:${pass}&pkt_size=1316${ext ? `&passphrase=${cfg.secrets.srtPassphrase}` : ''}`,
+      rtmp: ext ? '' : `rtmp://${host}:${cfg.relay.rtmpPort}/${path}?user=${user}&pass=${pass}`,
+      whip: ext ? `${cfg.publicUrl}/${path}/whip` : `http://${host}:${cfg.relay.whipPort}/${path}/whip`,
       whipToken: `${user}:${pass}`,
-      hostRead: `srt://127.0.0.1:${cfg.relay.srtPort}?streamid=read:${path}:${readUser}:${readPass}`,
+      hostRead: `srt://${ext ? ext.lanIp : '127.0.0.1'}:${cfg.relay.srtPort}?streamid=read:${path}:${readUser}:${readPass}`,
     };
   };
 
@@ -81,7 +82,7 @@ export function createRooms(cfg, lk, now = () => Date.now()) {
   });
 
   const hostCredentials = (r) => ({
-    url: cfg.livekit.publicWsUrl,
+    url: cfg.livekit.hostWsUrl ?? cfg.livekit.publicWsUrl,
     identity: 'host',
     token: accessToken(cfg, {
       identity: 'host',
@@ -202,7 +203,7 @@ export function createRooms(cfg, lk, now = () => Date.now()) {
       if (!p || p.status !== 'approved') return { status: p?.status ?? 'gone' };
       return {
         status: 'approved',
-        url: cfg.livekit.publicWsUrl,
+        url: cfg.livekit.hostWsUrl ?? cfg.livekit.publicWsUrl,
         watch: p.id,
         name: p.name,
         token: accessToken(cfg, {
