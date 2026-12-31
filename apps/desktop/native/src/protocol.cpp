@@ -58,7 +58,7 @@ const std::vector<std::string> &commands()
 		"update.getState", "update.check", "update.download", "update.cancel", "update.apply", "diag.crashInfo", "diag.openCrashFolder", "diag.ackCrash",
 		// Phase 15: detached panel windows
 		"panel.open", "panel.close", "panel.dock", "panel.list",
-		"window.get", "window.fullscreen", "stats.get", "encoderTest.start",
+		"window.get", "window.fullscreen", "stats.get", "encoderTest.start", "bandwidthTest.start", "bandwidthTest.cancel",
 		"hotkey.engineList", "hotkey.engineTrigger", "switcher.get", "switcher.set", "plugin.setEnabled", "frontend.tools", "frontend.runTool"};
 	return list;
 }
@@ -72,7 +72,7 @@ const std::vector<std::string> &events()
 		"output.stats",   "output.error",           "preview.pointer",     "preview.detached", "preview.menu", "app.closeRequested",
 		"app.shutdown", "config.changed",         "editor.state",        "source.transformChanged",
 		"audio.devicesChanged", "filter.changed", "dock.changed",  "transition.changed", "hotkey.triggered",
-		"update.state", "panel.window", "window.changed", "encoderTest.result"};
+		"update.state", "panel.window", "window.changed", "encoderTest.result", "bandwidthTest.result"};
 	return list;
 }
 

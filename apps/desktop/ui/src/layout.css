@@ -1754,6 +1754,12 @@ textarea.ui-input {
   border-radius: var(--radius-sm);
   font: inherit;
 }
+/* Long transition names (other languages) narrow the list instead of pushing the duration to a new line. */
+.transition-bar select {
+  flex: 1 1 0;
+  min-width: 6em;
+  max-width: max-content;
+}
 .transition-bar__ms {
   width: var(--size-number-input);
 }

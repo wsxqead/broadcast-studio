@@ -1,0 +1,21 @@
+diff --git a/plugins/vlc-video/vlc-video-plugin.c b/plugins/vlc-video/vlc-video-plugin.c
+index d923975..ae053ee 100644
+--- a/plugins/vlc-video/vlc-video-plugin.c
++++ b/plugins/vlc-video/vlc-video-plugin.c
+@@ -161,6 +161,16 @@ static bool load_libvlc_module(void)
+ 
+ 	memset(path, 0, 1024 * sizeof(wchar_t));
+ 
++	/* Onframe: a VLC folder named by the user (a portable copy) comes before the installed one. */
++	size = GetEnvironmentVariableW(L"ONFRAME_VLC_DIR", path, 1000);
++	if (size > 0 && size < 1000) {
++		wcscat(path, L"\\libvlc.dll");
++		os_wcs_to_utf8_ptr(path, 0, &path_utf8);
++		libvlc_module = os_dlopen(path_utf8);
++		bfree(path_utf8);
++		return libvlc_module != NULL;
++	}
++
+ 	status = RegOpenKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\VideoLAN\\VLC", &key);
+ 	if (status != ERROR_SUCCESS)
+ 		return false;

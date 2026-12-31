@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Track } from 'livekit-client';
 import { useApp } from '../app/context';
-import { collabController, isDesktopSound, type CollabController, type Feed, type Guest } from '../app/collab';
+import { collabController, isCollabName, isDesktopSound, isSeatName, type CollabController, type Feed, type Guest } from '../app/collab';
 import { useOcclusion } from '../app/occlusion';
 import { useT, type MessageKey } from '../i18n';
 import { ko } from '../i18n/ko';
@@ -102,7 +102,7 @@ function SendChoice({ controller }: { controller: CollabController }) {
       .then((r) => setSources(r.sources))
       .catch(() => undefined);
   }, [bridge, state.sources]);
-  const guest = (name: string) => name.startsWith('합동 ');
+  const guest = (name: string) => isCollabName(name);
   const sounds = (state.audio ?? []).filter((c) => !isDesktopSound(c.sourceType, c.role) && !guest(c.name));
   return (
     <>
@@ -147,7 +147,7 @@ function GuestRow({ controller, guest }: { controller: CollabController; guest: 
   const channel = state.audio?.find((c) => c.id === guest.sourceId);
   const video = collab.videos[p.id];
   const quality = (collab.quality[p.id] ?? 'unknown') as 'excellent' | 'good' | 'poor' | 'lost' | 'unknown';
-  const external = (state.sources?.items ?? []).filter((i) => i.type === 'ffmpeg_source' && !i.name.startsWith('합동 게스트'));
+  const external = (state.sources?.items ?? []).filter((i) => i.type === 'ffmpeg_source' && !isSeatName(i.name));
   return (
     <li className="collab-guest" data-guest={p.name}>
       <div className="collab-row">
@@ -211,7 +211,7 @@ export function CollabPanel({ onClose }: { onClose: () => void }) {
   const [roomName, setRoomName] = useState('');
   const [invite, setInvite] = useState('');
   const [copied, setCopied] = useState(false);
-  const [srt, setSrt] = useState({ name: 'SRT 입력', port: 9000, pass: '', latency: 200 });
+  const [srt, setSrt] = useState({ name: t('collab.srtName'), port: 9000, pass: '', latency: 200 });
 
   useEffect(() => {
     void controller.load();

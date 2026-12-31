@@ -221,6 +221,7 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
       return state; // App runs the action
     case 'window.changed':
     case 'encoderTest.result':
+    case 'bandwidthTest.result':
       return state; // read where shown (menu, setup wizard)
     case 'panel.window':
       return state; // App keeps the layout of detached panel windows

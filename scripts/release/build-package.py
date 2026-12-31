@@ -20,6 +20,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--out", required=True)
 ap.add_argument("--exe", default="")
 ap.add_argument("--version", default="")
+ap.add_argument("--vcam-id", default="", help="tests only: folder name of the virtual camera build")
 ap.add_argument("--reuse-package", action="store_true", help="only run makensis on an existing package folder")
 ap.add_argument("--no-compress", action="store_true", help="faster build for tests (still a valid installer, bigger)")
 args = ap.parse_args()
@@ -125,7 +126,16 @@ if os.path.exists(pdb):
 # 7. installer
 slug = prod["installDirName"].replace(" ", "-")
 setup = os.path.join(out, f"{slug}-{version}-setup.exe")
-cmd = [MAKENSIS, "/V2", f"/DPRODUCT_NAME={prod['name']}", f"/DPRODUCT_VERSION={version}", f"/DPRODUCT_ID={prod['id']}-{prod['updateChannel']}",
+# the virtual camera's own administrator installer, carried inside the main one (installer/vcam.nsi)
+camera = os.path.join(preview, "runtime", "data", "onframe-virtualcam", "onframe-virtualcam-module64.dll")
+if not os.path.exists(camera):
+    sys.exit(f"missing: {camera}")
+camera_id = args.vcam_id or hashlib.sha256(open(camera, "rb").read()).hexdigest()[:12]
+camera_setup = os.path.join(out, "vcam-setup.exe")
+if subprocess.run([MAKENSIS, "/V2", f"/DPRODUCT_NAME={prod['name']}", f"/DPRODUCT_VERSION={version}", f"/DDLL={camera}",
+                   f"/DDLL_ID={camera_id}", f"/DOUT_FILE={camera_setup}", os.path.join(REPO, "installer/vcam.nsi")]).returncode:
+    sys.exit("makensis (virtual camera) failed")
+cmd = [MAKENSIS, "/V2", f"/DVCAM_SETUP={camera_setup}", f"/DVCAM_DLL_ID={camera_id}", f"/DPRODUCT_NAME={prod['name']}", f"/DPRODUCT_VERSION={version}", f"/DPRODUCT_ID={prod['id']}-{prod['updateChannel']}",
        f"/DPUBLISHER={prod['publisher']}", f"/DINSTALL_DIR_NAME={prod['installDirName']}", f"/DDATA_NAME={data_name}",
        f"/DPACKAGE_DIR={pkg}", f"/DOUT_FILE={setup}", f"/DPAYLOAD_MB={payload_mb}",
        # the same name as product::kMutexW (apps/desktop/native/CMakeLists.txt)

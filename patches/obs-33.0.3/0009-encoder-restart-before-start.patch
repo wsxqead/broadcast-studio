@@ -1,0 +1,16 @@
+diff --git a/libobs/obs-encoder.c b/libobs/obs-encoder.c
+index 403f01e..649ec7f 100644
+--- a/libobs/obs-encoder.c
++++ b/libobs/obs-encoder.c
+@@ -841,6 +841,11 @@ void obs_encoder_start(obs_encoder_t *encoder, encoded_callback_t new_packet, vo
+ 		return;
+ 
+ 	pthread_mutex_lock(&encoder->init_mutex);
++	/* Onframe: an output initializes its encoders before it connects and starts them afterwards. When the last
++	 * other output of a shared encoder stops in between, the encoder is shut down and the start below did
++	 * nothing: the output stayed "live" without ever sending, and could not be stopped. */
++	if (!encoder->context.data)
++		obs_encoder_initialize_internal(encoder);
+ 	obs_encoder_start_internal(encoder, new_packet, param);
+ 	pthread_mutex_unlock(&encoder->init_mutex);
+ }

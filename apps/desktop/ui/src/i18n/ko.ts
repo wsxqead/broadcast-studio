@@ -5,6 +5,7 @@ import { koB4 } from './b4';
 import { koB5 } from './b5';
 import { koP16 } from './p16';
 import { koCollab } from './collab';
+import { koExtra } from './extra';
 // Korean (primary). Keys are shared with en.ts; the type check in index.ts
 // makes sure both languages have the same keys.
 export const ko = {
@@ -1439,4 +1440,5 @@ export const ko = {
   ...koCollab,
   ...koB4,
   ...koB5,
+  ...koExtra,
 } as const;

@@ -3,7 +3,7 @@ import { freeChannelName } from '../app/channelDefaults';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
 import { fitInside } from '../app/resolution';
-import { useLang, useT, type MessageKey } from '../i18n';
+import { useLang, useT, type MessageKey, platformText } from '../i18n';
 import type { PlatformInfo, ProfileDoc, StreamPresetDoc } from '../protocol/types';
 import { PlatformMark } from './PlatformMark';
 import { PresetFindings, usePlatforms } from './PlatformFields';
@@ -135,7 +135,7 @@ export function ChannelAddDialog({ onClose, defaults }: { onClose: () => void; d
             {platforms.map((p) => (
               <button key={p.id} type="button" className="platform-card" data-testid={`platform-card-${p.id}`} onClick={() => choose(p)}>
                 <PlatformMark adapter={p.id} />
-                <span className="platform-card__name">{p.name}</span>
+                <span className="platform-card__name">{platformText(t, 'name', p.id, p.name)}</span>
                 {p.verified ? <Badge tone="ok">{t('p13.add.verified')}</Badge> : <Badge tone="warn">{t('platform.unverified')}</Badge>}
               </button>
             ))}
@@ -144,8 +144,8 @@ export function ChannelAddDialog({ onClose, defaults }: { onClose: () => void; d
       ) : (
         <div className="channel-add__form" data-testid="channel-add-form">
           <div className="small platform-note" data-testid="channel-add-note">
-            <PlatformMark adapter={platform.id} size="sm" /> <strong>{platform.name}</strong> · {platform.verified ? t('platform.verified', { d: platform.checked }) : t('platform.unverified')}
-            <div className="muted">{platform.note}</div>
+            <PlatformMark adapter={platform.id} size="sm" /> <strong>{platformText(t, 'name', platform.id, platform.name)}</strong> · {platform.verified ? t('platform.verified', { d: platform.checked }) : t('platform.unverified')}
+            <div className="muted">{platformText(t, 'note', platform.id, platform.note)}</div>
             {platform.source && <div className="mono muted">{platform.source}</div>}
             <div className="muted">{t(`p13.add.account.${platform.account}` as MessageKey)}</div>
           </div>

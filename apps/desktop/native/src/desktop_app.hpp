@@ -4,6 +4,7 @@
 #include "collab_host.hpp"
 #include "tray.hpp"
 #include "window_options.hpp"
+#include "bandwidth_test.hpp"
 #include "encoder_test.hpp"
 #include "projector.hpp"
 
@@ -129,7 +130,9 @@ private:
 	void run_startup_request();
 	bool startup_done_ = false;
 	EncoderTest encoder_test_; // setup wizard
+	BandwidthTest bandwidth_test_;
 	bool handle_encoder_test(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
+	bool handle_bandwidth_test(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	bool tray_start_done_ = false;
 	UINT taskbar_created_ = 0;
 	void update_sleep_block(); // WP1: no sleep while streaming/recording

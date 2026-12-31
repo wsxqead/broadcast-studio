@@ -5,7 +5,7 @@ import { PRODUCT_VERSION } from '../app/product';
 import { BrandLockup } from '../brand/BrandMark';
 import { PANEL_IDS } from '../app/dockLayout';
 import { useDock } from '../app/dockState';
-import { useT, type Lang } from '../i18n';
+import { useT, type Lang, LANGUAGES } from '../i18n';
 import { panelTitleKey } from './DockWorkspace';
 import { Icon } from './ui/Icon';
 import type { ConfigDoc, DockInfo } from '../protocol/types';
@@ -153,8 +153,7 @@ export function TopBar(props: {
             ...props.docks.map((d) => ({ label: d.name, checked: d.visible, onSelect: () => props.onDock(d.id, !d.visible) })),
             { label: t('menu.theme.dark'), checked: props.theme === 'dark', separator: true, onSelect: () => props.onTheme('dark') },
             { label: t('menu.theme.light'), checked: props.theme === 'light', onSelect: () => props.onTheme('light') },
-            { label: t('menu.lang.ko'), checked: props.lang === 'ko', separator: true, onSelect: () => props.onLang('ko') },
-            { label: t('menu.lang.en'), checked: props.lang === 'en', onSelect: () => props.onLang('en') },
+            ...LANGUAGES.map((l, i) => ({ label: l.name, checked: props.lang === l.id, separator: i === 0, onSelect: () => props.onLang(l.id) })),
           ]}
         />
         <Menu label={t('menu.help')} open={open === 'help'} onOpenChange={setter('help')} items={[{ label: t('menu.guide'), onSelect: props.onGuide }, { label: t('menu.wizard'), onSelect: props.onWizard }, { label: t('menu.update'), onSelect: props.onUpdate, separator: true }, { label: t('menu.log'), onSelect: props.onLog }, { label: t('menu.diag'), onSelect: props.onDiagExport }, { label: t('menu.about'), onSelect: props.onAbout }]} />

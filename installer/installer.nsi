@@ -8,6 +8,7 @@
 ;   /WAITPID=<pid>     wait for that process to exit first
 ;   /NOINTEGRATION     no registry entries, no shortcuts (isolated automated tests)
 ;   /ALLOWDOWNGRADE    allow installing an older version (never implied by /S)
+;   /VCAM              also install the virtual camera (asks for administrator approval; see vcam.nsi)
 ; Exit codes: 0 ok, 2 program is running, 3 downgrade refused, 4 unsafe folder, 5 upgrade failed and was rolled back, 6 not enough disk space.
 
 Unicode true
@@ -34,6 +35,7 @@ SetDatablockOptimize on
 !include "FileFunc.nsh"
 !include "WordFunc.nsh"
 !include "safe_rmdir.nsh"
+!include "Sections.nsh"
 !insertmacro SAFE_RMDIR_FUNC ""
 !insertmacro SAFE_RMDIR_FUNC "un."
 !insertmacro GetParameters
@@ -56,6 +58,10 @@ BrandingText "${PRODUCT_NAME} ${PRODUCT_VERSION}"
   !error "APP_MUTEX is passed by scripts/release/build-package.py"
 !endif
 !define APP_EXE "runtime\bin\64bit\broadcast-studio-desktop.exe"
+!if "${VCAM_SETUP}" == ""
+  !error "VCAM_SETUP is passed by scripts/release/build-package.py"
+!endif
+!define VCAM_KEY "SOFTWARE\${PRODUCT_NAME}\VirtualCamera"
 
 Var Updating
 Var NoIntegration
@@ -71,6 +77,8 @@ Var RbFail
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${PRODUCT_NAME}"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfUpdating
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfUpdating
+!insertmacro MUI_PAGE_COMPONENTS
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfUpdating
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckInstDir
 !insertmacro MUI_PAGE_DIRECTORY
@@ -276,6 +284,11 @@ Function WebView2Present ; -> $0 = 1/0
   ${EndIf}
 FunctionEnd
 
+; Off by default: it changes the whole PC and needs administrator approval. Declining leaves the program
+; installed without the camera. An update only asks again when a camera is installed and its DLL changed.
+Section /o "Virtual camera (administrator)" SecVcam
+SectionEnd
+
 ; ---------------------------------------------------------------- start
 
 Function .onInit
@@ -303,6 +316,11 @@ Function .onInit
   ${GetOptions} $R0 "/ALLOWDOWNGRADE" $R1
   ${IfNot} ${Errors}
     StrCpy $AllowDowngrade 1
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/VCAM" $R1
+  ${IfNot} ${Errors}
+    !insertmacro SelectSection ${SecVcam}
   ${EndIf}
   ClearErrors
   ${GetOptions} $R0 "/WAITPID=" $0
@@ -489,6 +507,32 @@ Section "Desktop shortcut" SecDesktop
   ${EndIf}
 SectionEnd
 
+Function VcamSetup ; runs after the program files are in place
+  SetRegView 64
+  ReadRegStr $1 HKLM "${VCAM_KEY}" "DllId"
+  SetRegView 32
+  StrCpy $2 0
+  ${If} ${SectionIsSelected} ${SecVcam}
+    StrCpy $2 1
+  ${EndIf}
+  ${If} $1 != ""
+  ${AndIf} $1 != "${VCAM_DLL_ID}"
+  ${AndIf} $NoIntegration == 0
+    StrCpy $2 1
+  ${EndIf}
+  ${If} $2 != 1
+    Return
+  ${EndIf}
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\vcam-setup.exe" "${VCAM_SETUP}"
+  ClearErrors
+  ExecShellWait "runas" "$PLUGINSDIR\vcam-setup.exe" '/S /APPDIR=$INSTDIR'
+  ${If} ${Errors}
+    DetailPrint "The virtual camera was not installed (administrator approval was not given)."
+    ClearErrors
+  ${EndIf}
+FunctionEnd
+
 Function .onInstFailed
   ; a failed copy: put the previous version back (fresh installs: remove what was copied)
   ${If} ${FileExists} "$INSTDIR\previous\install-manifest.txt"
@@ -513,6 +557,7 @@ Function .onInstFailed
 FunctionEnd
 
 Function .onInstSuccess
+  Call VcamSetup
   ${If} $Updating == 1
   ${AndIf} $NoRelaunch == 0
     Exec '"$INSTDIR\${APP_EXE}" --qt'
@@ -675,6 +720,20 @@ Section "Uninstall"
     SetErrorLevel 4
     Quit
   ${EndIf}
+  ; the camera goes with the installation that asked for it (an isolated copy elsewhere leaves it alone)
+  SetRegView 64
+  ReadRegStr $2 HKLM "${VCAM_KEY}" "AppDir"
+  SetRegView 32
+  ${If} $2 == $INSTDIR
+  ${AndIf} ${FileExists} "$PROGRAMFILES64\${PRODUCT_NAME} Virtual Camera\uninstall.exe"
+    ClearErrors
+    ExecShellWait "runas" "$PROGRAMFILES64\${PRODUCT_NAME} Virtual Camera\uninstall.exe" "/S"
+    ${If} ${Errors}
+      DetailPrint "The virtual camera stays: remove it in Windows Settings > Apps."
+      ClearErrors
+    ${EndIf}
+  ${EndIf}
+
   ; delete exactly the files the installer listed ("F|relative"), then empty folders ("D|relative", deepest first)
   FileOpen $4 "$INSTDIR\install-manifest.txt" r
   loop:

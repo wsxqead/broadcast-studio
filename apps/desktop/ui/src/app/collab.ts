@@ -1,3 +1,4 @@
+import { isLang, LANG_IDS, translate, type Lang } from '../i18n';
 // Co-broadcasting on the program's side (docs/45 §3.2). One controller for the window; the panel only shows it.
 //
 // Sound and picture paths:
@@ -85,8 +86,19 @@ export // A live input must not spend seconds analysing the stream: what arrives
 const LIVE_INPUT = 'fflags=nobuffer analyzeduration=300000';
 // The engine's browser source puts a page's sound this much behind its picture (measured, with and without a call).
 const BROWSER_SOUND_LAG_MS = 90;
-const SEAT_NAME = (seat: number) => `합동 게스트 ${seat}`;
-export const TALK_NAME = (seat: number) => `합동 통화 ${seat}`;
+const language = (): Lang => {
+  const lang = typeof document === 'undefined' ? 'ko' : document.documentElement.lang;
+  return isLang(lang) ? lang : 'ko';
+};
+const SEAT_NAME = (seat: number, lang = language()) => `${translate(lang, 'collab.seatName')} ${seat}`;
+export const TALK_NAME = (seat: number, lang = language()) => `${translate(lang, 'collab.talkName')} ${seat}`;
+/** A source made while another language was chosen keeps its name. */
+const sameSeat = (name: string, wanted: string, make: (seat: number, lang: Lang) => string) => {
+  const seat = Number(wanted.slice(wanted.lastIndexOf(' ') + 1));
+  return LANG_IDS.some((l) => make(seat, l) === name);
+};
+export const isSeatName = (name: string) => LANG_IDS.some((l) => name.startsWith(translate(l, 'collab.seatName')));
+export const isCollabName = (name: string) => isSeatName(name) || LANG_IDS.some((l) => name.startsWith(translate(l, 'collab.talkName')));
 /** Desktop sound carries the guests (monitoring) back to them: never sent into the call. */
 export const isDesktopSound = (sourceType: string, role: string) => sourceType === 'wasapi_output_capture' || role.startsWith('desktop');
 
@@ -441,7 +453,8 @@ export class CollabController {
 
   /** The seat's source keeps its place, size and filters from one guest to the next: only its address changes. */
   private async seatSource(name: string, type: string, settings: Record<string, unknown>): Promise<{ id: string; made: boolean }> {
-    const found = (await this.sources()).find((s) => s.name === name);
+    const make = isSeatName(name) ? SEAT_NAME : TALK_NAME;
+    const found = (await this.sources()).find((s) => sameSeat(s.name, name, make));
     if (found && found.type.startsWith(type)) {
       await this.bridge.request('source.setProperties', { sourceId: found.id, settings }, 15000);
       return { id: found.id, made: false };
@@ -487,7 +500,7 @@ export class CollabController {
     this.seats.delete(pid);
     if (!entry) return;
     const all = await this.sources().catch(() => []);
-    const blank = [SEAT_NAME(entry.seat), TALK_NAME(entry.seat)].flatMap((name) => all.filter((s) => s.name === name));
+    const blank = [SEAT_NAME, TALK_NAME].flatMap((make) => all.filter((s) => sameSeat(s.name, make(entry.seat), make)));
     // The seat stays in the scene, empty: no page to keep running and no input to keep waiting for.
     await Promise.all(
       blank.map((s) =>
@@ -532,7 +545,7 @@ export class CollabController {
     try {
       const list = await this.bridge.request<{ sceneId: string; items: SceneItem[] }>('source.list');
       const own = list.items.filter((i) => i.sourceId === this.state.settings.videoId);
-      const guests = list.items.filter((i) => i.name.startsWith('합동 게스트') || this.state.guests.some((g) => g.sourceId === i.sourceId && !own.includes(i))).sort((a, b) => a.name.localeCompare(b.name));
+      const guests = list.items.filter((i) => isSeatName(i.name) || this.state.guests.some((g) => g.sourceId === i.sourceId && !own.includes(i))).sort((a, b) => a.name.localeCompare(b.name));
       const items = [...own, ...guests].filter((i) => i.visible);
       if (!items.length) return;
       const boxes = layoutBoxes(kind, items.length, video.baseWidth, video.baseHeight);

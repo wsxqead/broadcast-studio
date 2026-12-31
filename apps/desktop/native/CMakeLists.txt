@@ -110,6 +110,7 @@ add_executable(broadcast-studio-desktop WIN32
   src/tray.cpp
   src/window_options.cpp
   src/encoder_test.cpp
+  src/bandwidth_test.cpp
   src/protocol.cpp
   src/qt_support.cpp
   src/scene_editor.cpp

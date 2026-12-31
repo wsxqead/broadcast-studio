@@ -1,6 +1,6 @@
 # OBS 33.0.3 libobs 패치(Onframe 전용)
 
-Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003·0004), `obs-browser.dll`(0005), `obs-ffmpeg.dll`(0006)에 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
+Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003·0004), `obs-browser.dll`(0005), `obs-ffmpeg.dll`(0006·0007), `vlc-video.dll`(0008)에 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
 
 ## 적용 방법
 
@@ -84,3 +84,16 @@ pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 - **함께 필요한 설정:** 입력 옵션 `fflags=nobuffer analyzeduration=300000`(`apps/desktop/ui/src/app/collab.ts`). 패치만으로는 분석 지연이 남는다.
 - **확인 시험:** `tests/harness/collab/sync.mjs`(`BS_SYNC_RECONNECTS`). 남는 지연은 송신 쪽 키프레임 간격에 따라 달라진다.
 
+### 0008-vlc-folder-override.patch — VLC 폴더 지정
+
+- **대상:** `plugins/vlc-video/vlc-video-plugin.c` (`vlc-video.dll`)
+- **내용:** 환경 변수 `ONFRAME_VLC_DIR`이 있으면 그 폴더의 `libvlc.dll`을 읽는다. 없으면 원본과 같이 레지스트리(`HKLM\SOFTWARE\VideoLAN\VLC`)를 읽는다.
+- **확인 시험:** `tests/harness/desktop/cycle5/vlc.mjs` (`BS_VLC_DIR`에 압축 해제한 공식 VLC 폴더)
+
+### 0009-encoder-restart-before-start.patch — 연결 중에 해제된 인코더
+
+- **대상:** `libobs/obs-encoder.c` (`obs.dll`)
+- **증상:** 출력 A가 (재)연결하는 동안 같은 영상·음성 인코더를 쓰던 마지막 다른 출력(다른 채널, 녹화)이 멈추면, A는 "송출 중"인데 아무것도 보내지 않고 중지도 끝나지 않는다. 프로그램 종료도 정상으로 끝나지 않는다.
+- **원인:** 출력은 연결 전에 인코더를 초기화하고 연결 뒤에 시작한다. 그 사이 인코더가 해제되면 시작 호출이 아무것도 하지 않는다.
+- **수정:** 시작할 때 해제돼 있으면 다시 초기화한다.
+- **확인 시험:** `tests/harness/desktop/wp3/reconnect-shared.mjs`(서버 응답을 늦춰 그 구간을 만든다). 패치 전 0/3, 패치 후 9/9.

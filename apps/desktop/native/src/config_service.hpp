@@ -12,6 +12,7 @@
 // translates, detail = names or text). Stream keys never appear in results,
 // events, logs or exports.
 
+#include "bandwidth_test.hpp"
 #include "engine_controller.hpp"
 #include "obs_import.hpp"
 #include "protocol.hpp"
@@ -68,6 +69,8 @@ public:
 	// Phase 6.2: OBS settings import (obs.scan / obs.preview / obs.import). Read-only on the OBS side, new items only on ours.
 	bool handle_obs(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	bool preflight(OBSDataAutoRelease &result, protocol::Error &err); // Phase 13
+	// ENV-11: where a channel sends, for the upload measurement. Only Twitch and a server of the user's own.
+	bool bandwidth_target(const std::string &stream_preset_id, BandwidthTarget &out, protocol::Error &err) const;
 
 	// Phase 5.5: browser docks of the active workspace (DockHost owns them at
 	// run time; this is their file) and the keyboard shortcuts (app settings).

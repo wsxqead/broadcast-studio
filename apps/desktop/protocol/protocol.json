@@ -214,6 +214,8 @@
     "window.fullscreen",
     "stats.get",
     "encoderTest.start",
+    "bandwidthTest.start",
+    "bandwidthTest.cancel",
     "hotkey.engineList",
     "hotkey.engineTrigger",
     "switcher.get",
@@ -253,7 +255,8 @@
     "update.state",
     "panel.window",
     "window.changed",
-    "encoderTest.result"
+    "encoderTest.result",
+    "bandwidthTest.result"
   ],
   "errorCodes": [
     "bad_request",
@@ -497,7 +500,7 @@
         "hotkeyStopSingle": "bool?"
       },
       "result": "{}",
-      "notes": "config_service.cpp:1318; language in {ko,en}, theme in {dark,light}, onboarding in {pending,later,done} (Phase 14 first-run state), guideSeen bool, recordingFolder ''=default else absolute path; all optional, none required (absent keys ignored)"
+      "notes": "config_service.cpp:1318; language in {ko,en,ja,zh-CN,zh-TW}, theme in {dark,light}, onboarding in {pending,later,done} (Phase 14 first-run state), guideSeen bool, recordingFolder ''=default else absolute path; all optional, none required (absent keys ignored)"
     },
     "workspace.get": {
       "params": {},
@@ -1779,6 +1782,18 @@
       },
       "result": "{}",
       "notes": "H.264 encoders only, one after another into the null output; refused on air; result in encoderTest.result"
+    },
+    "bandwidthTest.start": {
+      "params": {
+        "streamPresetId": "string",
+        "bitrateKbps": "int"
+      },
+      "result": "{}",
+      "notes": "sends a black picture and silence to a Twitch channel (bandwidth test mode) or a custom RTMP server; refused on air; only on the user's request; result in bandwidthTest.result {ok,targetKbps,measuredKbps?,droppedFrames?,totalFrames?,verdict?,suggestedKbps?,error?}"
+    },
+    "bandwidthTest.cancel": {
+      "params": {},
+      "result": "{}"
     }
   }
 }

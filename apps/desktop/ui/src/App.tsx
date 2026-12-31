@@ -60,7 +60,7 @@ import {
 } from './app/dockLayout';
 import { DockContext, useDockLayout, type DockContextValue } from './app/dockState';
 import { BRAND_NAME_EN, BRAND_NAME_KO } from './brand/brand';
-import { LangContext, translate, type Lang } from './i18n';
+import { LangContext, translate, type Lang, isLang, LANG_IDS } from './i18n';
 import { describeError } from './app/errors';
 import { BridgeError } from './protocol/bridge';
 import {
@@ -138,7 +138,7 @@ function stored<T extends string>(key: string, fallback: T, allowed: readonly T[
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useState<Theme>(() => stored('ui.theme', 'dark', ['dark', 'light'] as const));
-  const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', ['ko', 'en'] as const));
+  const [lang, setLang] = useState<Lang>(() => stored('ui.lang', 'ko', LANG_IDS));
   const [dialog, setDialog] = useState<'settings' | 'about' | 'config' | 'docks' | 'hotkeys' | 'instances' | 'scripts' | 'missing' | 'remote' | 'plugins' | 'switcher' | 'vcam' | 'screenshot' | 'projector' | 'custom' | 'log' | 'diag' | 'obsImport' | 'update' | 'channelAdd' | 'preflight' | 'recordings' | 'welcome' | 'wizard' | null>(null);
   const [takenAtStart, setTakenAtStart] = useState(0);
   // Phase 14: first-run state (host onboarding), the feature guide and the wizard's channel defaults.
@@ -207,7 +207,7 @@ export function App() {
     if (!WINDOW_PANEL) return undefined;
     const on = (e: StorageEvent) => {
       if (e.key === 'ui.theme' && (e.newValue === 'dark' || e.newValue === 'light')) setTheme(e.newValue);
-      if (e.key === 'ui.lang' && (e.newValue === 'ko' || e.newValue === 'en')) setLang(e.newValue);
+      if (e.key === 'ui.lang' && isLang(e.newValue)) setLang(e.newValue);
       if (e.key === APPEARANCE_KEY) applyAppearance(storedAppearance());
     };
     window.addEventListener('storage', on);
@@ -284,7 +284,7 @@ export function App() {
       bridge.request<ConfigSnapshot>('config.list').then((config) => dispatch({ type: 'config', config })),
       bridge.request<AppSettings>('settings.get').then((s) => {
         if (s.theme === 'dark' || s.theme === 'light') setTheme(s.theme);
-        if (s.language === 'ko' || s.language === 'en') setLang(s.language);
+        if (isLang(s.language)) setLang(s.language);
         saveAppearance(cleanAppearance(s));
         settingsLoaded.current = true;
         guideSeen.current = !!s.guideSeen;

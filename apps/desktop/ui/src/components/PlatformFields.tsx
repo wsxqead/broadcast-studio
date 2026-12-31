@@ -1,7 +1,7 @@
 import { PlatformMark } from './PlatformMark';
 import { useEffect, useState } from 'react';
 import { useApp } from '../app/context';
-import { useT, type MessageKey } from '../i18n';
+import { useT, type MessageKey, platformText } from '../i18n';
 import type { PlatformInfo, PresetFinding } from '../protocol/types';
 import { Badge } from './ui/Badge';
 
@@ -43,7 +43,7 @@ export function PlatformSelect({ adapter, onChange }: { adapter: string; onChang
           {platforms.length === 0 && <option value={adapter}>{adapter}</option>}
           {platforms.map((p) => (
             <option key={p.id} value={p.id}>
-              {p.name}
+              {platformText(t, 'name', p.id, p.name)}
               {p.verified ? '' : ` (${t('platform.unverified')})`}
             </option>
           ))}
@@ -52,7 +52,7 @@ export function PlatformSelect({ adapter, onChange }: { adapter: string; onChang
       {cur && (
         <div className="small muted platform-note" data-testid="platform-note">
           {cur.verified ? <Badge tone="ok">{t('platform.verified', { d: cur.checked })}</Badge> : <Badge tone="warn">{t('platform.unverified')}</Badge>}{' '}
-          {cur.note}
+          {platformText(t, 'note', cur.id, cur.note)}
           {cur.source && <div className="mono">{cur.source}</div>}
         </div>
       )}

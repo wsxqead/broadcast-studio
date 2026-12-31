@@ -67,6 +67,9 @@ const growing = async (t) => {
 
 const servers = {};
 let app;
+// The stall below must be shorter than the server's read limit (10 s), or the server drops the stalled target
+// before it is looked at. A loaded machine stretched the steps past that: the test servers wait longer.
+process.env.MTX_READTIMEOUT = '60s';
 try {
   servers.B = startServer(1);
   servers.C = startServer(2);
@@ -148,6 +151,8 @@ try {
   for (const t of ['B', 'C']) await app.req('output.stop', { id: id[t] });
   await app.req('recording.stop');
   for (const t of ['B', 'C']) await waitState(t, 'Idle', 30);
+  // Measured only while A really sends: during a reconnect its encoder is released and the figure reads low.
+  check('A sends before the reconnects', (await waitState('A', 'Streaming', 60)).ok && (await growing('A')));
   const vramNow = () => sample(app.pid).host.gpuMb;
   const beforeCuts = vramNow();
   for (let i = 0; i < 5; i++) {

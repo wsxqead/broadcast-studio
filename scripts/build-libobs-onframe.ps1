@@ -1,4 +1,4 @@
-# Builds Onframe's libobs (obs.dll), obs-outputs.dll, obs-browser.dll and obs-ffmpeg.dll: the pinned OBS source plus patches\obs-<version>\*.patch.
+# Builds Onframe's libobs (obs.dll), obs-outputs.dll, obs-browser.dll, obs-ffmpeg.dll and vlc-video.dll: the pinned OBS source plus patches\obs-<version>\*.patch.
 # The OBS source and its build folder are only read. The patched copy and its build live next to them with the
 # suffix "-onframe". An installed OBS is never touched. See patches\obs-33.0.3\README.md.
 # Paths come from tests/harness/local.env.ps1 (BS_OBS_RUNDIR) and the OBS build's CMakeCache.txt.
@@ -30,8 +30,8 @@ $options = @($cache.Keys | Where-Object { $_ -match '^(ENABLE_|CMAKE_PREFIX_PATH
 $cmake = if ($env:BS_CMAKE) { $env:BS_CMAKE } else { $cache['CMAKE_COMMAND'] }
 & $cmake -S $o.PatchedSource -B $o.PatchedBuild -G $cache['CMAKE_GENERATOR'] -A $cache['CMAKE_GENERATOR_PLATFORM'] -T $cache['CMAKE_GENERATOR_TOOLSET'] @options
 if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
-& $cmake --build $o.PatchedBuild --config RelWithDebInfo --target libobs obs-outputs obs-browser obs-ffmpeg --parallel 4
+& $cmake --build $o.PatchedBuild --config RelWithDebInfo --target libobs obs-outputs obs-browser obs-ffmpeg vlc-video --parallel 4
 if ($LASTEXITCODE -ne 0) { throw 'patched build failed' }
-foreach ($dll in $o.Dll, $o.OutputsDll, $o.BrowserDll, $o.FfmpegDll) { if (-not (Test-Path $dll)) { throw "not built: $dll" } }
+foreach ($dll in $o.Dll, $o.OutputsDll, $o.BrowserDll, $o.FfmpegDll, $o.VlcDll) { if (-not (Test-Path $dll)) { throw "not built: $dll" } }
 Set-Content -Path $o.Stamp -Value $o.PatchHash -Encoding ascii
-"Onframe libobs: $($o.Dll), obs-outputs.dll, obs-browser.dll, obs-ffmpeg.dll (patches $($o.Patches.Count), $($o.PatchHash.Substring(0, 16)))"
+"Onframe libobs: $($o.Dll), obs-outputs.dll, obs-browser.dll, obs-ffmpeg.dll, vlc-video.dll (patches $($o.Patches.Count), $($o.PatchHash.Substring(0, 16)))"

@@ -6,7 +6,7 @@ import { useApp } from '../app/context';
 import { PRODUCT_VERSION } from '../app/product';
 import { BrandMark } from '../brand/BrandMark';
 import { BRAND_NAME_EN, BRAND_NAME_KO } from '../brand/brand';
-import { useT, type Lang, type MessageKey } from '../i18n';
+import { useT, type Lang, type MessageKey, LANGUAGES } from '../i18n';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { Checkbox, Field, Select } from './ui/Field';
@@ -71,8 +71,11 @@ export function SettingsDialog({
             <Field label={t('settings.language')}>
               {(p) => (
                 <Select {...p} value={lang} onChange={(e) => onLang(e.target.value as Lang)}>
-                  <option value="ko">{t('menu.lang.ko')}</option>
-                  <option value="en">{t('menu.lang.en')}</option>
+                  {LANGUAGES.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
                 </Select>
               )}
             </Field>

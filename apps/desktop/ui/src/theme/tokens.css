@@ -183,3 +183,17 @@
   --label-purple: #8e4ec6;
   --label-gray: #8b8d98;
 }
+
+/* Chinese and Japanese share code points with different glyphs: the font follows the document's language. */
+:root:lang(ja) {
+  --font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', 'Meiryo', system-ui, sans-serif;
+  --font-family-display: 'Segoe UI Variable Display', 'Segoe UI', 'Yu Gothic UI', 'Meiryo', system-ui, sans-serif;
+}
+:root:lang(zh-CN) {
+  --font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --font-family-display: 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
+}
+:root:lang(zh-TW) {
+  --font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft JhengHei UI', system-ui, sans-serif;
+  --font-family-display: 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft JhengHei UI', system-ui, sans-serif;
+}

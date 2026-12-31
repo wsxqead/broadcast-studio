@@ -1,3 +1,4 @@
+#include "host_text.hpp"
 #include "encoder_options.hpp"
 #include "config_service.hpp"
 
@@ -580,7 +581,7 @@ void ConfigService::create_dev_template()
 	if (store_.all("workspace").empty()) {
 		const std::string ws_id = SettingsStore::new_id();
 		OBSDataAutoRelease ws = new_document("workspace");
-		obs_data_set_string(ws, "name", "기본");
+		obs_data_set_string(ws, "name", host_text::get(str(store_.app(), "language"), "seed.default").c_str());
 		store_.save("workspace", ws_id, ws, err);
 		obs_data_set_string(app, "lastWorkspaceId", ws_id.c_str());
 	}
@@ -596,26 +597,26 @@ void ConfigService::create_user_template(bool first_run)
 	const std::string sc_id = SettingsStore::new_id();
 	{
 		OBSDataAutoRelease sc = new_document("sceneCollection");
-		obs_data_set_string(sc, "name", "내 장면");
+		obs_data_set_string(sc, "name", host_text::get(str(store_.app(), "language"), "seed.myScene").c_str());
 		obs_data_set_string(sc, "template", "user");
 		store_.save("sceneCollection", sc_id, sc, err);
 	}
 	const std::string rec_id = SettingsStore::new_id();
 	{
 		OBSDataAutoRelease r = new_document("recordingPreset");
-		obs_data_set_string(r, "name", "기본 녹화");
+		obs_data_set_string(r, "name", host_text::get(str(store_.app(), "language"), "seed.defaultRecording").c_str());
 		store_.save("recordingPreset", rec_id, r, err);
 	}
 	const std::string audio_id = SettingsStore::new_id();
 	{
 		OBSDataAutoRelease a = new_document("audioPreset");
-		obs_data_set_string(a, "name", "기본 오디오");
+		obs_data_set_string(a, "name", host_text::get(str(store_.app(), "language"), "seed.defaultAudio").c_str());
 		store_.save("audioPreset", audio_id, a, err);
 	}
 	const std::string profile_id = SettingsStore::new_id();
 	{
 		OBSDataAutoRelease p = new_document("profile");
-		obs_data_set_string(p, "name", "내 방송");
+		obs_data_set_string(p, "name", host_text::get(str(store_.app(), "language"), "seed.myProfile").c_str());
 		obs_data_set_string(p, "sceneCollectionId", sc_id.c_str());
 		obs_data_set_string(p, "recordingPresetId", rec_id.c_str());
 		obs_data_set_string(p, "audioPresetId", audio_id.c_str());
@@ -629,7 +630,7 @@ void ConfigService::create_user_template(bool first_run)
 	if (store_.all("workspace").empty()) {
 		const std::string ws_id = SettingsStore::new_id();
 		OBSDataAutoRelease ws = new_document("workspace");
-		obs_data_set_string(ws, "name", "기본");
+		obs_data_set_string(ws, "name", host_text::get(str(store_.app(), "language"), "seed.default").c_str());
 		store_.save("workspace", ws_id, ws, err);
 		obs_data_set_string(app, "lastWorkspaceId", ws_id.c_str());
 	}
@@ -642,7 +643,7 @@ obs_data_t *ConfigService::new_document(const std::string &kind) const
 	obs_data_t *d = obs_data_create();
 	obs_data_set_string(d, "createdAt", SettingsStore::now_iso().c_str());
 	if (kind == "profile") {
-		obs_data_set_string(d, "name", "새 프로필");
+		obs_data_set_string(d, "name", host_text::get(str(store_.app(), "language"), "seed.profile").c_str());
 		OBSDataAutoRelease v = obs_data_create();
 		obs_data_set_int(v, "baseWidth", 1920);
 		obs_data_set_int(v, "baseHeight", 1080);
@@ -661,7 +662,7 @@ obs_data_t *ConfigService::new_document(const std::string &kind) const
 			obs_data_set_string(d, key, ref.c_str());
 		}
 	} else if (kind == "streamPreset") {
-		obs_data_set_string(d, "name", "새 송출 대상");
+		obs_data_set_string(d, "name", host_text::get(str(store_.app(), "language"), "seed.streamPreset").c_str());
 		OBSDataAutoRelease svc = obs_data_create();
 		obs_data_set_string(svc, "adapter", "custom-rtmp");
 		OBSDataAutoRelease ss = obs_data_create();
@@ -675,7 +676,7 @@ obs_data_t *ConfigService::new_document(const std::string &kind) const
 		obs_data_set_int(rc, "maxRetries", 25);
 		obs_data_set_obj(d, "reconnect", rc);
 	} else if (kind == "recordingPreset") {
-		obs_data_set_string(d, "name", "새 녹화 설정");
+		obs_data_set_string(d, "name", host_text::get(str(store_.app(), "language"), "seed.recordingPreset").c_str());
 		// MKV: a recording cut off by a crash or power loss stays playable up
 		// to the last written data (Phase 5.4, D-58). MP4/MOV remain selectable.
 		obs_data_set_string(d, "container", "mkv");
@@ -694,26 +695,26 @@ obs_data_t *ConfigService::new_document(const std::string &kind) const
 		obs_data_array_push_back(tracks, t1);
 		obs_data_set_array(a, "tracks", tracks);
 	} else if (kind == "audioPreset") {
-		obs_data_set_string(d, "name", "새 오디오 설정");
+		obs_data_set_string(d, "name", host_text::get(str(store_.app(), "language"), "seed.audioPreset").c_str());
 		obs_data_set_int(d, "sampleRate", 48000);
 		// Nothing is captured until the user picks a device (privacy).
 		obs_data_set_string(d, "desktopDevice", "disabled");
 		obs_data_set_string(d, "micDevice", "disabled");
 		obs_data_set_string(d, "monitoringDevice", "default");
 	} else if (kind == "sceneCollection") {
-		obs_data_set_string(d, "name", "새 장면 컬렉션");
+		obs_data_set_string(d, "name", host_text::get(str(store_.app(), "language"), "seed.sceneCollection").c_str());
 		OBSDataArrayAutoRelease src = obs_data_array_create();
 		OBSDataAutoRelease bg = color_settings(0xFF202428);
-		set_source(src, "bg", "배경", "color_source_v3", bg);
+		set_source(src, "bg", host_text::get(str(store_.app(), "language"), "seed.background").c_str(), "color_source_v3", bg);
 		obs_data_set_array(d, "sources", src);
 		OBSDataArrayAutoRelease scenes = obs_data_array_create();
 		OBSDataArrayAutoRelease items = obs_data_array_create();
 		add_item(items, "bg");
-		add_scene(scenes, "scene-1", "장면 1", items);
+		add_scene(scenes, "scene-1", host_text::get(str(store_.app(), "language"), "seed.scene1").c_str(), items);
 		obs_data_set_array(d, "scenes", scenes);
 		obs_data_set_string(d, "currentSceneId", "scene-1");
 	} else if (kind == "workspace") {
-		obs_data_set_string(d, "name", "새 작업 공간");
+		obs_data_set_string(d, "name", host_text::get(str(store_.app(), "language"), "seed.workspace").c_str());
 		obs_data_set_bool(d, "previewEnabled", true);
 	}
 	return d;
@@ -954,6 +955,30 @@ Destination ConfigService::stream_destination(obs_data_t *preset, bool enabled, 
 		blocked = "codec|" + d.name;
 	host_log::add_secret(d.key);
 	return d;
+}
+
+bool ConfigService::bandwidth_target(const std::string &stream_preset_id, BandwidthTarget &out, protocol::Error &err) const
+{
+	obs_data_t *preset = store_.get("streamPreset", stream_preset_id);
+	if (!preset) {
+		err = {"not_found", "not_found|channel"};
+		return false;
+	}
+	std::string blocked;
+	const Destination d = stream_destination(preset, true, blocked);
+	OBSDataAutoRelease to = obs_data_get_obj(preset, "service");
+	const std::string adapter = str(to, "adapter");
+	const bool own = adapter.empty() || adapter == "custom-rtmp";
+	if ((!own && adapter != "twitch") || platform_adapters::protocol_of(d.server) != "rtmp") {
+		err = {"rejected", "bw_unsupported|" + d.name};
+		return false;
+	}
+	if (blocked.rfind("no_key|", 0) == 0 || blocked.rfind("no_server|", 0) == 0) {
+		err = {"rejected", blocked};
+		return false;
+	}
+	out = {d.server, d.key, d.auth_user, d.auth_password, d.ip_family, d.bind_ip, adapter == "twitch"};
+	return true;
 }
 
 Destination ConfigService::recording_destination(obs_data_t *preset) const
@@ -2171,7 +2196,7 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 	}
 	if (c == "settings.set") {
 		OBSDataAutoRelease app = deep_copy(store_.app());
-		if (!str_one_of(p, app, "language", {"ko", "en"}, err) || !str_one_of(p, app, "theme", {"dark", "light"}, err) ||
+		if (!str_one_of(p, app, "language", {"ko", "en", "ja", "zh-CN", "zh-TW"}, err) || !str_one_of(p, app, "theme", {"dark", "light"}, err) ||
 		    !str_one_of(p, app, "onboarding", {"pending", "later", "done"}, err))
 			return false;
 		bool_field(p, app, "guideSeen");
@@ -2289,7 +2314,7 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 		OBSDataAutoRelease fresh = base ? nullptr : new_document("workspace");
 		if (!base) {
 			id = SettingsStore::new_id();
-			obs_data_set_string(fresh, "name", "기본");
+			obs_data_set_string(fresh, "name", host_text::get(str(store_.app(), "language"), "seed.default").c_str());
 		}
 		OBSDataAutoRelease out = obs_data_create();
 		if (!sanitize("workspace", p, base ? base : fresh.Get(), out, err) || !save("workspace", id, out, err))
@@ -2396,7 +2421,7 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 	if (c == "config.create" || c == "config.duplicate") {
 		OBSDataAutoRelease base = c == "config.create" ? new_document(kind) : deep_copy(doc);
 		if (c == "config.duplicate") {
-			obs_data_set_string(base, "name", (str(doc, "name") + " 복사본").c_str());
+			obs_data_set_string(base, "name", (str(doc, "name") + host_text::get(str(store_.app(), "language"), "seed.copySuffix")).c_str());
 			obs_data_erase(base, "template");
 			obs_data_set_string(base, "createdAt", SettingsStore::now_iso().c_str());
 		}
@@ -2795,14 +2820,14 @@ namespace {
 
 // A scene collection taken from a file: a browser source gets no control of the program (streaming, scenes)
 // and no address of another computer stays. Done on the parsed document, however it was written.
-OBSData imported_collection(obs_data_t *from)
+OBSData imported_collection(obs_data_t *from, const std::string &lang)
 {
 	OBSDataAutoRelease copy = deep_copy(from);
 	limit_page_control(copy);
 	if (const int removed = strip_remote_paths(copy))
 		host_log::info("config: import removed %d address(es) of other computers", removed);
 	if (!valid_name(str(copy, "name")))
-		obs_data_set_string(copy, "name", "가져온 장면 컬렉션");
+		obs_data_set_string(copy, "name", host_text::get(lang, "seed.importedCollection").c_str());
 	obs_data_erase(copy, "id");
 	obs_data_erase(copy, "template");
 	return OBSData(copy.Get());
@@ -2862,7 +2887,7 @@ bool ConfigService::import_file(const fs::path &file, std::string &new_id, bool 
 			error = "import_invalid|sceneCollection";
 			return false;
 		}
-		OBSDataAutoRelease out = imported_collection(one);
+		OBSDataAutoRelease out = imported_collection(one, str(store_.app(), "language"));
 		obs_data_set_string(out, "name", unique_name("sceneCollection", str(out, "name")).c_str());
 		new_id = SettingsStore::new_id();
 		protocol::Error e;
@@ -2889,7 +2914,7 @@ bool ConfigService::import_file(const fs::path &file, std::string &new_id, bool 
 			protocol::Error e;
 			// Scene collections are copied as they are (sources/scenes are data the engine validates when loading).
 			if (std::string(kind) == "sceneCollection") {
-				OBSDataAutoRelease copy = imported_collection(d);
+				OBSDataAutoRelease copy = imported_collection(d, str(store_.app(), "language"));
 				obs_data_apply(out, copy);
 			} else if (std::string(kind) == "recordingPreset") {
 				// The shared stream preset is in this bundle (new id) or not at all
@@ -2920,7 +2945,7 @@ bool ConfigService::import_file(const fs::path &file, std::string &new_id, bool 
 	}
 	OBSDataAutoRelease pin = obs_data_array_item(profiles, 0);
 	OBSDataAutoRelease pdoc = obs_data_create();
-	obs_data_set_string(pdoc, "name", unique_name("profile", valid_name(str(pin, "name")) ? str(pin, "name") : "가져온 프로필").c_str());
+	obs_data_set_string(pdoc, "name", unique_name("profile", valid_name(str(pin, "name")) ? str(pin, "name") : host_text::get(str(store_.app(), "language"), "seed.importedProfile")).c_str());
 	OBSDataAutoRelease pv = obs_data_get_obj(pin, "video");
 	if (pv)
 		obs_data_set_obj(pdoc, "video", pv);
@@ -3134,7 +3159,7 @@ bool ConfigService::handle_obs(const protocol::Request &req, OBSDataAutoRelease 
 		obs_data_apply(out, copy);
 		std::string name = trim(str(out, "name"));
 		if (!valid_name(name))
-			name = "OBS 장면 컬렉션";
+			name = "OBS " + host_text::get(str(store_.app(), "language"), "seed.importedCollection");
 		obs_data_set_string(out, "name", unique_name("sceneCollection", name).c_str());
 		obs_data_erase(out, "template");
 		collection_id = SettingsStore::new_id();
@@ -3189,7 +3214,7 @@ bool ConfigService::handle_obs(const protocol::Request &req, OBSDataAutoRelease 
 	OBSDataAutoRelease pdoc;
 	if (can_profile) {
 		pdoc = new_document("profile");
-		obs_data_set_string(pdoc, "name", unique_name("profile", valid_name(r.profile_name) ? "OBS: " + r.profile_name : "OBS 프로필").c_str());
+		obs_data_set_string(pdoc, "name", unique_name("profile", valid_name(r.profile_name) ? "OBS: " + r.profile_name : "OBS " + host_text::get(str(store_.app(), "language"), "seed.importedProfile")).c_str());
 		obs_data_set_obj(pdoc, "video", r.video);
 		// Without an imported collection the profile keeps pointing at the current one (nothing is replaced).
 		if (!collection_id.empty())

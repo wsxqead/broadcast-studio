@@ -184,10 +184,15 @@ def main():
     run("wp3-pause-divided", ["node", f"{H}\\wp3\\pause-divided.mjs", f"{run_dir}/wp3-pause-divided"])
     run("wp3-noise", ["node", f"{H}\\wp3\\noise.mjs", f"{run_dir}/wp3-noise", "--runs", "2"])
     run("wp3-netfault", ["node", f"{H}\\wp3\\netfault.mjs", f"{run_dir}/wp3-netfault"])
+    run("wp3-reconnect-shared", ["node", f"{H}\\wp3\\reconnect-shared.mjs", f"{run_dir}/wp3-reconnect-shared", "4"])
     for name in ("secrets", "imports", "redirect"):
         run(f"wp4-{name}", ["node", f"{H}\\wp4\\{name}.mjs", f"{run_dir}/wp4-{name}"])
     for name in ("features-a", "features-b", "features-ui"):
         run(f"cycle5-{name}", ["node", f"{H}\\cycle5\\{name}.mjs", f"{run_dir}/cycle5-{name}"])
+    run("cycle5-bandwidth", ["node", f"{H}\\cycle5\\bandwidth.mjs", f"{run_dir}/cycle5-bandwidth"])
+    run("cycle5-i18n", ["node", f"{H}\\cycle5\\i18n.mjs", f"{run_dir}/cycle5-i18n"])
+    if os.environ.get("BS_VLC_DIR"):  # an unpacked official VLC package
+        run("cycle5-vlc", ["node", f"{H}\\cycle5\\vlc.mjs", f"{run_dir}/cycle5-vlc"])
     if os.environ.get("BS_OBS_BUILD"):
         run("wp1-multi", ["node", f"{H}\\wp1\\multi.mjs", f"{run_dir}/wp1-multi",
                           os.environ["BS_OBS_BUILD"] + "/rundir/RelWithDebInfo"])

@@ -16,7 +16,7 @@ import {
   type Shape,
 } from '../app/onboarding';
 import { orientation } from '../app/resolution';
-import { useLang, useT, type MessageKey } from '../i18n';
+import { useLang, useT, type MessageKey, platformText } from '../i18n';
 import type { AudioDevices, AudioPresetDoc, ProfileDoc, SourceType, VideoEncoderKind } from '../protocol/types';
 import { broadcastSummary } from '../state/store';
 import { PlatformMark } from './PlatformMark';
@@ -24,6 +24,7 @@ import { usePlatforms } from './PlatformFields';
 import { deviceOptions } from './AudioDeviceSettings';
 import { effectiveFps, formatFps } from '../app/videoFormat';
 import { FpsField, ResolutionFields } from './VideoSettings';
+import { BandwidthTrial } from './BandwidthTrial';
 import { EncoderTrial } from './EncoderTrial';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
@@ -189,7 +190,7 @@ export function SetupWizard({
               </button>
               {platforms.map((p) => (
                 <button key={p.id} type="button" role="radio" aria-checked={platformId === p.id} className={`wiz__chip${platformId === p.id ? ' is-on' : ''}`} data-testid={`wiz-platform-${p.id}`} onClick={() => setPlatformId(p.id)}>
-                  <PlatformMark adapter={p.id} size="sm" /> {p.name}
+                  <PlatformMark adapter={p.id} size="sm" /> {platformText(t, 'name', p.id, p.name)}
                 </button>
               ))}
             </div>
@@ -296,6 +297,7 @@ export function SetupWizard({
             ))}
             {platform && !platform.verified && <p className="small muted">{t('p14.q.unverified', { name: platform.name })}</p>}
             <p className="small muted">{t('p14.q.note')}</p>
+            <BandwidthTrial bitrateKbps={kbps} live={live} onUse={(v) => setBitrate(v)} />
           </>
         );
       case 'audio':

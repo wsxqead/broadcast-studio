@@ -231,6 +231,8 @@ export const COMMANDS = [
   'window.fullscreen',
   'stats.get',
   'encoderTest.start',
+  'bandwidthTest.start',
+  'bandwidthTest.cancel',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -266,6 +268,7 @@ export const EVENTS = [
   'panel.window',
   'window.changed',
   'encoderTest.result',
+  'bandwidthTest.result',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
@@ -806,6 +809,7 @@ export interface EventPayloads {
   'panel.window': { panel: string; state: 'opened' | 'moved' | 'closed'; x: number; y: number; width: number; height: number };
   'window.changed': WindowState;
   'encoderTest.result': EncoderTestResult;
+  'bandwidthTest.result': BandwidthTestResult;
 }
 
 // ---- envelopes ----
@@ -1026,6 +1030,17 @@ export interface WindowState {
   hideFromCapture: boolean;
   captureExclusionSupported: boolean;
 }
+export interface BandwidthTestResult {
+  ok: boolean;
+  targetKbps: number;
+  measuredKbps?: number;
+  droppedFrames?: number;
+  totalFrames?: number;
+  verdict?: 'ok' | 'limited' | 'unclear';
+  suggestedKbps?: number;
+  error?: 'connect' | 'lost' | 'aborted';
+}
+
 export interface EncoderTestResult {
   aborted?: boolean;
   width: number;

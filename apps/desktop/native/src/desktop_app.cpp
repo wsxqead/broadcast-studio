@@ -1,4 +1,5 @@
 #include "desktop_app.hpp"
+#include "host_text.hpp"
 
 #include "engine_hotkeys.hpp"
 #include "diag_export.hpp"
@@ -23,6 +24,10 @@
 #include <cstring>
 #include <shellapi.h>
 #include <shobjidl.h>
+
+namespace {
+std::wstring widen(const std::string &s);
+} // namespace
 
 namespace {
 
@@ -261,7 +266,8 @@ void DesktopApp::init_engine()
 	cfg.product_version = narrow(product::kVersionW);
 	// Plugin texts (property labels, source type names) follow the UI language
 	// chosen when the program starts (libobs keeps one locale until shutdown).
-	cfg.locale = config_ && config_->language() == "en" ? "en-US" : "ko-KR";
+	const std::string lang = config_ ? config_->language() : std::string();
+	cfg.locale = lang == "en" ? "en-US" : lang == "ja" ? "ja-JP" : lang == "zh-CN" || lang == "zh-TW" ? lang : "ko-KR";
 	if (config_)
 		config_->startup_audio(cfg);
 	const auto t0 = GetTickCount64();
@@ -533,7 +539,7 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 				emit("preview.detached", d);
 			};
 			if (detached) {
-				const std::wstring title = std::wstring(product::kDisplayNameW) + L" — 미리보기 / Preview";
+				const std::wstring title = std::wstring(product::kDisplayNameW) + L" — " + widen(host_text::get(config_ ? config_->language() : "ko", "preview.windowTitle"));
 				preview_.on_window_left([this](const RECT &r) {
 					if (config_)
 						config_->set_preview_window(r);
@@ -764,6 +770,8 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		ok = true;
 	} else if (req.cmd == "encoderTest.start") {
 		ok = handle_encoder_test(req, result, err);
+	} else if (req.cmd.rfind("bandwidthTest.", 0) == 0) {
+		ok = handle_bandwidth_test(req, result, err);
 	} else if (DockHost::owns(req.cmd)) {
 		ok = docks_.handle(req, result, err, web_.rasterization_scale());
 	} else if (req.cmd == "hotkey.engineList") {
@@ -1687,6 +1695,7 @@ void DesktopApp::finish_shutdown()
 	}
 	long leaks = 0;
 	encoder_test_.abort(); // its encoders must be gone before libobs shuts down
+	bandwidth_test_.abort();
 	if (engine_) {
 		if (frontend_)
 			frontend_->closing();
@@ -1791,6 +1800,16 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 			return 0;
 		if (wparam == kTimerTick) {
 			engine_->tick_100ms();
+			if (bandwidth_test_.active()) {
+				if (shutting_down_ || !engine_->active_outputs().empty() || engine_->recording_active()) {
+					bandwidth_test_.abort();
+					OBSDataAutoRelease d = obs_data_create();
+					obs_data_set_string(d, "error", "aborted");
+					emit("bandwidthTest.result", d);
+				} else {
+					bandwidth_test_.tick();
+				}
+			}
 			if (encoder_test_.active()) {
 				// A broadcast or recording that starts meanwhile has priority over the trial.
 				if (shutting_down_ || !engine_->active_outputs().empty() || engine_->recording_active()) {
@@ -2328,6 +2347,39 @@ void DesktopApp::run_startup_request()
 		act("output.startAll");
 	if (s.virtual_camera)
 		act("virtualcam.start");
+}
+
+bool DesktopApp::handle_bandwidth_test(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
+{
+	if (req.cmd == "bandwidthTest.cancel") {
+		bandwidth_test_.abort();
+		result = obs_data_create();
+		return true;
+	}
+	if (!engine_ || !engine_->ready() || !config_) {
+		err = {"not_ready", "engine is starting"};
+		return false;
+	}
+	if (!engine_->active_outputs().empty() || engine_->recording_active() || encoder_test_.active()) {
+		err = {"rejected", "on_air|"};
+		return false;
+	}
+	std::string channel;
+	int64_t bitrate = 0;
+	if (!protocol::get_string(req.params, "streamPresetId", channel, err) ||
+	    !protocol::get_int(req.params, "bitrateKbps", bitrate, err))
+		return false;
+	BandwidthTarget target;
+	if (!config_->bandwidth_target(channel, target, err))
+		return false;
+	std::string error;
+	const auto done = [this](obs_data_t *data) { emit("bandwidthTest.result", data); };
+	if (!bandwidth_test_.start(target, static_cast<int>(bitrate), done, error)) {
+		err = {"rejected", error};
+		return false;
+	}
+	result = obs_data_create();
+	return true;
 }
 
 bool DesktopApp::handle_encoder_test(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)

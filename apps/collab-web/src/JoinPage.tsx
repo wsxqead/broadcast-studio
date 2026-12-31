@@ -1,25 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ConnectionQuality, type Track } from 'livekit-client';
 import { api, ApiError, type Mine, type Relay, type Seat } from './api';
+import { names, pick, tables, type Key, type Lang } from './i18n';
 import { useCall, type Devices, type Person } from './useCall';
 
 const SEAT = 'onframe-collab-seat';
-const MESSAGES: Record<string, string> = {
-  bad_invite: '초대 링크가 잘못됐거나 만료됐습니다. 방장에게 새 링크를 받아 주세요.',
-  lobby_full: '대기 인원이 많습니다. 잠시 뒤에 다시 시도해 주세요.',
-  too_many_requests: '요청이 너무 많습니다. 잠시 뒤에 다시 시도해 주세요.',
-  name_required: '이름을 입력해 주세요.',
-  rejected: '방장이 참가를 거절했습니다.',
-  kicked: '방에서 내보내졌습니다.',
-  closed: '합동 방송방이 종료됐습니다.',
-  gone: '방에서 나왔습니다.',
+/** Refusals of the server that have a text of their own; anything else is shown as it is. */
+const REASONS = ['bad_invite', 'lobby_full', 'too_many_requests', 'name_required', 'rejected', 'kicked', 'closed', 'gone'];
+const QUALITY: Record<ConnectionQuality, Key> = {
+  [ConnectionQuality.Excellent]: 'quality.excellent',
+  [ConnectionQuality.Good]: 'quality.good',
+  [ConnectionQuality.Poor]: 'quality.poor',
+  [ConnectionQuality.Lost]: 'quality.lost',
+  [ConnectionQuality.Unknown]: 'quality.unknown',
 };
-const QUALITY: Record<ConnectionQuality, string> = {
-  [ConnectionQuality.Excellent]: '좋음',
-  [ConnectionQuality.Good]: '보통',
-  [ConnectionQuality.Poor]: '불안정',
-  [ConnectionQuality.Lost]: '끊김',
-  [ConnectionQuality.Unknown]: '확인 중',
+const LANG = 'onframe-collab-lang';
+const LangContext = createContext<Lang>('en');
+const useT = () => {
+  const lang = useContext(LangContext);
+  return (key: Key) => tables[lang][key];
+};
+const firstLanguage = (): Lang => {
+  const chosen = localStorage.getItem(LANG);
+  return chosen && chosen in tables ? (chosen as Lang) : pick(navigator.languages);
 };
 
 const saved = (): (Seat & { external: boolean }) | null => {
@@ -44,6 +47,7 @@ function Media({ track, muted }: { track: Track; muted: boolean }) {
 }
 
 function Tile({ person }: { person: Person }) {
+  const t = useT();
   const picture = person.screen ?? person.camera;
   return (
     <figure className={person.speaking ? 'tile speaking' : 'tile'} data-identity={person.identity}>
@@ -53,33 +57,34 @@ function Tile({ person }: { person: Person }) {
       ))}
       <figcaption>
         {person.name}
-        {person.self && ' (나)'}
-        {!person.micOn && ' · 음소거'}
-        <span className={`quality q-${person.quality}`}>{QUALITY[person.quality]}</span>
+        {person.self && ` ${t('me')}`}
+        {!person.micOn && ` · ${t('muted')}`}
+        <span className={`quality q-${person.quality}`}>{t(QUALITY[person.quality])}</span>
       </figcaption>
     </figure>
   );
 }
 
 function Addresses({ relay }: { relay: Relay }) {
+  const t = useT();
   const rows: [string, string][] = [
     ['SRT', relay.srt],
     ['RTMP', relay.rtmp],
-    ['WHIP 주소', relay.whip],
-    ['WHIP 토큰', relay.whipToken],
+    [t('whipUrl'), relay.whip],
+    [t('whipToken'), relay.whipToken],
   ];
   return (
     <section className="addresses">
-      <h2>OBS 등에서 보낼 주소</h2>
-      <p>하나만 골라 쓰세요. 방송에는 그 프로그램의 영상과 소리가 나가고, 이 화면은 대화에만 씁니다.</p>
-      <p>프로그램 소리에 통화 소리가 섞이지 않게 “데스크톱 소리” 대신 프로그램별 소리 캡처를 쓰세요.</p>
-      <p>방송 프로그램의 키프레임 간격은 1초로 맞추세요. 간격이 길면 방송에서 그만큼 늦게 나옵니다.</p>
+      <h2>{t('send.title')}</h2>
+      <p>{t('send.one')}</p>
+      <p>{t('send.audio')}</p>
+      <p>{t('send.keyframe')}</p>
       {rows.map(([name, value]) => (
         <label key={name}>
           {name}
           <span className="row">
             <input readOnly value={value} onFocus={(e) => e.target.select()} />
-            <button onClick={() => void navigator.clipboard.writeText(value)}>복사</button>
+            <button onClick={() => void navigator.clipboard.writeText(value)}>{t('copy')}</button>
           </span>
         </label>
       ))}
@@ -89,6 +94,7 @@ function Addresses({ relay }: { relay: Relay }) {
 
 function Call(props: { mine: Mine; devices: Devices; external: boolean; onLeave: () => void }) {
   const { mine, devices, external, onLeave } = props;
+  const t = useT();
   const [first] = useState({ url: mine.url!, token: mine.token! }); // a later token of the same seat must not reconnect
   const call = useCall({ ...first, seats: mine.seats ?? 4, talkOnly: external, devices });
   const canShare = !!navigator.mediaDevices?.getDisplayMedia;
@@ -96,7 +102,7 @@ function Call(props: { mine: Mine; devices: Devices; external: boolean; onLeave:
     <main className="call" onClick={call.startAudio}>
       <header>
         <h1>{mine.roomName}</h1>
-        <span data-testid="state">{call.state === 'connected' ? '연결됨' : call.state === 'reconnecting' ? '다시 연결하는 중' : call.state === 'connecting' ? '연결하는 중' : '끊김'}</span>
+        <span data-testid="state">{t(call.state === 'connected' ? 'state.connected' : call.state === 'reconnecting' ? 'state.reconnecting' : call.state === 'connecting' ? 'state.connecting' : 'state.disconnected')}</span>
       </header>
       {call.error && <p className="error">{call.error}</p>}
       <div className="tiles">
@@ -105,23 +111,23 @@ function Call(props: { mine: Mine; devices: Devices; external: boolean; onLeave:
         ))}
       </div>
       {external && mine.relay && <Addresses relay={mine.relay} />}
-      {external && mine.relayOff && <p className="error">지금은 외부 프로그램 영상을 받을 수 없습니다(중계 서버 꺼짐). 방장에게 알려 주세요.</p>}
+      {external && mine.relayOff && <p className="error">{t('relayOff')}</p>}
       <nav>
         <button aria-pressed={call.media.mic} onClick={() => void call.toggle('mic')}>
-          {call.media.mic ? '마이크 끄기' : '마이크 켜기'}
+          {t(call.media.mic ? 'mic.off' : 'mic.on')}
         </button>
         {!external && (
           <button aria-pressed={call.media.camera} onClick={() => void call.toggle('camera')}>
-            {call.media.camera ? '카메라 끄기' : '카메라 켜기'}
+            {t(call.media.camera ? 'camera.off' : 'camera.on')}
           </button>
         )}
         {!external && canShare && (
           <button aria-pressed={call.media.screen} onClick={() => void call.toggle('screen')}>
-            {call.media.screen ? '화면 공유 끄기' : '화면 공유'}
+            {t(call.media.screen ? 'screen.off' : 'screen.on')}
           </button>
         )}
         <button className="leave" onClick={onLeave}>
-          나가기
+          {t('leave')}
         </button>
       </nav>
     </main>
@@ -129,6 +135,26 @@ function Call(props: { mine: Mine; devices: Devices; external: boolean; onLeave:
 }
 
 export function JoinPage() {
+  const [lang, setLang] = useState<Lang>(firstLanguage);
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.title = tables[lang].title;
+  }, [lang]);
+  return (
+    <LangContext.Provider value={lang}>
+      <Room
+        lang={lang}
+        onLang={(next) => {
+          localStorage.setItem(LANG, next);
+          setLang(next);
+        }}
+      />
+    </LangContext.Provider>
+  );
+}
+
+function Room({ lang, onLang }: { lang: Lang; onLang: (next: Lang) => void }) {
+  const t = useT();
   const code = location.hash.slice(1);
   const [seat, setSeat] = useState(saved);
   const [mine, setMine] = useState<Mine | null>(null);
@@ -145,7 +171,7 @@ export function JoinPage() {
     sessionStorage.removeItem(SEAT);
     setSeat(null);
     setMine(null);
-    setError(MESSAGES[why] ?? why);
+    setError(why);
   }, []);
 
   // Device names appear only after permission, so the preview is what asks for it.
@@ -160,7 +186,7 @@ export function JoinPage() {
           video: external ? false : devices.camera ? { deviceId: devices.camera } : { facingMode: 'user' },
         });
       } catch {
-        setError('카메라·마이크를 쓸 수 없습니다. 브라우저의 권한 설정을 확인해 주세요.');
+        setError('noDevices');
       }
       if (gone) stream?.getTracks().forEach((t) => t.stop());
       else {
@@ -214,7 +240,7 @@ export function JoinPage() {
       setSeat(value);
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
-      setError(MESSAGES[why] ?? why);
+      setError(why);
     }
   };
   const leave = () => {
@@ -227,19 +253,19 @@ export function JoinPage() {
     return (
       <main className="card">
         <h1>{seat.roomName}</h1>
-        <p data-testid="waiting">방장의 승인을 기다리는 중입니다.</p>
-        <button onClick={leave}>취소</button>
+        <p data-testid="waiting">{t('waiting')}</p>
+        <button onClick={leave}>{t('cancel')}</button>
       </main>
     );
   }
   const options = (kind: MediaDeviceKind) => list.filter((d) => d.kind === kind && d.deviceId);
   return (
     <main className="card">
-      <h1>Onframe 합동 방송</h1>
-      {!secure && <p className="error">이 주소에서는 카메라·마이크를 쓸 수 없습니다. https 주소로 접속해 주세요.</p>}
+      <h1>{t('title')}</h1>
+      {!secure && <p className="error">{t('insecure')}</p>}
       {error && (
         <p className="error" data-testid="error">
-          {error}
+          {REASONS.includes(error) || error === 'noDevices' ? t(error as Key) : error}
         </p>
       )}
       <form
@@ -249,42 +275,52 @@ export function JoinPage() {
         }}
       >
         <label>
-          이름
+          {t('name')}
           <input id="name" value={name} maxLength={40} required onChange={(e) => setName(e.target.value)} />
         </label>
         <label className="check">
           <input id="external" type="checkbox" checked={external} onChange={(e) => setExternal(e.target.checked)} />
-          OBS 등 방송 프로그램으로 영상을 보냅니다 (여기서는 통화만)
+          {t('external')}
         </label>
         {!external && <video ref={previewRef} autoPlay playsInline muted className="preview" />}
         {!external && (
           <label>
-            카메라
+            {t('camera')}
             <select value={devices.camera} onChange={(e) => setDevices({ ...devices, camera: e.target.value })}>
-              <option value="">기본</option>
+              <option value="">{t('default')}</option>
               {options('videoinput').map((d) => (
                 <option key={d.deviceId} value={d.deviceId}>
-                  {d.label || '카메라'}
+                  {d.label || t('camera')}
                 </option>
               ))}
             </select>
           </label>
         )}
         <label>
-          마이크
+          {t('mic')}
           <select value={devices.microphone} onChange={(e) => setDevices({ ...devices, microphone: e.target.value })}>
-            <option value="">기본</option>
+            <option value="">{t('default')}</option>
             {options('audioinput').map((d) => (
               <option key={d.deviceId} value={d.deviceId}>
-                {d.label || '마이크'}
+                {d.label || t('mic')}
               </option>
             ))}
           </select>
         </label>
         <button type="submit" disabled={!code || !secure}>
-          참가 요청
+          {t('join')}
         </button>
       </form>
+      <label>
+        {t('language')}
+        <select data-testid="language" value={lang} onChange={(e) => onLang(e.target.value as Lang)}>
+          {Object.entries(names).map(([id, name]) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
     </main>
   );
 }
