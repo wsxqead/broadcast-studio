@@ -1249,6 +1249,8 @@ export const en: Messages = {
   'account.youtube.saved': 'The title was changed.',
   'account.youtube.disconnect': 'Disconnect',
   'account.youtube.forget': 'Remove client',
+  'notice.flextvPrepare': 'The FLEXTV channel could not be prepared. Streaming starts anyway, but the channel may not show it. Check the broadcast on FLEXTV. ({d})',
+  'reason.account_flextv_start_cancelled': 'Stopped while the channel was being prepared; streaming was not started.',
   'reason.account_flextv_off': 'This build has no FLEXTV link.',
   'reason.account_flextv_no_key': 'No stream key. Check the broadcast settings on FLEXTV first.',
   'reason.account_no_client': 'Save an OAuth client first.',

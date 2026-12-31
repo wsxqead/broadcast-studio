@@ -1249,6 +1249,8 @@ export const ko = {
   'account.youtube.saved': '제목을 바꿨습니다.',
   'account.youtube.disconnect': '연결 해제',
   'account.youtube.forget': '클라이언트 지우기',
+  'notice.flextvPrepare': 'FLEXTV 채널 준비에 실패했습니다. 송출은 시작하지만 채널에 방송이 표시되지 않을 수 있습니다. FLEXTV에서 방송 상태를 확인하세요. ({d})',
+  'reason.account_flextv_start_cancelled': '채널 준비 중에 중지해 송출을 시작하지 않았습니다.',
   'reason.account_flextv_off': 'FLEXTV 연동이 설정되지 않은 빌드입니다.',
   'reason.account_flextv_no_key': '스트림 키가 없습니다. FLEXTV 방송 설정에서 먼저 확인하세요.',
   'reason.account_no_client': '먼저 OAuth 클라이언트를 저장하세요.',

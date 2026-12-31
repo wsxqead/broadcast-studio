@@ -849,6 +849,11 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 			err = {"not_ready", "engine is starting"};
 		else
 			ok = remote_->handle(req, result, err);
+	} else if ((req.cmd == "output.start" || req.cmd == "output.startAll") && account_ &&
+		   account_->start_pending(req.cmd, req.cmd == "output.start" ? obs_data_get_string(req.params, "id") : "")) {
+		ok = true; // asked twice while the channel is being opened
+		result = obs_data_create();
+		obs_data_set_obj(result, "requested", OBSDataAutoRelease(obs_data_create()));
 	} else if ((req.cmd == "output.start" || req.cmd == "output.startAll") && prepare_flextv(req, panel)) {
 		return; // the channel is opened first; answered from kAccountMessage
 	} else {
@@ -869,14 +874,17 @@ AccountHost &DesktopApp::account()
 		account_ = std::make_unique<AccountHost>(
 			hwnd_, kAccountMessage, options_.account_test_base,
 			AccountHost::Flextv{product::kFlextvClientId, product::kFlextvAuthorizeUrl, product::kFlextvApiBase},
+			// What the account host runs itself has been prepared already.
 			[this](const char *cmd, obs_data_t *params, OBSDataAutoRelease &out, protocol::Error &e) {
-				return outside_command(cmd, params, out, e);
+				return outside_command(cmd, params, out, e, true);
 			});
 	return *account_;
 }
 
-// A start that streams to the linked FLEXTV channel opens that channel first (this is the only moment its
-// state is changed). Starts by hotkey, plugin or remote control do not pass here.
+// Every start that streams to the linked FLEXTV channel opens that channel first (this is the only moment its
+// state is changed): the window's buttons, shortcuts and tray (they arrive from the window), and remote
+// control, plugins, scripts and --startstreaming (outside_command). The stream starts when the answer is
+// there, also when the channel could not be opened; the user is then told.
 bool DesktopApp::prepare_flextv(const protocol::Request &req, const std::string &panel)
 {
 	if (!engine_ || !engine_->ready() || engine_depth_ > 0)
@@ -885,10 +893,22 @@ bool DesktopApp::prepare_flextv(const protocol::Request &req, const std::string 
 	const std::string id = req.cmd == "output.start" ? obs_data_get_string(req.params, "id") : "";
 	if (server.empty() || (req.cmd == "output.start" && id.empty()) || !engine_->starts_server(server, id))
 		return false;
-	return account().prepare_then(req, panel);
+	if (account().prepare_then(req, panel))
+		return true;
+	// The account host is in the middle of something else (a sign-in, say): not delayed, but said.
+	warn_flextv_prepare("account_busy|");
+	return false;
 }
 
-bool DesktopApp::outside_command(const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err)
+void DesktopApp::warn_flextv_prepare(const std::string &why)
+{
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_string(d, "reason", why.c_str());
+	emit("account.flextvPrepareFailed", d);
+}
+
+bool DesktopApp::outside_command(const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err,
+				 bool prepared)
 {
 	if (shutting_down_ || !engine_ || !engine_->ready()) {
 		err = {"not_ready", "the engine is not running"};
@@ -927,6 +947,14 @@ bool DesktopApp::outside_command(const char *cmd, obs_data_t *params, OBSDataAut
 	// Profiles, collections and stream settings (frontend API, remote control) go to the settings, with its rules.
 	if (config_ && ConfigService::is_config_command(req.cmd))
 		return config_->handle(req, result, err);
+	if (!prepared && (req.cmd == "output.start" || req.cmd == "output.startAll")) {
+		const std::string id = req.cmd == "output.start" ? obs_data_get_string(params, "id") : "";
+		// Accepted now, started when the channel is open; nobody waits for a reply (id 0).
+		if ((account_ && account_->start_pending(req.cmd, id)) || prepare_flextv(req, "")) {
+			result = obs_data_create();
+			return true;
+		}
+	}
 	return engine_command(req, result, err);
 }
 
@@ -1002,6 +1030,9 @@ bool DesktopApp::engine_command(const protocol::Request &req, OBSDataAutoRelease
 	// Structural scene edits need a writable scene collection file (selection,
 	// visibility and volume keep working; they are just not saved, as before).
 	// Placement edits (Phase 5.3 editor) behave like visibility: applied, saved when possible.
+	// A stop also withdraws a start that is still waiting for its channel.
+	if (account_ && (req.cmd == "output.stop" || req.cmd == "output.stopAll"))
+		account_->cancel_pending_start();
 	const bool structural = EngineController::mutates_collection(req.cmd) && req.cmd != "scene.select" &&
 				req.cmd != "source.setVisible" && req.cmd.rfind("audio.", 0) != 0 && req.cmd.rfind("studio.", 0) != 0 &&
 				!SceneEditor::owns(req.cmd);
@@ -1785,10 +1816,17 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 				send_to(reply.panel, protocol::make_response(reply.id, reply.result));
 		return 0;
 	case kAccountMessage:
-		if (account_)
+		if (account_) {
 			for (const auto &reply : account_->drain())
-				send_to(reply.panel, reply.ok ? protocol::make_response(reply.id, reply.result)
-							      : protocol::make_error(reply.id, reply.err));
+				if (reply.id != 0)
+					send_to(reply.panel, reply.ok ? protocol::make_response(reply.id, reply.result)
+								      : protocol::make_error(reply.id, reply.err));
+				else if (!reply.ok)
+					host_log::info("account: deferred start -> %s", reply.err.message.c_str());
+			const std::string why = account_->take_prepare_failure();
+			if (!why.empty())
+				warn_flextv_prepare(why);
+		}
 		return 0;
 	case WM_APP + 12:
 		run_file_command();

@@ -178,7 +178,9 @@ private:
 	bool screenshot_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	std::string diagnostic_facts() const;
 	bool virtualcam_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
-	bool outside_command(const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err);
+	bool outside_command(const char *cmd, obs_data_t *params, OBSDataAutoRelease &result, protocol::Error &err,
+			     bool prepared = false);
+	void warn_flextv_prepare(const std::string &why);
 	bool engine_command(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	DockHost docks_;           // after config_: destroyed first (its windows are children of hwnd_)
 	PanelWindows panels_;      // Phase 15: detached panel windows (owned by hwnd_)

@@ -189,6 +189,9 @@ def main():
         run(f"wp4-{name}", ["node", f"{H}\\wp4\\{name}.mjs", f"{run_dir}/wp4-{name}"])
     for name in ("features-a", "features-b", "features-ui"):
         run(f"cycle5-{name}", ["node", f"{H}\\cycle5\\{name}.mjs", f"{run_dir}/cycle5-{name}"])
+    run("cycle5-flextv", ["node", f"{H}\\cycle5\\flextv.mjs", f"{run_dir}/cycle5-flextv"])
+    run("cycle5-verify-render", ["node", f"{H}\\cycle5\\verify-render.mjs", f"{run_dir}/cycle5-verify-render"])
+    run("cycle5-verify-protocols", ["node", f"{H}\\cycle5\\verify-protocols.mjs", f"{run_dir}/cycle5-verify-protocols"])
     run("cycle5-bandwidth", ["node", f"{H}\\cycle5\\bandwidth.mjs", f"{run_dir}/cycle5-bandwidth"])
     run("cycle5-i18n", ["node", f"{H}\\cycle5\\i18n.mjs", f"{run_dir}/cycle5-i18n"])
     if os.environ.get("BS_VLC_DIR"):  # an unpacked official VLC package

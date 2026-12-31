@@ -222,6 +222,7 @@ function applyEvent(state: AppState, a: Extract<Action, { type: 'event' }>): App
     case 'window.changed':
     case 'encoderTest.result':
     case 'bandwidthTest.result':
+    case 'account.flextvPrepareFailed':
       return state; // read where shown (menu, setup wizard)
     case 'panel.window':
       return state; // App keeps the layout of detached panel windows

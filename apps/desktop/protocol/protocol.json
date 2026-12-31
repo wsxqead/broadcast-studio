@@ -261,7 +261,8 @@
     "panel.window",
     "window.changed",
     "encoderTest.result",
-    "bandwidthTest.result"
+    "bandwidthTest.result",
+    "account.flextvPrepareFailed"
   ],
   "errorCodes": [
     "bad_request",

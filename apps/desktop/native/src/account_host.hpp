@@ -47,6 +47,11 @@ public:
 	// Opens the FLEXTV channel, then runs `cmd` (an output start) and answers `req` with its result. A failed
 	// prepare never blocks the start: a hand-typed server and key keep working. false: run `cmd` now instead.
 	bool prepare_then(const protocol::Request &req, const std::string &panel);
+	// A start waiting for prepare. Asking again for the same one changes nothing; a stop withdraws it.
+	bool start_pending(const std::string &cmd, const std::string &id) const;
+	void cancel_pending_start() { ++start_epoch_; }
+	// Why the last prepare failed, once (the stream was started regardless).
+	std::string take_prepare_failure() { return std::exchange(failed_prepare_, std::string()); }
 	void stop();
 
 private:
@@ -59,6 +64,8 @@ private:
 		std::string preset, server, key; // account.apply: written by the UI thread, never returned
 		bool flextv = false;             // the applied server belongs to the FLEXTV link
 		std::string next_cmd;            // run by the UI thread after prepare
+		uint64_t epoch = 0;              // the start is dropped when a stop came in between
+		std::string prepare_failed;      // why the channel could not be opened ("" = opened)
 		OBSData next_params;
 	};
 
@@ -82,6 +89,9 @@ private:
 	UINT message_;
 	std::string test_base_;
 	Flextv flextv_;
+	std::string pending_start_; // "cmd id" while one waits (UI thread only)
+	uint64_t start_epoch_ = 0;  // UI thread only
+	std::string failed_prepare_; // UI thread only
 	Call call_;
 	std::thread worker_;
 	std::atomic<bool> busy_{false};

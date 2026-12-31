@@ -607,12 +607,20 @@ std::vector<AccountHost::Reply> AccountHost::drain()
 				credential_store::set(kFlextvServer, d.server, ignored, "FLEXTV account");
 		}
 		if (!d.next_cmd.empty()) {
+			pending_start_.clear();
 			OBSDataAutoRelease result;
 			protocol::Error e;
-			if (call_(d.next_cmd.c_str(), d.next_params, result, e))
-				d.result = result.Get();
-			else
-				d.err = e;
+			if (d.epoch != start_epoch_) {
+				d.err = {"rejected", "account_flextv_start_cancelled|"};
+			} else {
+				// Sent anyway (a hand-typed server and key keep working), but the user is told.
+				if (!d.prepare_failed.empty())
+					failed_prepare_ = d.prepare_failed;
+				if (call_(d.next_cmd.c_str(), d.next_params, result, e))
+					d.result = result.Get();
+				else
+					d.err = e;
+			}
 		}
 		const bool ok = d.err.code.empty();
 		out.push_back({d.id, d.panel, ok, d.result, d.err});
@@ -857,20 +865,30 @@ bool AccountHost::flextv_handle(const protocol::Request &req, const std::string 
 	return true;
 }
 
+bool AccountHost::start_pending(const std::string &cmd, const std::string &id) const
+{
+	return !pending_start_.empty() && pending_start_ == cmd + " " + id;
+}
+
 bool AccountHost::prepare_then(const protocol::Request &req, const std::string &panel)
 {
 	if (busy_ || flextv_.client_id.empty())
 		return false;
 	OBSData params = req.params.Get();
 	const std::string cmd = req.cmd;
+	pending_start_ = cmd + " " + (cmd == "output.start" ? obs_data_get_string(params, "id") : "");
+	const uint64_t epoch = start_epoch_;
 	start(
-		[this, cmd, params](Done &done) {
+		[this, cmd, params, epoch](Done &done) {
 			OBSDataAutoRelease d;
 			protocol::Error e;
-			if (!flextv_call("POST", "/broadcast/prepare", d, e))
+			if (!flextv_call("POST", "/broadcast/prepare", d, e)) {
 				host_log::error("account: flextv prepare failed (%s)", e.message.c_str());
+				done.prepare_failed = e.message;
+			}
 			done.next_cmd = cmd;
 			done.next_params = params;
+			done.epoch = epoch;
 		},
 		req.id, panel);
 	return true;

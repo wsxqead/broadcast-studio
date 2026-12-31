@@ -32,6 +32,7 @@ constexpr Entry kTypes[] = {
 	// WP2: the rest of obs-filters.
 	{"luma_key_filter_v2", Kind::Video}, {"clut_filter", Kind::Video},             {"scroll_filter", Kind::Video},
 	{"gpu_delay", Kind::Video},          {"async_delay_filter", Kind::Video},      {"hdr_tonemap_filter", Kind::Video},
+	{"sdr_on_hdr_filter", Kind::Video},
 	{"basic_eq_filter", Kind::Audio},    {"upward_compressor_filter", Kind::Audio}, {"invert_polarity_filter", Kind::Audio},
 	{"vst_filter", Kind::Audio},
 	{"nv_greenscreen_filter", Kind::Video}, {"nv_blur_filter", Kind::Video}, {"nv_background_blur_filter", Kind::Video},
@@ -333,7 +334,7 @@ int self_test()
 	size_t audio = 0, video = 0;
 	for (const auto &e : kTypes)
 		(e.kind == Kind::Video ? video : audio) += 1;
-	check(audio == 10 && video == 16, "10 audio and 16 video filter types (3 of them need NVIDIA's SDK)");
+	check(audio == 10 && video == 17, "10 audio and 17 video filter types (3 of them need NVIDIA's SDK)");
 	return failures;
 }
 

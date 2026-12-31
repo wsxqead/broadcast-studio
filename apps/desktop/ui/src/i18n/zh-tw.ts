@@ -1236,6 +1236,8 @@ export const zhTW: Messages = {
   'account.youtube.saved': '已變更標題。',
   'account.youtube.disconnect': '解除連結',
   'account.youtube.forget': '清除用戶端',
+  'notice.flextvPrepare': 'FLEXTV 頻道準備失敗。仍會開始串流，但頻道上可能不顯示直播。請在 FLEXTV 確認直播狀態。（{d}）',
+  'reason.account_flextv_start_cancelled': '在頻道準備期間已停止，未開始串流。',
   'reason.account_flextv_off': '此版本未設定 FLEXTV 連結。',
   'reason.account_flextv_no_key': '沒有串流金鑰。請先在 FLEXTV 的直播設定中確認。',
   'reason.account_no_client': '請先儲存 OAuth 用戶端。',

@@ -274,6 +274,7 @@ export const EVENTS = [
   'window.changed',
   'encoderTest.result',
   'bandwidthTest.result',
+  'account.flextvPrepareFailed',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
@@ -815,6 +816,7 @@ export interface EventPayloads {
   'window.changed': WindowState;
   'encoderTest.result': EncoderTestResult;
   'bandwidthTest.result': BandwidthTestResult;
+  'account.flextvPrepareFailed': { reason: string };
 }
 
 // ---- envelopes ----

@@ -266,6 +266,11 @@ export function App() {
           setTransformTarget(null);
           setFiltersFor(null);
         }
+        if (name === 'account.flextvPrepareFailed') {
+          const d = data as { reason: string };
+          const why = describeError(lang, new BridgeError('rejected', d.reason));
+          dispatch({ type: 'notice', level: 'error', text: translate(lang, 'notice.flextvPrepare', { d: why }), at: Date.now() });
+        }
         if (name === 'output.error') {
           const d = data as { id: string; name?: string; message: string };
           dispatch({ type: 'notice', level: 'error', text: `${d.name ?? d.id}: ${d.message}`, at: Date.now() });

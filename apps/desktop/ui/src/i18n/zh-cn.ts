@@ -1236,6 +1236,8 @@ export const zhCN: Messages = {
   'account.youtube.saved': '标题已更改。',
   'account.youtube.disconnect': '断开连接',
   'account.youtube.forget': '删除客户端',
+  'notice.flextvPrepare': 'FLEXTV 频道准备失败。仍会开始推流，但频道上可能不显示直播。请在 FLEXTV 确认直播状态。（{d}）',
+  'reason.account_flextv_start_cancelled': '在频道准备期间已停止，未开始推流。',
   'reason.account_flextv_off': '此版本未设置 FLEXTV 连接。',
   'reason.account_flextv_no_key': '没有推流密钥。请先在 FLEXTV 的直播设置中确认。',
   'reason.account_no_client': '请先保存 OAuth 客户端。',

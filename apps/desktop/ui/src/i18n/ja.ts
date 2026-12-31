@@ -1236,6 +1236,8 @@ export const ja: Messages = {
   'account.youtube.saved': 'タイトルを変更しました。',
   'account.youtube.disconnect': '接続を解除',
   'account.youtube.forget': 'クライアントを削除',
+  'notice.flextvPrepare': 'FLEXTVチャンネルの準備に失敗しました。送信は開始しますが、チャンネルに配信が表示されない場合があります。FLEXTVで配信状態を確認してください。({d})',
+  'reason.account_flextv_start_cancelled': 'チャンネル準備中に停止したため、配信を開始しませんでした。',
   'reason.account_flextv_off': 'このビルドにはFLEXTV連携がありません。',
   'reason.account_flextv_no_key': 'ストリームキーがありません。先にFLEXTVの配信設定を確認してください。',
   'reason.account_no_client': '先にOAuthクライアントを保存してください。',

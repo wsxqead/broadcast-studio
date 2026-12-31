@@ -72,7 +72,7 @@ const std::vector<std::string> &events()
 		"output.stats",   "output.error",           "preview.pointer",     "preview.detached", "preview.menu", "app.closeRequested",
 		"app.shutdown", "config.changed",         "editor.state",        "source.transformChanged",
 		"audio.devicesChanged", "filter.changed", "dock.changed",  "transition.changed", "hotkey.triggered",
-		"update.state", "panel.window", "window.changed", "encoderTest.result", "bandwidthTest.result"};
+		"update.state", "panel.window", "window.changed", "encoderTest.result", "bandwidthTest.result", "account.flextvPrepareFailed"};
 	return list;
 }
 
