@@ -53,6 +53,7 @@ export function TopBar(props: {
   onPlugins: () => void;
   onSwitcher: () => void;
   onVirtualCamera: () => void;
+  onCollab: () => void;
   onScreenshot: () => void;
   onDiagExport: () => void;
   onLog: () => void;
@@ -108,6 +109,7 @@ export function TopBar(props: {
             { label: t('menu.plugins'), onSelect: props.onPlugins },
             { label: t('b5.menu.switcher'), onSelect: props.onSwitcher },
             { label: t('menu.vcam'), onSelect: props.onVirtualCamera },
+            { label: t('menu.collab'), onSelect: props.onCollab },
             { label: t('menu.screenshot'), onSelect: props.onScreenshot },
             { label: t('menu.obsImport'), onSelect: props.onObsImport, separator: true },
             { label: t('menu.quit'), onSelect: props.onQuit, separator: true },

@@ -81,7 +81,9 @@ add_executable(broadcast-studio-desktop WIN32
   src/main.cpp
   src/platform_adapters.cpp
   src/video_rules.cpp
+  src/collab_host.cpp
   src/config_service.cpp
+  src/input_secrets.cpp
   src/credential_store.cpp
   src/desktop_app.cpp
   src/dock_host.cpp

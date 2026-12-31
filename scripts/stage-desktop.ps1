@@ -59,6 +59,25 @@ $uiDest = Join-Path $Dest 'ui'
 if (Test-Path $uiDest) { Remove-Item -Recurse -Force $uiDest }
 Copy-Item -Recurse (Join-Path $ui 'dist') $uiDest
 
+# Co-broadcasting (Cycle 4): the server, its guest pages and the programs it runs. Started by the app only
+# while a room is open. Skipped with a warning when a program is not on this PC.
+$web = Join-Path $repo 'apps\collab-web\dist'
+$node = if ($env:BS_NODE_EXE) { $env:BS_NODE_EXE } else { (Get-Command node -ErrorAction SilentlyContinue).Source }
+$livekit = if ($env:BS_LIVEKIT_EXE) { $env:BS_LIVEKIT_EXE } else { Join-Path $TestRoot '..\devtools\livekit\v1.14.1\livekit-server.exe' }
+$collab = Join-Path $Dest 'collab'
+if ((Test-Path (Join-Path $web 'index.html')) -and $node -and (Test-Path $livekit) -and $env:BS_MEDIAMTX_EXE) {
+	New-Item -ItemType Directory -Force (Join-Path $collab 'bin'), (Join-Path $collab 'collab-server'), (Join-Path $collab 'collab-web') | Out-Null
+	Copy-Item (Join-Path $repo 'apps\collab-server\src') (Join-Path $collab 'collab-server') -Recurse -Force
+	Copy-Item $web (Join-Path $collab 'collab-web') -Recurse -Force
+	Copy-Item $node, $livekit, $env:BS_MEDIAMTX_EXE (Join-Path $collab 'bin') -Force
+	foreach ($pair in @(@($node, 'node'), @($livekit, 'livekit'), @($env:BS_MEDIAMTX_EXE, 'mediamtx'))) {
+		$license = Join-Path (Split-Path $pair[0] -Parent) 'LICENSE'
+		if (Test-Path $license) { Copy-Item $license (Join-Path $collab "bin\LICENSE.$($pair[1]).txt") -Force }
+	}
+} else {
+	Write-Warning 'co-broadcast server files were not staged (web build, node, LiveKit or MediaMTX missing)'
+}
+
 $assets = Join-Path $Dest 'assets'
 New-Item -ItemType Directory -Force $assets | Out-Null
 foreach ($f in 'test-pattern.png', 'tone-1khz.wav') { Copy-Item (Join-Path $TestRoot "assets\$f") $assets -Force }
@@ -116,14 +135,15 @@ if ($check.ExitCode -ne 0) { throw "not updated: the new build failed its self t
 Assert-NotRunning $final # it may have been started while the new folder was built
 New-Item -ItemType Directory -Force $final, (Join-Path $final 'logs'), (Join-Path $final 'recordings') | Out-Null
 $moved = @()
-foreach ($name in 'runtime', 'ui') { # left by a run that was cut off
+foreach ($name in 'runtime', 'ui', 'collab') { # left by a run that was cut off
 	$old = Join-Path $final "$name.old"
 	if (-not (Test-Path $old)) { continue }
 	if (Test-Path (Join-Path $final $name)) { Remove-Item -Recurse -Force $old }
 	else { Rename-Item $old $name }
 }
 try {
-	foreach ($name in 'runtime', 'ui') {
+	foreach ($name in 'runtime', 'ui', 'collab') {
+		if (-not (Test-Path (Join-Path $Dest $name))) { continue }
 		$target = Join-Path $final $name
 		if (Test-Path $target) {
 			Rename-Item $target "$name.old" # fails as a whole when a file in it is in use

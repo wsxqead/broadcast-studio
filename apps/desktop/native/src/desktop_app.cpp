@@ -32,6 +32,7 @@ constexpr UINT kRemoteMessage = WM_APP + 14; // external control -> UI thread
 constexpr UINT kFrontendMessage = WM_APP + 15;
 constexpr UINT kPreviewMenuMessage = WM_APP + 16;
 constexpr UINT kTrayMessage = WM_APP + 17;
+constexpr UINT kCollabMessage = WM_APP + 18; // co-broadcast: request finished / next piece of the call feed
 constexpr size_t kLogTail = 200 * 1024;
 constexpr UINT kUpdateMessage = WM_APP + 13; // UpdateService worker -> UI thread
 constexpr UINT_PTR kTimerTick = 1;   // 100 ms: watchdog, state diff, animation
@@ -710,6 +711,13 @@ void DesktopApp::on_web_message(const std::string &json, const std::string &pane
 		pending_files_.push_back(pf);
 		PostMessageW(hwnd_, WM_APP + 12, 0, 0);
 		return; // answered by run_file_command()
+	} else if (req.cmd.rfind("collab.", 0) == 0) {
+		if (!collab_)
+			collab_ = std::make_unique<CollabHost>(hwnd_, kCollabMessage, settings_root_ / L"collab.json", settings_root_ / L"collab-server",
+						      std::filesystem::path(options_.ui_dir).parent_path() / L"collab", web_);
+		if (!collab_->handle(req, panel, engine_ && engine_->ready() ? engine_.get() : nullptr, result, err))
+			return; // answered from kCollabMessage
+		ok = err.code.empty();
 	} else if (req.cmd.rfind("update.", 0) == 0) {
 		ok = handle_update_command(req, result, err);
 	} else if (req.cmd == "diag.crashInfo") {
@@ -1639,6 +1647,7 @@ void DesktopApp::finish_shutdown()
 		vcam_.reset(); // its output must be gone before libobs shuts down
 		scripts_.reset(); // scripts may hold sources: unload them before the content goes
 		engine_->release();
+		collab_.reset(); // holds sources of the engine
 		leaks = engine_->shutdown_runtime();
 		engine_.reset();
 		frontend_.reset(); // modules may call it until libobs is shut down
@@ -1691,12 +1700,19 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 		if (remote_)
 			remote_->process();
 		return 0;
+	case kCollabMessage:
+		if (collab_)
+			for (const auto &reply : collab_->drain())
+				send_to(reply.panel, protocol::make_response(reply.id, reply.result));
+		return 0;
 	case WM_APP + 12:
 		run_file_command();
 		return 0;
 	case WM_TIMER:
 		if (wparam == kTimerTick && projectors_.count() && engine_ && engine_->ready())
 			projectors_.set_state(engine_->projector_state());
+		if (wparam == kTimerTick && collab_)
+			collab_->tick_1s();
 		if (wparam == kTimerTick && switcher_ && engine_ && engine_->ready())
 			switcher_->tick();
 		if (wparam == kTimerTick && vcam_ && vcam_->following())

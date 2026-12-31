@@ -48,6 +48,9 @@ public:
 	bool create(HWND parent, const Config &config, MessageFn on_message, ReadyFn on_ready);
 	void set_bounds(const RECT &rc);
 	void post_json(const std::string &utf8_json);
+	// A buffer this program writes and the page reads (the call feed). null: the runtime cannot do it.
+	uint8_t *share_buffer(size_t bytes, const std::string &about_json);
+	void close_shared_buffer();
 	void close();
 	void stop_retries() { closing_ = true; } // the program is closing: no retry, no failure box
 	void retry_now(); // owner: WM_TIMER with kRetryTimerId
@@ -78,6 +81,7 @@ private:
 	Microsoft::WRL::ComPtr<ICoreWebView2Environment> env_;
 	Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller_;
 	Microsoft::WRL::ComPtr<ICoreWebView2> webview_;
+	Microsoft::WRL::ComPtr<ICoreWebView2SharedBuffer> shared_;
 	RECT pending_bounds_{};
 	Failure failure_;
 	int attempt_ = 0;

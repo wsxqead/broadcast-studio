@@ -218,9 +218,13 @@ try {
   check('a file plays when added', await is('playing'));
   await control('playPause');
   check('pause holds it', await is('paused'));
+  // The state says "paused" before the decode thread has finished its current frame: let it settle, then compare.
+  const early = (await info()).timeMs;
+  await sleep(300);
   const held = (await info()).timeMs;
   await sleep(700);
-  check('the position does not move while paused', Math.abs((await info()).timeMs - held) < 60);
+  const later = (await info()).timeMs;
+  check('the position does not move while paused', Math.abs(later - held) < 60, `at pause ${early}, +0.3 s ${held}, +1 s ${later}`);
   await control('seek', 5000);
   await sleep(600);
   check('seeking moves the position', Math.abs((await info()).timeMs - 5000) < 1100, `${(await info()).timeMs}`);
@@ -231,6 +235,17 @@ try {
   await control('restart');
   await sleep(1200);
   check('restart plays from the beginning', (await info()).state === 'playing' && (await info()).timeMs < 2500, `${(await info()).timeMs}`);
+  // A pause asked right after a restart must not be lost (patches/obs-33.0.3/0006).
+  await control('restart');
+  await control('playPause');
+  await sleep(400);
+  const stuck = (await info()).timeMs;
+  await sleep(900);
+  const moved = await info();
+  check('a pause right after a restart holds', moved.state === 'paused' && Math.abs(moved.timeMs - stuck) < 60, `${moved.state} ${stuck} -> ${moved.timeMs}`);
+  await control('restart');
+  await sleep(300);
+  check('and a restart after it plays again', await is('playing'));
   await sleep(2500);
   await app.req('scene.select', { sceneId: other });
   await sleep(1500);

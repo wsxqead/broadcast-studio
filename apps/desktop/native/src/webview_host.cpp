@@ -463,6 +463,29 @@ void WebViewHost::post_json(const std::string &utf8_json)
 		webview_->PostWebMessageAsJson(wide(utf8_json).c_str());
 }
 
+uint8_t *WebViewHost::share_buffer(size_t bytes, const std::string &about_json)
+{
+	close_shared_buffer();
+	ComPtr<ICoreWebView2Environment12> env;
+	ComPtr<ICoreWebView2_17> view;
+	BYTE *memory = nullptr;
+	if (!env_ || !webview_ || FAILED(env_.As(&env)) || FAILED(webview_.As(&view)) ||
+	    FAILED(env->CreateSharedBuffer(bytes, &shared_)) || FAILED(shared_->get_Buffer(&memory)) ||
+	    FAILED(view->PostSharedBufferToScript(shared_.Get(), COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY,
+						  wide(about_json).c_str()))) {
+		close_shared_buffer();
+		return nullptr;
+	}
+	return memory;
+}
+
+void WebViewHost::close_shared_buffer()
+{
+	if (shared_)
+		shared_->Close();
+	shared_ = nullptr;
+}
+
 double WebViewHost::rasterization_scale() const
 {
 	ComPtr<ICoreWebView2Controller3> c3;

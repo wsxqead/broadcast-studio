@@ -1,0 +1,11 @@
+{
+  "name": "collab-server",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Co-broadcast server: rooms, invitations, LiveKit tokens, relay permissions. No packages.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/server.test.mjs"
+  }
+}

@@ -20,6 +20,8 @@ import { PreflightDialog } from './components/PreflightDialog';
 import { AboutDialog, CloseDialog, SettingsDialog, ShutdownOverlay } from './components/Dialogs';
 import { StatusBar } from './components/StatusBar';
 import { PropertiesPanel } from './components/PropertiesPanel';
+const CollabPanel = lazy(() => import('./components/CollabPanel').then((m) => ({ default: m.CollabPanel })));
+const CollabSound = lazy(() => import('./components/CollabPanel').then((m) => ({ default: m.CollabSound })));
 import { FilterPanel } from './components/FilterPanel';
 import { AudioAdvancedDialog } from './components/AudioAdvancedDialog';
 import { TransformPanel } from './components/TransformPanel';
@@ -160,6 +162,12 @@ export function App() {
   const [transformTarget, setTransformTarget] = useState<{ sceneId: string; itemId: number } | null>(null);
   // Phase 5.4: filter panel (floating, one at a time with the others) and advanced audio dialog.
   const [filtersFor, setFiltersFor] = useState<string | null>(null);
+  // Co-broadcast panel: its code (and the call library) is loaded only when first opened.
+  const [collabOpen, setCollabOpen] = useState(false);
+  const [collabUsed, setCollabUsed] = useState(false);
+  useEffect(() => {
+    if (collabOpen) setCollabUsed(true);
+  }, [collabOpen]);
   const [advancedAudio, setAdvancedAudio] = useState<{ focus?: string } | null>(null);
   // Preview editor options from the host workspace, applied once the engine is ready (Phase 5.3).
   const [editorPrefs, setEditorPrefs] = useState<(Partial<Pick<EditorState, 'snap' | 'snapScreen' | 'snapCenter' | 'snapSources' | 'safeAreas' | 'spacing' | 'snapDistance'>> & { mode?: EditorMode }) | null>(null);
@@ -823,6 +831,7 @@ export function App() {
               onPlugins={() => setDialog('plugins')}
               onSwitcher={() => setDialog('switcher')}
               onVirtualCamera={() => setDialog('vcam')}
+              onCollab={() => setCollabOpen(true)}
               onScreenshot={() => setDialog('screenshot')}
               onProjector={() => setDialog('projector')}
               onCustomOutput={() => setDialog('custom')}
@@ -915,6 +924,16 @@ export function App() {
           )}
           {editing && <PropertiesPanel key={editing.sourceId} sourceId={editing.sourceId} created={editing.created} onClose={() => setEditing(null)} />}
           {filtersFor && <FilterPanel key={filtersFor} sourceId={filtersFor} onClose={() => setFiltersFor(null)} />}
+          {collabOpen && (
+            <Suspense fallback={null}>
+              <CollabPanel onClose={() => setCollabOpen(false)} />
+            </Suspense>
+          )}
+          {collabUsed && (
+            <Suspense fallback={null}>
+              <CollabSound />
+            </Suspense>
+          )}
           {advancedAudio && <AudioAdvancedDialog focus={advancedAudio.focus} onClose={() => setAdvancedAudio(null)} />}
           {TestLayer && !WINDOW_PANEL && (
             <Suspense fallback={null}>

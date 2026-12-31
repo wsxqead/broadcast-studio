@@ -86,6 +86,8 @@ public:
 	// What the projectors show now; a scene or input by id (borrowed, may be null).
 	projector::State projector_state() const;
 	obs_source_t *projector_source(const std::string &id) const { return scenes_.source(id); }
+	// A mixer channel's source ("global:mic" or an input), borrowed; may be null.
+	obs_source_t *mixer_source(const std::string &id) const { return audio_target(id); }
 	// Push-to-talk / push-to-mute: what each bound channel's mute should be now.
 	// A channel that drops out of the map gets its earlier mute state back.
 	void set_push_mutes(const std::map<std::string, bool> &wanted);

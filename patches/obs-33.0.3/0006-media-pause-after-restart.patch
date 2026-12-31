@@ -1,0 +1,54 @@
+--- a/shared/media-playback/media-playback/media.c
++++ b/shared/media-playback/media-playback/media.c
+@@ -586,8 +586,6 @@
+ 		m->next_ns = 0;
+ 	}
+ 
+-	m->pause = false;
+-
+ 	if (!active && m->is_local_file && m->v_preload_cb)
+ 		mp_media_next_video(m, true);
+ 	if (stopping && m->stop_cb)
+@@ -956,6 +954,7 @@
+ 
+ 	m->looping = loop;
+ 	m->active = true;
++	m->pause = false; /* here, not in the reset: a later pause must survive it */
+ 	m->reconnecting = reconnecting;
+ 
+ 	pthread_mutex_unlock(&m->mutex);
+@@ -992,6 +991,7 @@
+ 		m->reset = true;
+ 		m->active = false;
+ 		m->stopping = true;
++		m->pause = false;
+ 	}
+ 	pthread_mutex_unlock(&m->mutex);
+ 
+--- a/shared/media-playback/media-playback/cache.c
++++ b/shared/media-playback/media-playback/cache.c
+@@ -334,8 +334,6 @@
+ 		c->next_ns = 0;
+ 	}
+ 
+-	c->pause = false;
+-
+ 	if (!active && c->v_preload_cb)
+ 		mp_cache_next_video(c, true);
+ 	if (stopping && c->stop_cb)
+@@ -632,6 +630,7 @@
+ 
+ 	c->looping = loop;
+ 	c->active = true;
++	c->pause = false; /* here, not in the reset: a later pause must survive it */
+ 
+ 	pthread_mutex_unlock(&c->mutex);
+ 
+@@ -657,6 +656,7 @@
+ 		c->reset = true;
+ 		c->active = false;
+ 		c->stopping = true;
++		c->pause = false;
+ 	}
+ 	pthread_mutex_unlock(&c->mutex);
+ 

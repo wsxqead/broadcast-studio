@@ -6,6 +6,7 @@
 #include "video_rules.hpp"
 
 #include "credential_store.hpp"
+#include "input_secrets.hpp"
 #include "host_log.hpp"
 #include "obs_import.hpp"
 #include "platform_adapters.hpp"
@@ -1058,6 +1059,7 @@ bool ConfigService::build_spec(obs_data_t *profile, ContentSpec &out, std::strin
 		return false;
 	}
 	OBSDataAutoRelease scc = deep_copy(sc);
+	input_secrets::reveal(scc);
 	out.scene_collection = OBSData(scc.Get());
 	out.scene_collection_id = str(profile, "sceneCollectionId");
 	out.outputs.clear();
@@ -1222,6 +1224,7 @@ void ConfigService::save_content_state()
 	OBSDataAutoRelease doc = deep_copy(sc);
 	OBSDataArrayAutoRelease sources = obs_data_get_array(state, "sources");
 	OBSDataArrayAutoRelease scenes = obs_data_get_array(state, "scenes");
+	input_secrets::hide(sources, sc_id); // addresses with a passphrase stay in the Credential Manager
 	obs_data_set_array(doc, "sources", sources);
 	obs_data_set_array(doc, "scenes", scenes);
 	OBSDataArrayAutoRelease groups = obs_data_get_array(state, "groups"); // WP2

@@ -69,6 +69,14 @@ if not args.reuse_package:
         sys.exit(f"the exe does not report version {version}: package and exe versions must match\n{r.stdout[:300]}")
     # 3. UI (the development folder's assets\ are test files and stay there)
     shutil.copytree(os.path.join(REPO, "apps/desktop/ui/dist"), os.path.join(pkg, "ui"))
+    # 3b. co-broadcast: the server the program runs while a room is open, its guest pages and programs
+    #     (stage-desktop.ps1 put them beside the UI; the program looks for "collab" next to "ui")
+    collab = os.path.join(preview, "collab")
+    for need in ("bin/node.exe", "bin/livekit-server.exe", "bin/mediamtx.exe", "bin/LICENSE.node.txt",
+                 "bin/LICENSE.livekit.txt", "bin/LICENSE.mediamtx.txt", "collab-server/src/server.mjs", "collab-web/dist/index.html"):
+        if not os.path.exists(os.path.join(collab, need)):
+            sys.exit(f"the development folder has no collab/{need}: run stage-desktop.ps1 first")
+    shutil.copytree(collab, os.path.join(pkg, "collab"))
     # 4. notices + license texts
     roots = [f"deps={os.path.join(val('OBS_SOURCE_DIR'), '.deps', 'obs-deps-2026-10-23-x64', 'licenses')}",
              f"qt={os.path.join(val('BS_QT_PREFIX'), 'licenses', 'qt6')}",
@@ -79,6 +87,11 @@ if not args.reuse_package:
                         "--out", pkg, "--roots", *roots, "--ui", os.path.join(REPO, "apps/desktop/ui"), "--version", version])
     if r.returncode:
         sys.exit("notices failed")
+    with open(os.path.join(pkg, "THIRD_PARTY_NOTICES.txt"), "a", encoding="utf-8") as n:
+        n.write("\nCo-broadcast programs (collab/bin, started only while a co-broadcast room is open)\n"
+                "  Node.js 22.14.0 (MIT and others) - collab/bin/LICENSE.node.txt\n"
+                "  LiveKit server 1.14.1 (Apache-2.0) - collab/bin/LICENSE.livekit.txt\n"
+                "  MediaMTX 1.22.1 (MIT) - collab/bin/LICENSE.mediamtx.txt\n")
 # Whatever was skipped above (--reuse-package too): no run data in the installer, and no plugin that still
 # downloads by itself (docs/45: the OBS build options that turn that off are set by hand).
 if os.path.exists(os.path.join(pkg, "runtime", "config")):

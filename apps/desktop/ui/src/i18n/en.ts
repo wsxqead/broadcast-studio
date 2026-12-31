@@ -5,6 +5,7 @@ import { enP15 } from './p15';
 import { enB4 } from './b4';
 import { enB5 } from './b5';
 import { enP16 } from './p16';
+import { enCollab } from './collab';
 
 export const en: Messages = {
   'app.devBuild': 'development build',
@@ -1402,6 +1403,7 @@ export const en: Messages = {
   ...enP14,
   ...enP15,
   ...enP16,
+  ...enCollab,
   ...enB4,
   ...enB5,
 };

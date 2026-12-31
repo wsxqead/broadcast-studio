@@ -154,6 +154,13 @@
     "virtualcam.stop",
     "virtualcam.set",
     "screenshot.take",
+    "collab.get",
+    "collab.set",
+    "collab.server",
+    "collab.api",
+    "collab.guest",
+    "collab.feed",
+    "collab.sourceState",
     "projector.open",
     "projector.close",
     "projector.list",
@@ -1439,6 +1446,41 @@
       "params": {"source": "string?"},
       "result": "{file}",
       "notes": "screenshot.cpp; source = a source name, omitted = the Program picture; a PNG in the recording folder, never replaces a file"
+    },
+    "collab.get": {
+      "params": {},
+      "result": "{mode, serverUrl, hasKey, livekitUrl, hasLivekitKey, bundled, running}",
+      "notes": "collab_host.cpp; keys are never returned"
+    },
+    "collab.set": {
+      "params": {"mode": "local|remote?", "serverUrl": "string?", "hostKey": "string?", "livekitUrl": "string?", "livekitKey": "string?", "livekitSecret": "string?"},
+      "result": "as collab.get",
+      "notes": "plain http/ws only to this computer; keys go to the Windows Credential Manager, empty removes one"
+    },
+    "collab.server": {
+      "params": {"action": "start|stop|status"},
+      "result": "as collab.get",
+      "notes": "local mode only: starts the bundled server (with LiveKit and the relay) in a job object, or ends it"
+    },
+    "collab.api": {
+      "params": {"method": "GET|POST|DELETE", "path": "string", "body": "object?"},
+      "result": "{status, body}",
+      "notes": "request to the configured server's /api with the host key; status 0 = not reachable"
+    },
+    "collab.guest": {
+      "params": {"url": "string", "method": "GET|POST|DELETE", "path": "string", "ticket": "string?", "body": "object?"},
+      "result": "{status, body}",
+      "notes": "the participant endpoints (/join, /me/...) of the server named in an invite link; no host key"
+    },
+    "collab.feed": {
+      "params": {"videoId": "string?", "audio": "[{id}]", "width": "int?", "height": "int?", "fps": "int?"},
+      "result": "{sampleRate, video, audio}",
+      "notes": "picture (a source, a scene or \"program\") and mixed sound for the call, through a shared buffer; both empty stops it"
+    },
+    "collab.sourceState": {
+      "params": {"sources": "[{id, restart}]"},
+      "result": "{sources: [{id, found, receiving, width, height}]}",
+      "notes": "whether picture or sound arrived in the last 2 s; restart opens a silent input again after 5 s"
     },
     "diag.export": {
       "params": {"consent": "bool"},

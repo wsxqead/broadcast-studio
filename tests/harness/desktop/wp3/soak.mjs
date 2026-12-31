@@ -7,12 +7,13 @@
 // --complex adds more sources and filters. --dock opens a browser dock on a page served from this script.
 // --separate-rec gives the recording its own encoder; --distinct gives every local target its own bitrate.
 // GPU load is per engine (3D, video encode, copy, CUDA) for the app tree and, as group "gpu-all", the whole GPU.
+// --rotate N splits the recording every N minutes and deletes the finished files, so a long run fits the disk.
 // Stops at --minutes or --cycles, when a file named STOP appears in the workdir, or when a resource limit is hit.
 // Env: BS_PREVIEW, BS_MEDIAMTX_EXE, BS_FFMPEG_BIN
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import { launch, startServer, sleep, purgeKeys } from '../wp1/app.mjs';
 import { sample } from './sample.mjs';
 
@@ -107,6 +108,10 @@ try {
     await new Promise((r) => dockServer.listen(0, '127.0.0.1', r));
     await app.req('dock.create', { name: 'soak', url: `http://127.0.0.1:${dockServer.address().port}/` });
   }
+  if (rest.includes('--rotate')) { // recording.split is refused unless the preset allows splitting
+    const id = (await app.req('config.list')).items.recordingPreset[0].id;
+    await app.req('config.update', { kind: 'recordingPreset', id, data: { split: { enabled: true } } });
+  }
   // --video '{"encoder":"x264"}' gives the recording its own encoder with these settings.
   if (rest.includes('--video')) {
     const id = (await app.req('config.list')).items.recordingPreset[0].id;
@@ -187,10 +192,14 @@ try {
 
   start = Date.now();
   const deadline = start + minutes * 60000;
+  let recording;
   if (mode === 'hold') {
     await addSources(base);
-    await startOutputs();
+    recording = await startOutputs();
   }
+  const rotate = opt('rotate', 0) * 60000;
+  let rotated = Date.now();
+  let splits = 0;
   let cycle = 0;
   record(app.pid, cycle);
   while (Date.now() < deadline && cycle < maxCycles) {
@@ -226,6 +235,19 @@ try {
         reconnects = Math.max(reconnects, live.reduce((n, o) => n + (o.reconnects ?? 0), 0));
         if (live.some((o) => o.state !== 'Streaming')) fail(`an output is ${live.map((o) => o.state)}`);
         const s = await engineStats();
+        if (rotate && recording && Date.now() - rotated >= rotate) {
+          rotated = Date.now();
+          await app.req('recording.split');
+          await sleep(5000);
+          const folder = recording.replaceAll('\\', '/').replace(/\/[^/]*$/, '');
+          const files = readdirSync(folder).filter((f) => /\.(mkv|mp4|mov)$/.test(f)).map((f) => ({ f, at: statSync(`${folder}/${f}`).mtimeMs, size: statSync(`${folder}/${f}`).size })).sort((a, b) => b.at - a.at);
+          if (files.length < 2) fail('the recording was not split');
+          for (const old of files.slice(1)) {
+            if (old.size < 1 << 20) fail(`a finished recording is only ${old.size} bytes`);
+            rmSync(`${folder}/${old.f}`, { force: true });
+          }
+          log(`split ${++splits}: kept ${files[0].f}, removed ${files.length - 1} (${files[1]?.size ?? 0} bytes)`);
+        }
         record(app.pid, cycle, { fps: s.activeFps?.toFixed?.(1), dropped: live.reduce((n, o) => n + (o.droppedFrames ?? 0), 0), lagged: s.laggedFrames, skipped: s.skippedFrames, frames: s.totalFrames });
       }
     } catch (e) {

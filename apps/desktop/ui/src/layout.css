@@ -1867,3 +1867,15 @@ textarea.ui-input {
 .stats__table td {
   text-align: right;
 }
+
+/* Co-broadcast panel */
+.collab-panel label { display: flex; flex-direction: column; gap: var(--space-1); }
+.collab-panel .collab-check { flex-direction: row; align-items: center; }
+.collab-panel details > * + * { margin-top: var(--space-2); }
+.collab-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.collab-head { margin: var(--space-2) 0 var(--space-1); font-size: inherit; }
+.collab-guest { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) 0; border-bottom: var(--border-width) solid var(--color-border); }
+.collab-name { font-weight: var(--font-weight-strong); }
+.collab-thumb { width: 96px; aspect-ratio: 16 / 9; object-fit: contain; background: var(--color-preview-bg); }
+.collab-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+.collab-grid .collab-thumb { width: 100%; }

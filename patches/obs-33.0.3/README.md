@@ -1,6 +1,6 @@
 # OBS 33.0.3 libobs 패치(Onframe 전용)
 
-Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003·0004), `obs-browser.dll`(0005)에 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
+Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003·0004), `obs-browser.dll`(0005), `obs-ffmpeg.dll`(0006)에 적용하는 최소 수정입니다. 설치된 OBS와 원본 소스(`C:\bsdev\references\obs-studio`), 원본 빌드는 수정하지 않습니다. libobs는 GPL-2.0-or-later이므로 배포할 때 이 패치도 대응 소스에 포함해야 합니다.
 
 ## 적용 방법
 
@@ -8,7 +8,7 @@ Onframe이 함께 배포하는 `obs.dll`(0001·0002)과 `obs-outputs.dll`(0003·
 pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 ```
 
-원본 소스를 `<source>-onframe`에 복사해 패치를 적용하고, `<build>-onframe`에서 `libobs`·`obs-outputs`·`obs-browser` 대상을 빌드합니다. `scripts/stage-desktop.ps1`이 세 DLL을 `runtime`에 넣습니다. 패치가 바뀌었는데 다시 빌드하지 않았으면 배치가 중단됩니다.
+원본 소스를 `<source>-onframe`에 복사해 패치를 적용하고, `<build>-onframe`에서 `libobs`·`obs-outputs`·`obs-browser`·`obs-ffmpeg` 대상을 빌드합니다. `scripts/stage-desktop.ps1`이 네 DLL을 `runtime`에 넣습니다. 패치가 바뀌었는데 다시 빌드하지 않았으면 배치가 중단됩니다.
 
 ## 패치
 
@@ -66,3 +66,11 @@ pwsh -NoProfile -File scripts/build-libobs-onframe.ps1
 - 중지와 연결 끊김이 겹치면 `stop_event`가 남아 다음 연결이 바로 끝날 수 있다.
 - `null-output.c`의 `stop_thread`에도 비슷한 회수 누락 가능성이 있다(실측하지 않음).
 - "stop"·"deactivate" 시그널 처리기 안에서 출력을 해제하면 해제 후 접근이 생긴다. Onframe 코드는 작업 스레드에서 해제해야 한다.
+
+### 0006-media-pause-after-restart.patch — 재시작 직후의 일시정지
+
+- **증상:** 미디어 소스를 다시 시작한 직후(자동 재시작 포함) 누른 일시정지가 사라진다. 상태는 "일시정지"인데 영상·음성은 계속 재생된다.
+- **원인:** 재생 요청 뒤 재생 스레드가 나중에 처리하는 초기화(`mp_media_reset`, `mp_cache_reset`)가 `pause = false`를 써서, 그 사이에 요청한 일시정지를 덮는다.
+- **수정:** `pause` 해제를 재생·정지를 요청하는 함수(`*_play`, `*_stop`)로 옮긴다.
+- **부수 효과:** 반복 재생의 끝에서 일시정지한 경우에도 유지된다(원본은 풀렸다).
+- **확인 시험:** `wp2/browser-media.mjs`의 "a pause right after a restart holds"(수정 전 3/3 실패).

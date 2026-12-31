@@ -9,7 +9,7 @@ const csp: Plugin = {
   transformIndexHtml(html) {
     const policy =
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
-      "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'";
+      "connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:* ws://localhost:* http://localhost:* wss: https:; object-src 'none'; base-uri 'none'; frame-src 'none'";
     return html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${policy}" />`);
   },
 };

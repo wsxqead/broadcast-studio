@@ -1,5 +1,6 @@
 #pragma once
 
+#include "collab_host.hpp"
 #include "tray.hpp"
 #include "window_options.hpp"
 #include "encoder_test.hpp"
@@ -152,6 +153,7 @@ private:
 	EventQueue queue_;
 	PreviewHost preview_;
 	WebViewHost web_;
+	std::unique_ptr<CollabHost> collab_; // made on first use
 	std::unique_ptr<EngineController> engine_;
 	std::unique_ptr<ConfigService> config_;
 	std::unique_ptr<ScriptHost> scripts_; // exists while the engine runs
