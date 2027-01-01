@@ -655,4 +655,4 @@ WP2 1차(2026-12-22): 동등 51 · 개선 5 · 부분 지원 35 · 미지원 68 
 | OBS 전체 기능 | 189 | 183 (97%) | 동등·개선 137 (72%) |
 
 - 새로 검증한 6항목: SRC-18, SRC-19, SRC-20, HK-01, HK-02, IMP-02([45 §3.4.12](45-wp2-results-followup.md)).
-- **미검증 22의 구분:** 외부 7, 장비 7(§4.8과 같음), 직접 확인 8 — OUT-21, SRC-03, SRC-17, AUD-03, AUD-04, AUD-05, FLT-23, ENV-09([48](48-user-verification-checklist.md)).
+- **미검증 22의 구분:** 외부 7, 장비 7(§4.8과 같음), 직접 확인 8 — OUT-21, SRC-03, SRC-17, AUD-03, AUD-04, AUD-05, FLT-23, ENV-09([48](48-user-verification-checklist.md)). **2027-01-01~02 집 PC 갱신:** SRC-03은 실제 게임(Digimon 데모) 창·전체 화면 캡처 확인(안티치트 미확인, 미검증 유지), OUT-21은 로그 기준 부분 확인 — [48 하단](48-user-verification-checklist.md).

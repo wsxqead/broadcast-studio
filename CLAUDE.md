@@ -85,6 +85,7 @@
 - 관리자 권한 작업, 시스템 환경변수 변경, 프로그램 설치/제거를 임의로 하지 않는다.
 - 다른 프로젝트 디렉터리와 기존 개발 환경(Node/nvm, Python, OBS 설치본 등)을 변경하지 않는다.
 - 작업 경로(2026-12-04 이전): 저장소 `I:\projects\broadcast-studio`(VS Code·Claude Code·SourceTree 모두 이 경로만 사용), 참고 소스 `I:\references\`, 개발 도구 `I:\devtools\`, 빌드 `I:\build\`, 캐시 `I:\caches\`, 테스트 녹화·로그 `I:\test-media\`. OneDrive 경로의 옛 사본은 사용자 확인 전까지 삭제하지 않으며 수정하지도 않는다. ([docs/12-phase1-execution-log.md](docs/12-phase1-execution-log.md))
+- 의존성 설치(2027-01-01 소유자 결정): 저장소의 기존 잠금 파일(`package-lock.json` 등)에 명시된 의존성을 공식 npm registry에서 설치하는 작업(`npm ci`)은 별도 승인 없이 진행한다(잠금 파일·`package.json`은 변경하지 않는다). 신규 패키지 추가, 버전 변경, 시스템 전역 설치는 기존 승인 정책을 유지한다.
 - 개발 도구는 시스템 PATH에 추가하지 않고 전체 경로로 실행한다(예: `I:\devtools\cmake-4.4.4\bin\cmake.exe`).
 - 서버형 도구(MediaMTX 등)는 실행 전에 기본 활성 기능을 모두 확인하고 localhost에만 바인딩한다. 방화벽 허용 창이 뜨면 허용하지 않는다.
 - 설정 파일은 BOM 없는 UTF-8로 쓴다(PowerShell 5.1의 `Out-File -Encoding utf8`은 BOM을 붙인다).
