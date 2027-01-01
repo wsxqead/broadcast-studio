@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { findYoutubeChatDock, youtubeChatUrl } from '../app/chatDock';
 import { useApp } from '../app/context';
 import { describeError } from '../app/errors';
 import { useLang, useT } from '../i18n';
@@ -23,7 +24,7 @@ interface Broadcast {
  * browser; ids, tokens and the stream key stay in the program and are never read back here.
  */
 export function YouTubeAccount({ presetId, onServer }: { presetId: string; onServer: (server: string) => void }) {
-  const { bridge } = useApp();
+  const { bridge, state } = useApp();
   const t = useT();
   const lang = useLang();
   const [status, setStatus] = useState<Status | null>(null);
@@ -49,6 +50,14 @@ export function YouTubeAccount({ presetId, onServer }: { presetId: string; onSer
       setBusy(false);
       void refresh();
     }
+  };
+  // The chat page of the picked broadcast in a browser dock (the same dock for the next broadcast).
+  const openChat = async (id: string) => {
+    const dock = findYoutubeChatDock(state.docks?.docks ?? []);
+    const url = youtubeChatUrl(id);
+    if (dock) await bridge.request('dock.update', { id: dock.id, url, visible: true });
+    else await bridge.request('dock.create', { name: t('account.youtube.chatName'), url, storage: 'shared', hiddenPolicy: 'keep', floating: false, side: 'right', muted: true });
+    setMessage(t('account.youtube.chatAdded'));
   };
   if (!status) return null;
   const picked = broadcasts?.find((b) => b.id === current);
@@ -123,6 +132,9 @@ export function YouTubeAccount({ presetId, onServer }: { presetId: string; onSer
             setMessage(t('account.youtube.saved'));
           })}>
             {t('account.youtube.saveTitle')}
+          </Button>
+          <Button small disabled={busy} data-testid="yt-chat-dock" onClick={() => void run(() => openChat(picked.id))}>
+            {t('account.youtube.chatDock')}
           </Button>
         </div>
       )}

@@ -71,6 +71,8 @@ public:
 	bool preflight(OBSDataAutoRelease &result, protocol::Error &err); // Phase 13
 	// ENV-11: where a channel sends, for the upload measurement. Only Twitch and a server of the user's own.
 	bool bandwidth_target(const std::string &stream_preset_id, BandwidthTarget &out, protocol::Error &err) const;
+	// Twitch's RTMP servers from the service list OBS ships (no network).
+	std::vector<std::pair<std::string, std::string>> twitch_servers() const;
 
 	// Phase 5.5: browser docks of the active workspace (DockHost owns them at
 	// run time; this is their file) and the keyboard shortcuts (app settings).

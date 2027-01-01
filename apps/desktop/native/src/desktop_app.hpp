@@ -6,6 +6,7 @@
 #include "window_options.hpp"
 #include "bandwidth_test.hpp"
 #include "encoder_test.hpp"
+#include "ingest_probe.hpp"
 #include "projector.hpp"
 
 // Main window of the desktop app: hosts the UI WebView and the native
@@ -74,6 +75,7 @@ struct AppOptions {
 	std::wstring log_path;     // this run's log (diagnostic export)
 	std::wstring dialog_file;  // test automation: answer export/import file dialogs with this path
 	std::string account_test_base; // test automation: a loopback stand-in for the platform (127.0.0.1 only)
+	std::string ingest_test_list;  // dev builds only: "name|rtmp://127.0.0.1:port/app;..." instead of Twitch's servers
 	// Phase 7 (D-76~D-80)
 	std::wstring updates_dir;        // downloaded installers + anti-rollback state (user-writable, outside the install folder)
 	std::wstring install_dir;        // set only for an installed copy (install-manifest.txt present); updates apply only there
@@ -131,6 +133,8 @@ private:
 	bool startup_done_ = false;
 	EncoderTest encoder_test_; // setup wizard
 	BandwidthTest bandwidth_test_;
+	IngestProbe ingest_probe_;
+	std::vector<IngestServer> ingest_servers() const; // Twitch's published servers
 	bool handle_encoder_test(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	bool handle_bandwidth_test(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err);
 	bool tray_start_done_ = false;

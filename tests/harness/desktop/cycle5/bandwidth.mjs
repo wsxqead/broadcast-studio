@@ -1,5 +1,6 @@
 // ENV-11: the setup wizard's upload measurement, against local servers only. A relay in front of the server
-// limits the rate, so the measured number can be compared with a known one. Nothing leaves this machine.
+// limits the rate, so the measured number can be compared with a known one. The server choice runs against a list
+// of local addresses. Nothing leaves this machine.
 // Usage: node bandwidth.mjs <new workdir>   Env: BS_PREVIEW, BS_MEDIAMTX_EXE, BS_FFMPEG_BIN
 import net from 'node:net';
 import { spawn } from 'node:child_process';
@@ -60,7 +61,9 @@ try {
   servers = startServer(1);
   await new Promise((r, j) => relay.once('error', j).listen(1935, '127.0.0.1', r));
   await sleep(1500);
-  app = await launch(`${work}/data`);
+  // Stand-ins for Twitch's server list: one that answers nothing, the limiting relay and the server itself.
+  const list = 'Dead|rtmp://127.0.0.1:1999/live;Relay|rtmp://127.0.0.1:1935/live;Direct|rtmp://127.0.0.1:1936/live';
+  app = await launch(`${work}/data`, { args: ['--dev-template', '--ingest-test-list', list] });
   const channel = (await app.req('output.list')).outputs.find((o) => o.name.startsWith('Local A'));
   const results = () => app.evaluate(`window.__ev.filter((e) => e.event === 'bandwidthTest.result').map((e) => e.data)`);
   const start = (kbps) => app.raw('bandwidthTest.start', { streamPresetId: channel.id, bitrateKbps: kbps });
@@ -138,6 +141,22 @@ try {
   const twitch = await measure(3000);
   check('a Twitch channel is measured in bandwidth test mode', twitch.ok && sent.toString('latin1').includes('?bandwidthtest=true'), JSON.stringify(twitch));
 
+  // ---- server choice
+  const events = (name) => app.evaluate(`window.__ev.filter((e) => e.event === '${name}').map((e) => e.data)`);
+  const probed = (await events('bandwidthTest.servers')).length;
+  const asked = await app.raw('bandwidthTest.servers', { streamPresetId: channel.id });
+  for (let i = 0; i < 40 && (await events('bandwidthTest.servers')).length === probed; i++) await sleep(500);
+  const found = (await events('bandwidthTest.servers')).at(-1)?.servers ?? [];
+  check('each server is timed and the one that answers nothing comes last', asked.ok && found.length === 3 && found[0].ms >= 0 && found[1].ms >= 0 && found[2].name === 'Dead' && found[2].ms === -1, JSON.stringify(found));
+  const made = await app.raw('bandwidthTest.start', { streamPresetId: channel.id, bitrateKbps: 3000, server: 'rtmp://127.0.0.1:2000/live' });
+  check('an address that is not on the list is refused', !made.ok && made.error.message.startsWith('bw_manual'), JSON.stringify(made.error ?? null));
+  await app.req('config.update', { kind: 'streamPreset', id: channel.id, data: { service: { ...doc.service, adapter: 'custom-rtmp' } } });
+  const own = await app.raw('bandwidthTest.servers', { streamPresetId: channel.id });
+  check('a server of the user\'s own has no choice to make', !own.ok && own.error.message.startsWith('bw_manual'), JSON.stringify(own.error ?? null));
+  await app.req('config.update', { kind: 'streamPreset', id: channel.id, data: { service: { ...doc.service, adapter: 'twitch', settings: { ...doc.service.settings, server: 'rtmps://127.0.0.1:1938/live' } } } });
+  const secure = await app.raw('bandwidthTest.servers', { streamPresetId: channel.id });
+  check('a channel on RTMPS is not moved to a plain address', !secure.ok && secure.error.message.startsWith('bw_manual'), JSON.stringify(secure.error ?? null));
+
   // The wizard shows it.
   await app.req('config.update', { kind: 'streamPreset', id: channel.id, data: { service: { ...doc.service, adapter: 'custom-rtmp' } } });
   const has = (selector) => app.evaluate(`!!document.querySelector('${selector}')`);
@@ -163,6 +182,20 @@ try {
   await sleep(300);
   const taken = await app.evaluate(`document.querySelector('[data-testid=wiz-bitrate]')?.value`);
   check('the suggestion is applied when chosen', Number(taken) >= 500 && Number(taken) < 1500, taken);
+
+  // The wizard chooses a server: the channel starts on the limiting relay, which cannot carry the rate.
+  const serverOf = async () => (await app.req('config.list')).items.streamPreset.find((p) => p.id === channel.id).service.settings.server;
+  await app.req('config.update', { kind: 'streamPreset', id: channel.id, data: { service: { ...doc.service, adapter: 'twitch' } } });
+  await sleep(800);
+  limitKbps = 800;
+  await app.click('[data-testid=wiz-server-auto]');
+  for (let i = 0; i < 90 && !(await has('[data-testid=wiz-server-result]')); i++) await sleep(500);
+  limitKbps = 0;
+  const chosen = await app.evaluate(`document.querySelector('[data-testid=wiz-server-result]')?.textContent ?? ''`);
+  check('the server that carried the rate is suggested, and nothing changes yet', /Direct/.test(chosen) && (await serverOf()).endsWith(':1935/live'), chosen);
+  await app.click('[data-testid=wiz-server-use]');
+  await sleep(800);
+  check('the channel gets it when the user takes it', (await serverOf()) === 'rtmp://127.0.0.1:1936/live', await serverOf());
   check('closes normally', (await app.quit()) === 0, `${app.exit}`);
 } catch (e) {
   check('run completed', false, e.stack ?? String(e));

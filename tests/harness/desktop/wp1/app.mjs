@@ -50,12 +50,12 @@ async function connect(target) {
   return { ws, cdp, evaluate };
 }
 
-export async function launch(dataDir, { args = ['--dev-template'], port = 9223 } = {}) {
+export async function launch(dataDir, { args = ['--dev-template'], port = 9223, browserArgs = '' } = {}) {
   mkdirSync(dataDir, { recursive: true });
   const proc = spawn(EXE, ['--qt', '--data-dir', win32(dataDir), ...args], {
     cwd: `${PREVIEW}/runtime/bin/64bit`,
     stdio: 'ignore',
-    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
+    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} ${browserArgs}`.trim() },
   });
   const app = { proc, pid: proc.pid, exit: null };
   proc.on('exit', (c, signal) => { app.exit = c ?? signal ?? 'gone'; });

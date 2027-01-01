@@ -245,6 +245,7 @@ export const COMMANDS = [
   'encoderTest.start',
   'bandwidthTest.start',
   'bandwidthTest.cancel',
+  'bandwidthTest.servers',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -281,6 +282,7 @@ export const EVENTS = [
   'window.changed',
   'encoderTest.result',
   'bandwidthTest.result',
+  'bandwidthTest.servers',
   'account.flextvPrepareFailed',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
@@ -823,6 +825,7 @@ export interface EventPayloads {
   'window.changed': WindowState;
   'encoderTest.result': EncoderTestResult;
   'bandwidthTest.result': BandwidthTestResult;
+  'bandwidthTest.servers': { servers: IngestServer[] };
   'account.flextvPrepareFailed': { reason: string };
 }
 
@@ -1044,6 +1047,13 @@ export interface WindowState {
   hideFromCapture: boolean;
   captureExclusionSupported: boolean;
 }
+export interface IngestServer {
+  name: string;
+  url: string;
+  /** TCP connect time; -1 = no answer. */
+  ms: number;
+}
+
 export interface BandwidthTestResult {
   ok: boolean;
   targetKbps: number;

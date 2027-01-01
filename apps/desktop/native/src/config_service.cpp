@@ -981,6 +981,29 @@ bool ConfigService::bandwidth_target(const std::string &stream_preset_id, Bandwi
 	return true;
 }
 
+std::vector<std::pair<std::string, std::string>> ConfigService::twitch_servers() const
+{
+	std::vector<std::pair<std::string, std::string>> out;
+	obs_module_t *module = obs_initialized() ? obs_get_module("rtmp-services") : nullptr;
+	char *path = module ? obs_find_module_file(module, "services.json") : nullptr;
+	OBSDataAutoRelease file = path ? obs_data_create_from_json_file(path) : nullptr;
+	bfree(path);
+	OBSDataArrayAutoRelease services = file ? obs_data_get_array(file, "services") : nullptr;
+	for (size_t i = 0; services && i < obs_data_array_count(services); ++i) {
+		OBSDataAutoRelease s = obs_data_array_item(services, i);
+		if (strcmp(obs_data_get_string(s, "name"), "Twitch") != 0)
+			continue;
+		OBSDataArrayAutoRelease servers = obs_data_get_array(s, "servers");
+		for (size_t j = 0; j < obs_data_array_count(servers); ++j) {
+			OBSDataAutoRelease one = obs_data_array_item(servers, j);
+			const std::string url = obs_data_get_string(one, "url");
+			if (url.rfind("rtmp://", 0) == 0)
+				out.emplace_back(obs_data_get_string(one, "name"), url);
+		}
+	}
+	return out;
+}
+
 Destination ConfigService::recording_destination(obs_data_t *preset) const
 {
 	Destination d;

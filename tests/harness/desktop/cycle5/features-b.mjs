@@ -1,5 +1,5 @@
 // Cycle 5, part B: the YouTube account link against a made-up service on this computer (OUT-04), the service
-// limits in the server list (OUT-03), and what a PC without VLC or NVIDIA's SDK shows (SRC-10/23).
+// limits in the server list (OUT-03), the chat dock of a broadcast, and what a PC without VLC or NVIDIA's SDK shows (SRC-10/23).
 // Nothing leaves this computer; the test stands in for the browser.
 // Usage: node features-b.mjs <new workdir>   Env: BS_PREVIEW
 import { createHash, randomBytes } from 'node:crypto';
@@ -83,7 +83,8 @@ let app;
 try {
   await new Promise((r) => mock.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${mock.address().port}`;
-  app = await launch(data, { args: ['--dev-template', '--account-test-base', base] });
+  // YouTube is made unreachable for the web views, so the chat dock this opens loads nothing from outside.
+  app = await launch(data, { args: ['--dev-template', '--account-test-base', base], browserArgs: '--host-resolver-rules="MAP www.youtube.com 127.0.0.1:9"' });
   const answers = [];
   const call = async (cmd, params) => {
     const m = await app.raw(cmd, params);
@@ -131,6 +132,40 @@ try {
   check('upcoming broadcasts are listed, finished ones not', list.result?.broadcasts.length === 1 && list.result.broadcasts[0].title === '예정 방송', JSON.stringify(list.result ?? list.error));
   const saved = await call('account.setBroadcast', { broadcastId: 'b1', title: '새 제목', description: '설명', scheduledStartTime: '2027-01-01T00:00:00Z' });
   check('the title is changed and the rest kept', saved.ok && seen.put?.snippet.title === '새 제목' && seen.put.snippet.description === '설명' && seen.put.snippet.scheduledStartTime === '2027-01-01T00:00:00Z', JSON.stringify(seen.put));
+  // The chat dock, through the channel's account panel.
+  const q = (s) => `document.querySelector(${JSON.stringify(s)})`;
+  const until = async (f) => {
+    for (let i = 0; i < 40; i++) {
+      if (await f()) return true;
+      await sleep(200);
+    }
+    return false;
+  };
+  const docks = async () => (await app.req('dock.list')).docks;
+  await app.req('config.update', { kind: 'streamPreset', id: preset.id, data: { service: { ...preset.service, adapter: 'youtube' } } });
+  await app.evaluate(`(async () => { for (const b of document.querySelectorAll('.topbar button')) { b.click(); await new Promise((r) => setTimeout(r, 150));
+    const item = [...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.includes('프로필·프리셋 관리…'));
+    if (item) { item.click(); return; } b.click(); await new Promise((r) => setTimeout(r, 80)); } })()`);
+  await until(() => app.evaluate(`!!${q('[data-testid=config-manager]')}`));
+  await app.evaluate(`[...document.querySelectorAll('[role=dialog] button, [role=dialog] [role=tab]')].find((b) => b.textContent.trim().startsWith('송출 대상'))?.click()`);
+  await sleep(500);
+  await app.evaluate(`[...document.querySelectorAll('[data-testid=config-manager] .list__item')].find((b) => b.textContent.includes(${JSON.stringify(preset.name)}))?.click()`);
+  check('the connected channel offers its broadcasts', await until(() => app.evaluate(`!!${q('[data-testid=yt-broadcasts]')}`)));
+  await app.evaluate(`${q('[data-testid=yt-broadcasts]')}.click()`);
+  await until(() => app.evaluate(`!!${q('[data-testid=yt-chat-dock]')}`));
+  await app.evaluate(`${q('[data-testid=yt-chat-dock]')}.click()`);
+  await until(async () => (await docks()).length > 0);
+  const first = await docks();
+  check('the chat of the picked broadcast opens in a dock', first.length === 1 && first[0].url === 'https://www.youtube.com/live_chat?is_popout=1&v=b1' && first[0].visible && first[0].muted, JSON.stringify(first.map((d) => [d.name, d.url, d.visible])));
+  await app.req('dock.update', { id: first[0].id, url: 'https://www.youtube.com/live_chat?is_popout=1&v=old', visible: false });
+  await sleep(500);
+  await app.evaluate(`${q('[data-testid=yt-chat-dock]')}.click()`);
+  await until(async () => (await docks())[0].visible);
+  const again = await docks();
+  check('the next time the same dock is used', again.length === 1 && again[0].id === first[0].id && again[0].url.endsWith('v=b1') && again[0].visible, JSON.stringify(again.map((d) => [d.url, d.visible])));
+  await app.req('dock.remove', { id: first[0].id });
+  await app.evaluate(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === '닫기')?.click()`);
+
   const applied = await call('account.apply', { presetId: preset.id });
   const after = (await app.req('config.list')).items.streamPreset.find((p) => p.id === preset.id);
   check('the server goes into the channel', applied.result?.server === 'rtmps://a.rtmps.example.invalid/live2' && after.service.settings.server === applied.result.server, JSON.stringify(applied.error ?? after.service.settings.server));

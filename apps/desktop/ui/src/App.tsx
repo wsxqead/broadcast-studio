@@ -166,9 +166,7 @@ export function App() {
   // Co-broadcast panel: its code (and the call library) is loaded only when first opened.
   const [collabOpen, setCollabOpen] = useState(false);
   const [collabUsed, setCollabUsed] = useState(false);
-  useEffect(() => {
-    if (collabOpen) setCollabUsed(true);
-  }, [collabOpen]);
+  if (collabOpen && !collabUsed) setCollabUsed(true);
   const [advancedAudio, setAdvancedAudio] = useState<{ focus?: string } | null>(null);
   // Preview editor options from the host workspace, applied once the engine is ready (Phase 5.3).
   const [editorPrefs, setEditorPrefs] = useState<(Partial<Pick<EditorState, 'snap' | 'snapScreen' | 'snapCenter' | 'snapSources' | 'safeAreas' | 'spacing' | 'snapDistance'>> & { mode?: EditorMode }) | null>(null);
@@ -195,7 +193,10 @@ export function App() {
     document.documentElement.dataset.theme = theme;
     window.localStorage.setItem('ui.theme', theme);
   }, [theme]);
+  // For the host event handlers, which are subscribed once: the language chosen now, not the one at start.
+  const langRef = useRef(lang);
   useEffect(() => {
+    langRef.current = lang;
     document.documentElement.lang = lang;
     window.localStorage.setItem('ui.lang', lang);
   }, [lang]);
@@ -268,8 +269,8 @@ export function App() {
         }
         if (name === 'account.flextvPrepareFailed') {
           const d = data as { reason: string };
-          const why = describeError(lang, new BridgeError('rejected', d.reason));
-          dispatch({ type: 'notice', level: 'error', text: translate(lang, 'notice.flextvPrepare', { d: why }), at: Date.now() });
+          const why = describeError(langRef.current, new BridgeError('rejected', d.reason));
+          dispatch({ type: 'notice', level: 'error', text: translate(langRef.current, 'notice.flextvPrepare', { d: why }), at: Date.now() });
         }
         if (name === 'output.error') {
           const d = data as { id: string; name?: string; message: string };

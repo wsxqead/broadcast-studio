@@ -207,6 +207,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 			opt.dialog_file = args[++i];
 		else if (a == L"--account-test-base" && has_value)
 			opt.account_test_base = utf8(args[++i]);
+		else if (a == L"--ingest-test-list" && has_value)
+			opt.ingest_test_list = utf8(args[++i]); // dev builds only (checked where it is used)
 		else if (a == L"--no-browser")
 			opt.browser = false;
 		else if (a == L"--qt")

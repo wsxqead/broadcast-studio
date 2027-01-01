@@ -110,6 +110,7 @@ export function LinkedAccount({ platform, presetId, onServer }: { platform: 'chz
           </Button>
         </div>
       )}
+      {status.connected && <p className="small muted" data-testid="link-chat-hint">{t('account.link.chat')}</p>}
       {message && <p className="small muted" role="status">{message}</p>}
     </fieldset>
   );

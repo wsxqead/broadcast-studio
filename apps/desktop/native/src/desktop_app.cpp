@@ -1748,6 +1748,7 @@ void DesktopApp::finish_shutdown()
 	long leaks = 0;
 	encoder_test_.abort(); // its encoders must be gone before libobs shuts down
 	bandwidth_test_.abort();
+	ingest_probe_.abort();
 	if (engine_) {
 		if (frontend_)
 			frontend_->closing();
@@ -1867,6 +1868,16 @@ LRESULT DesktopApp::on_message(UINT msg, WPARAM wparam, LPARAM lparam)
 					emit("bandwidthTest.result", d);
 				} else {
 					bandwidth_test_.tick();
+				}
+			}
+			if (ingest_probe_.active()) {
+				if (shutting_down_ || !engine_->active_outputs().empty() || engine_->recording_active()) {
+					ingest_probe_.abort();
+					OBSDataAutoRelease d = obs_data_create();
+					obs_data_set_string(d, "error", "aborted");
+					emit("bandwidthTest.result", d);
+				} else {
+					ingest_probe_.tick();
 				}
 			}
 			if (encoder_test_.active()) {
@@ -2412,6 +2423,7 @@ bool DesktopApp::handle_bandwidth_test(const protocol::Request &req, OBSDataAuto
 {
 	if (req.cmd == "bandwidthTest.cancel") {
 		bandwidth_test_.abort();
+		ingest_probe_.abort();
 		result = obs_data_create();
 		return true;
 	}
@@ -2424,13 +2436,51 @@ bool DesktopApp::handle_bandwidth_test(const protocol::Request &req, OBSDataAuto
 		return false;
 	}
 	std::string channel;
-	int64_t bitrate = 0;
-	if (!protocol::get_string(req.params, "streamPresetId", channel, err) ||
-	    !protocol::get_int(req.params, "bitrateKbps", bitrate, err))
+	if (!protocol::get_string(req.params, "streamPresetId", channel, err))
 		return false;
 	BandwidthTarget target;
 	if (!config_->bandwidth_target(channel, target, err))
 		return false;
+	// Server choice is offered only where a list and a test mode without going live both exist: Twitch. A channel
+	// on RTMPS keeps its hand-picked server, as the list has RTMP addresses only.
+	const bool listed = target.twitch && target.server.rfind("rtmp://", 0) == 0;
+	if (req.cmd == "bandwidthTest.servers") {
+		std::vector<IngestServer> servers = listed ? ingest_servers() : std::vector<IngestServer>();
+		if (servers.empty() || bandwidth_test_.active() || ingest_probe_.active()) {
+			err = {"rejected", servers.empty() ? "bw_manual|" : "bw_busy|"};
+			return false;
+		}
+		ingest_probe_.start(std::move(servers), [this](const std::vector<IngestServer> &found) {
+			OBSDataAutoRelease data = obs_data_create();
+			OBSDataArrayAutoRelease list = obs_data_array_create();
+			for (const IngestServer &s : found) {
+				OBSDataAutoRelease one = obs_data_create();
+				obs_data_set_string(one, "name", s.name.c_str());
+				obs_data_set_string(one, "url", s.url.c_str());
+				obs_data_set_int(one, "ms", s.ms);
+				obs_data_array_push_back(list, one);
+			}
+			obs_data_set_array(data, "servers", list);
+			emit("bandwidthTest.servers", data);
+		});
+		result = obs_data_create();
+		return true;
+	}
+	int64_t bitrate = 0;
+	if (!protocol::get_int(req.params, "bitrateKbps", bitrate, err))
+		return false;
+	if (obs_data_has_user_value(req.params, "server")) {
+		// Only an address of the list: the stream key never goes anywhere the page made up.
+		const std::string server = obs_data_get_string(req.params, "server");
+		bool known = false;
+		for (const IngestServer &s : listed ? ingest_servers() : std::vector<IngestServer>())
+			known = known || s.url == server;
+		if (!known) {
+			err = {"rejected", "bw_manual|"};
+			return false;
+		}
+		target.server = server;
+	}
 	std::string error;
 	const auto done = [this](obs_data_t *data) { emit("bandwidthTest.result", data); };
 	if (!bandwidth_test_.start(target, static_cast<int>(bitrate), done, error)) {
@@ -2439,6 +2489,25 @@ bool DesktopApp::handle_bandwidth_test(const protocol::Request &req, OBSDataAuto
 	}
 	result = obs_data_create();
 	return true;
+}
+
+std::vector<IngestServer> DesktopApp::ingest_servers() const
+{
+	std::vector<IngestServer> out;
+	if (!trusted_keys::kReleaseBuild && !options_.ingest_test_list.empty()) {
+		const std::string &list = options_.ingest_test_list;
+		for (size_t from = 0, to = 0; from < list.size(); from = to + 1) {
+			to = std::min(list.find(';', from), list.size());
+			const std::string one = list.substr(from, to - from);
+			const size_t bar = one.find('|');
+			if (bar != std::string::npos && one.compare(bar + 1, 17, "rtmp://127.0.0.1:") == 0)
+				out.push_back({one.substr(0, bar), one.substr(bar + 1)});
+		}
+		return out; // a test never reaches the real servers
+	}
+	for (auto &[name, url] : config_->twitch_servers())
+		out.push_back({std::move(name), std::move(url)});
+	return out;
 }
 
 bool DesktopApp::handle_encoder_test(const protocol::Request &req, OBSDataAutoRelease &result, protocol::Error &err)
