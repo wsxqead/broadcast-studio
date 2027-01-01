@@ -174,6 +174,13 @@
     "account.flextvDisconnect",
     "account.flextvProfile",
     "account.flextvApply",
+    "account.linkGet",
+    "account.linkSetClient",
+    "account.linkConnect",
+    "account.linkDisconnect",
+    "account.linkApply",
+    "account.linkTitle",
+    "account.linkSetTitle",
     "projector.open",
     "projector.close",
     "projector.list",
@@ -1529,6 +1536,41 @@
       "params": {"presetId": "string"},
       "result": "{server}",
       "notes": "as account.apply with FLEXTV stream-info; output.start/startAll to that server first call broadcast/prepare"
+    },
+    "account.linkGet": {
+      "params": {"platform": "string"},
+      "result": "{hasClient, connected, busy, redirectUri}",
+      "notes": "CHZZK|SOOP with the user's own application; no id, secret, token or key is returned"
+    },
+    "account.linkSetClient": {
+      "params": {"platform": "string", "clientId": "string", "clientSecret": "string", "partner": "string?"},
+      "result": "as account.linkGet",
+      "notes": "empty removes it; partner = SOOP platform_type"
+    },
+    "account.linkConnect": {
+      "params": {"platform": "string"},
+      "result": "{connected}",
+      "notes": "system browser, loopback listener on 47621 (CHZZK) or 47622 (SOOP, secret path); answered when the browser returns or after 180 s"
+    },
+    "account.linkDisconnect": {
+      "params": {"platform": "string"},
+      "result": "{revoked} or as account.linkGet",
+      "notes": "removes the stored grant; CHZZK is asked to revoke it, SOOP documents no revoke call"
+    },
+    "account.linkApply": {
+      "params": {"platform": "string", "presetId": "string"},
+      "result": "{server}",
+      "notes": "stream key to the Credential Manager; SOOP also gives the server, CHZZK does not (server \"\" = hand-typed one stays)"
+    },
+    "account.linkTitle": {
+      "params": {"platform": "string"},
+      "result": "{title}",
+      "notes": "read only"
+    },
+    "account.linkSetTitle": {
+      "params": {"platform": "string", "title": "string"},
+      "result": "{saved}",
+      "notes": "changes the broadcast title"
     },
     "collab.get": {
       "params": {},

@@ -85,12 +85,18 @@ try {
   // ---- ADV-06 hide from capture
   await sleep(500);
   // Meters and the clock move between the two pictures, so "shown" still differs at some points.
+  // Another window over ours (a Windows Security prompt once) or a minimized window makes the two screen
+  // comparisons meaningless: they are then reported as not run, with what was in the way.
+  const cover = win(app.proc.pid, 'covered', h);
+  const blocked = cover.minimized || cover.share > 0.05;
+  const why = blocked ? `SKIP screen comparison: ${cover.minimized ? 'minimized' : `covered ${(cover.share * 100).toFixed(0)}% by ${cover.classes.join()}`}` : '';
   const shownBefore = win(app.proc.pid, 'oncapture', h);
   await app.req('settings.set', { hideFromCapture: true });
   await sleep(700);
   check('the main window is excluded from capture', state(app, h).affinity === 0x11, `${state(app, h).affinity}`);
   const hiddenNow = win(app.proc.pid, 'oncapture', h);
-  check('a screen copy no longer shows it', shownBefore < 0.35 && hiddenNow > 0.85, `differing points before ${shownBefore.toFixed(2)}, hidden ${hiddenNow.toFixed(2)}`);
+  if (blocked) console.log(why);
+  else check('a screen copy no longer shows it', shownBefore < 0.35 && hiddenNow > 0.85, `differing points before ${shownBefore.toFixed(2)}, hidden ${hiddenNow.toFixed(2)}`);
   await app.req('panel.open', { panel: 'mixer', title: '믹서' });
   await app.req('projector.open', { type: 'program' });
   await sleep(1200);
@@ -100,7 +106,7 @@ try {
   await app.req('panel.close', { panel: 'mixer' });
   await app.req('settings.set', { hideFromCapture: false });
   await sleep(500);
-  check('turned off again', state(app, h).affinity === 0 && win(app.proc.pid, 'oncapture', h) < 0.35);
+  check('turned off again', state(app, h).affinity === 0 && (blocked || win(app.proc.pid, 'oncapture', h) < 0.35));
 
   // ---- ENV-08 fullscreen
   const before = state(app, h);

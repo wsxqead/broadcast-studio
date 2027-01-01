@@ -5,6 +5,7 @@
 // (no secret) whose id comes with the build. Secrets, refresh tokens and stream keys stay in the Windows
 // Credential Manager; none goes to the page or to a log. Nothing is sent unless the user presses a button (for
 // FLEXTV also when a linked channel starts streaming).
+// CHZZK and SOOP: the user's own registered application (both need its secret).
 
 #include <obs.hpp>
 
@@ -84,6 +85,13 @@ private:
 	// One call with a fresh access token; false with `err` set when it did not answer 200.
 	bool flextv_call(const char *method, const char *path, OBSDataAutoRelease &out, protocol::Error &err) const;
 	std::string flextv_api(const char *path) const;
+	// CHZZK and SOOP (params "platform").
+	bool link_handle(const protocol::Request &req, const std::string &panel, OBSDataAutoRelease &result, protocol::Error &err);
+	void link_status(const std::string &platform, obs_data_t *out);
+	std::string link_base(const std::string &platform) const;
+	std::string link_redirect(const std::string &platform) const; // the address the user registers
+	void link_connect(Done &done, const std::string &platform, const std::string &client, const std::string &secret);
+	bool link_access_token(const std::string &platform, std::string &token, protocol::Error &err) const;
 
 	HWND hwnd_;
 	UINT message_;

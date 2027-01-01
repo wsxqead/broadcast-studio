@@ -85,6 +85,23 @@ def on_screen_difference(h):
     return differ / len(points)
 
 
+def covered_by(h):
+    """Which other windows lie over the sample points of h (a screen comparison is meaningless then)."""
+    u.WindowFromPoint.restype = wt.HWND
+    u.WindowFromPoint.argtypes = [wt.POINT]
+    u.GetAncestor.restype = wt.HWND
+    u.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+    x, y, w, hh = rect(h)
+    points = [(x + w * i // 20, y + hh * j // 20) for i in range(3, 18) for j in range(3, 18)]
+    others = {}
+    for px, py in points:
+        top = u.GetAncestor(u.WindowFromPoint(wt.POINT(px, py)), 2)
+        if top and pid_of(top) != pid_of(h):
+            others[top] = others.get(top, 0) + 1
+    return {"share": sum(others.values()) / len(points), "minimized": bool(u.IsIconic(h)),
+            "classes": sorted({text(u.GetClassNameW, o) for o in others})}
+
+
 def main():
     pid, cmd, args = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
     if cmd == "list":
@@ -117,6 +134,9 @@ def main():
             u.ClientToScreen(h, ctypes.byref(p))
             x, y = p.x, p.y
         u.PostMessageW(h, msg, wparam, ((y & 0xFFFF) << 16) | (x & 0xFFFF))
+    elif cmd == "covered":
+        print(json.dumps(covered_by(h)))
+        return
     elif cmd == "close":
         u.PostMessageW(h, 0x0010, 0, 0)
     elif cmd == "restore":

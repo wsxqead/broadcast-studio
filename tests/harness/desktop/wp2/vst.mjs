@@ -1,6 +1,7 @@
 // VST 2.x filter (WP2): a DLL outside the standard VST folders can neither be chosen nor get loaded from a
-// saved file. Loading and processing are checked only when the test plugin was copied into such a folder by an
-// administrator (reported as SKIP otherwise).
+// saved file. For loading and processing, the app under test is given its own %CommonProgramFiles% (the variable
+// both the guard and obs-vst follow), so the test plugin sits in a "standard folder" without administrator rights
+// and nothing on the PC changes. Third-party plugins and the plugin's editor window are not covered.
 // Usage: node vst.mjs <new workdir>  Env: BS_PREVIEW, BS_FFMPEG_BIN, BS_OBS_SRC (obs-studio source), BS_VCVARS
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, copyFileSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
@@ -22,6 +23,11 @@ writeFileSync(`${build}/build.cmd`, `@call "${process.env.BS_VCVARS}" >nul\r\n@c
 const made = spawnSync('cmd', ['/c', '.\\build.cmd'], { cwd: build });
 if (made.status !== 0) throw new Error(`cl: ${made.stdout}${made.stderr}`);
 copyFileSync(`${build}/bs_test_gain.dll`, `${build}/outside.dll`);
+mkdirSync(`${work}/common/VST2`, { recursive: true });
+copyFileSync(`${build}/bs_test_gain.dll`, `${work}/common/VST2/bs_test_gain.dll`);
+// only for the programs started below (Windows rebuilds CommonProgramFiles from CommonProgramW6432)
+for (const key of Object.keys(process.env)) if (/^commonprogram(files|w6432)$/i.test(key)) delete process.env[key];
+process.env.CommonProgramFiles = process.env.CommonProgramW6432 = `${work}/common`.replaceAll('/', '\\');
 const ff = (...args) => spawnSync(`${process.env.BS_FFMPEG_BIN}/ffmpeg.exe`, ['-hide_banner', '-y', ...args], { encoding: 'utf8' });
 ff('-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-af', 'volume=4', '-ac', '2', '-t', '30', `${work}/tone.wav`);
 
@@ -87,10 +93,10 @@ try {
 
   check('a saved "source" of the VST filter type is not created', /source type vst_filter not available/.test(log));
 
-  // loading a real plugin needs it in a standard folder, which only an administrator can write to
-  const installed = listed.find((i) => i.name === 'bs_test_gain');
+  // the plugin in the (stand-in) standard folder
+  const installed = listed.find((i) => String(i.value).includes('bs_test_gain'));
   if (!installed) {
-    console.log(`SKIP load and process a plugin: copy ${build}/bs_test_gain.dll into "%CommonProgramFiles%\\VST2" (administrator)`);
+    check('the test plugin in the standard folder is listed', false, JSON.stringify(listed));
   } else {
     await app.req('source.setProperties', { sourceId, filter: 'vst', settings: { plugin_path: installed.value } });
     const filtered = await loudness();

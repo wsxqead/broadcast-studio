@@ -1173,11 +1173,19 @@ void ConfigService::tick_1s()
 		save_audio_state();
 }
 
+// A VST plugin's editor window changes state that no command reports: a document holding such a filter is
+// saved on leaving it (quit, or before a settings command that may switch it), changed or not.
+static bool holds_vst(obs_data_t *doc)
+{
+	return doc && std::strstr(obs_data_get_json(doc), "\"vst_filter\"");
+}
+
 void ConfigService::flush()
 {
-	if (content_dirty_)
+	const bool ready = engine_ && engine_->ready();
+	if (content_dirty_ || (ready && holds_vst(store_.get("sceneCollection", engine_->collection_id()))))
 		save_content_state();
-	if (audio_dirty_)
+	if (audio_dirty_ || (ready && holds_vst(store_.get("audioPreset", str(store_.get("profile", active_profile_id()), "audioPresetId")))))
 		save_audio_state();
 }
 
@@ -2050,10 +2058,8 @@ bool ConfigService::handle(const protocol::Request &req, OBSDataAutoRelease &res
 	obs_data_t *p = req.params;
 	const bool live = engine_ && engine_->ready() && !engine_->everything_settled();
 	// Pending scene edits go to the file first (a duplicate/export must not copy an older version).
-	if (content_dirty_ && c != "config.list")
-		save_content_state();
-	if (audio_dirty_ && c != "config.list")
-		save_audio_state();
+	if (c != "config.list")
+		flush();
 
 	if (c.rfind("custom.", 0) == 0)
 		return handle_custom(req, result, err);

@@ -63,6 +63,12 @@ try {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'youtube'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   if (!youtube) await app.evaluate(`[...document.querySelectorAll('[data-testid=config-manager] button')].find((b) => b.textContent.includes('YouTube'))?.click()`);
   check('a YouTube channel has the account panel asking for the OAuth client', (await until(() => has('[data-testid=youtube-account]'))) && (await has('[data-testid=yt-client-id]')));
+  for (const [platform, port] of [['chzzk', 47621], ['soop', 47622]]) {
+    await app.evaluate(`(() => { const s = [...document.querySelectorAll('[data-testid=config-manager] select')].find((x) => [...x.options].some((o) => o.value === '${platform}'));
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, '${platform}'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    check(`a ${platform} channel shows the address to register and asks for the application`,
+      (await until(() => has(`[data-testid=${platform}-account] [data-testid=link-client-id]`))) && (await text('[data-testid=link-redirect]')).startsWith(`http://localhost:${port}/callback`));
+  }
   await app.evaluate(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === '닫기')?.click()`);
   await sleep(500);
 

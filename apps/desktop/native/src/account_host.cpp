@@ -25,6 +25,8 @@ constexpr const char *kFlextvRefresh = "account:flextv:refresh-token";
 constexpr const char *kFlextvServer = "account:flextv:server"; // not secret; kept with the link it belongs to
 // The callbacks registered for the FLEXTV client; the service compares them exactly.
 constexpr unsigned short kFlextvPorts[] = {47613, 47614, 47615};
+// CHZZK and SOOP compare the registered callback exactly, so each has one fixed port.
+constexpr unsigned short kChzzkPort = 47621, kSoopPort = 47622;
 
 std::wstring widen(const std::string &s)
 {
@@ -58,6 +60,36 @@ std::string url_decode(const std::string &s)
 			out += s[i] == '+' ? ' ' : s[i];
 		}
 	return out;
+}
+
+std::string link_name(const std::string &platform, const char *what)
+{
+	return "account:" + platform + ":" + what;
+}
+
+// CHZZK wraps its answers in "content".
+OBSDataAutoRelease content_of(const std::string &reply)
+{
+	OBSDataAutoRelease d = obs_data_create_from_json(reply.c_str());
+	if (d && obs_data_has_user_value(d, "content"))
+		return obs_data_get_obj(d, "content");
+	return d;
+}
+
+std::string form(std::initializer_list<std::pair<const char *, std::string>> fields)
+{
+	std::string out;
+	for (const auto &[key, value] : fields)
+		out += std::string(out.empty() ? "" : "&") + key + "=" + url_encode(value);
+	return out;
+}
+
+std::string json(std::initializer_list<std::pair<const char *, std::string>> fields)
+{
+	OBSDataAutoRelease d = obs_data_create();
+	for (const auto &[key, value] : fields)
+		obs_data_set_string(d, key, value.c_str());
+	return obs_data_get_json(d);
 }
 
 std::string base64url(const unsigned char *data, size_t n)
@@ -157,7 +189,8 @@ DWORD http(const char *method, const std::string &url, const std::string &bearer
 }
 
 // Serves the loopback listener until the browser returns with our state, the wait ends or it is cancelled.
-bool wait_for_code(SOCKET listener, const std::string &state, const std::atomic<bool> &cancel, std::string &code)
+bool wait_for_code(SOCKET listener, const std::string &state, const std::atomic<bool> &cancel, std::string &code,
+		   const std::string &secret_path = "")
 {
 	bool answered = false;
 	const ULONGLONG until = GetTickCount64() + kSignInMs;
@@ -191,7 +224,8 @@ bool wait_for_code(SOCKET listener, const std::string &state, const std::atomic<
 			}
 		}
 		// Anything without our own state (another program, a favicon) is ignored.
-		const bool ours = got_state == state;
+		const bool ours = secret_path.empty() ? got_state == state
+						      : !got_code.empty() && request.rfind("GET " + secret_path + "?", 0) == 0;
 		const std::string page = ours ? "<!doctype html><meta charset=utf-8><p>Onframe: you can close this window.</p>" : "";
 		const std::string response = std::string(ours ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") +
 					     "\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: " + std::to_string(page.size()) +
@@ -394,6 +428,8 @@ bool AccountHost::handle(const protocol::Request &req, const std::string &panel,
 	};
 	if (c.rfind("account.flextv", 0) == 0)
 		return flextv_handle(req, panel, result, err);
+	if (c.rfind("account.link", 0) == 0)
+		return link_handle(req, panel, result, err);
 	if (c == "account.get")
 		return answer_status();
 	if (c == "account.cancel") {
@@ -585,7 +621,8 @@ std::vector<AccountHost::Reply> AccountHost::drain()
 			if (!settings) {
 				d.err = {"not_found", "not_found|streamPreset"};
 			} else {
-				obs_data_set_string(settings, "server", d.server.c_str());
+				if (!d.server.empty())
+					obs_data_set_string(settings, "server", d.server.c_str());
 				OBSDataAutoRelease data = obs_data_create();
 				obs_data_set_obj(data, "service", service);
 				obs_data_set_string(update, "kind", "streamPreset");
@@ -593,7 +630,7 @@ std::vector<AccountHost::Reply> AccountHost::drain()
 				obs_data_set_obj(update, "data", data);
 				obs_data_set_string(secret, "presetId", d.preset.c_str());
 				obs_data_set_string(secret, "value", d.key.c_str());
-				if (!call_("config.update", update, r1, e) || !call_("secret.set", secret, r2, e)) {
+				if ((!d.server.empty() && !call_("config.update", update, r1, e)) || !call_("secret.set", secret, r2, e)) {
 					d.err = e;
 				} else {
 					OBSDataAutoRelease result = obs_data_create();
@@ -891,5 +928,295 @@ bool AccountHost::prepare_then(const protocol::Request &req, const std::string &
 			done.epoch = epoch;
 		},
 		req.id, panel);
+	return true;
+}
+
+// ---- CHZZK (chzzk.gitbook.io/chzzk) and SOOP (developers.sooplive.com/docs/api)
+
+std::string AccountHost::link_base(const std::string &platform) const
+{
+	if (!test_base_.empty())
+		return test_base_ + "/" + platform;
+	return platform == "chzzk" ? "https://openapi.chzzk.naver.com" : "https://openapi.sooplive.com";
+}
+
+std::string AccountHost::link_redirect(const std::string &platform) const
+{
+	if (platform == "chzzk")
+		return "http://localhost:" + std::to_string(kChzzkPort) + "/callback";
+	// SOOP documents no "state": an unguessable path, made once, stands for it.
+	std::string path, error;
+	if (!credential_store::get(link_name(platform, "callback"), path) || path.empty()) {
+		path = random_text();
+		if (path.empty() || !credential_store::set(link_name(platform, "callback"), path, error, "SOOP callback"))
+			return "";
+	}
+	return "http://localhost:" + std::to_string(kSoopPort) + "/callback/" + path;
+}
+
+void AccountHost::link_status(const std::string &platform, obs_data_t *out)
+{
+	obs_data_set_bool(out, "hasClient", credential_store::exists(link_name(platform, "client-id")) &&
+						    credential_store::exists(link_name(platform, "client-secret")));
+	obs_data_set_bool(out, "connected", credential_store::exists(link_name(platform, "refresh-token")));
+	obs_data_set_bool(out, "busy", busy_);
+	obs_data_set_string(out, "redirectUri", link_redirect(platform).c_str());
+	if (!test_base_.empty()) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		obs_data_set_string(out, "pendingUrl", pending_url_.c_str());
+	}
+}
+
+void AccountHost::link_connect(Done &done, const std::string &platform, const std::string &client, const std::string &secret)
+{
+	const bool chzzk = platform == "chzzk";
+	const std::string state = random_text(), redirect = link_redirect(platform);
+	const auto failed = [&](const char *why) { done.err = {"rejected", why}; };
+	if (state.empty() || redirect.empty())
+		return failed("account_failed|random");
+	WSADATA wsa{};
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+		return failed("account_failed|network");
+	const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	const BOOL exclusive = TRUE; // no other program may share the callback port
+	setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&exclusive), sizeof exclusive);
+	sockaddr_in at{};
+	at.sin_family = AF_INET;
+	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	at.sin_port = htons(chzzk ? kChzzkPort : kSoopPort);
+	if (listener == INVALID_SOCKET || bind(listener, reinterpret_cast<sockaddr *>(&at), sizeof at) != 0 || listen(listener, 4) != 0) {
+		if (listener != INVALID_SOCKET)
+			closesocket(listener);
+		WSACleanup();
+		return failed("account_failed|listen");
+	}
+	const std::string url =
+		chzzk ? (test_base_.empty() ? std::string("https://chzzk.naver.com") : link_base(platform)) + "/account-interlock?" +
+				form({{"clientId", client}, {"redirectUri", redirect}, {"state", state}})
+		      : link_base(platform) + "/auth/code?" + form({{"client_id", client}});
+	if (test_base_.empty()) {
+		ShellExecuteW(nullptr, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	} else {
+		std::lock_guard<std::mutex> lock(mutex_);
+		pending_url_ = url;
+	}
+	std::string code;
+	const std::string secret_path = chzzk ? "" : redirect.substr(redirect.find('/', 7));
+	const bool answered = wait_for_code(listener, state, cancel_, code, secret_path);
+	closesocket(listener);
+	WSACleanup();
+	if (cancel_)
+		return failed("cancelled|");
+	if (code.empty())
+		return failed(answered ? "account_denied|" : "account_timeout|");
+	std::string reply, error;
+	const DWORD status =
+		chzzk ? http("POST", link_base(platform) + "/auth/v1/token", "", "application/json",
+			     json({{"grantType", "authorization_code"}, {"clientId", client}, {"clientSecret", secret}, {"code", code}, {"state", state}}),
+			     reply)
+		      : http("POST", link_base(platform) + "/auth/token", "", "application/x-www-form-urlencoded",
+			     form({{"grant_type", "authorization_code"}, {"client_id", client}, {"client_secret", secret},
+				   {"redirect_uri", redirect}, {"code", code}}),
+			     reply);
+	OBSDataAutoRelease d = content_of(reply);
+	const std::string refresh = d ? obs_data_get_string(d, chzzk ? "refreshToken" : "refresh_token") : "";
+	if (status != 200 || refresh.empty()) {
+		done.err = service_error(status);
+		return;
+	}
+	if (!credential_store::set(link_name(platform, "refresh-token"), refresh, error, "streaming account")) {
+		done.err = {"rejected", "credential|" + error};
+		return;
+	}
+	host_log::info("account: %s connected", platform.c_str());
+	OBSDataAutoRelease result = obs_data_create();
+	obs_data_set_bool(result, "connected", true);
+	done.result = result.Get();
+}
+
+bool AccountHost::link_access_token(const std::string &platform, std::string &token, protocol::Error &err) const
+{
+	const bool chzzk = platform == "chzzk";
+	std::string client, secret, refresh;
+	if (!credential_store::get(link_name(platform, "client-id"), client) ||
+	    !credential_store::get(link_name(platform, "client-secret"), secret) ||
+	    !credential_store::get(link_name(platform, "refresh-token"), refresh)) {
+		err = {"rejected", "account_signin|"};
+		return false;
+	}
+	std::string reply, error;
+	const DWORD status =
+		chzzk ? http("POST", link_base(platform) + "/auth/v1/token", "", "application/json",
+			     json({{"grantType", "refresh_token"}, {"refreshToken", refresh}, {"clientId", client}, {"clientSecret", secret}}), reply)
+		      : http("POST", link_base(platform) + "/auth/token", "", "application/x-www-form-urlencoded",
+			     form({{"grant_type", "refresh_token"}, {"client_id", client}, {"client_secret", secret}, {"refresh_token", refresh}}),
+			     reply);
+	OBSDataAutoRelease d = content_of(reply);
+	token = d ? obs_data_get_string(d, chzzk ? "accessToken" : "access_token") : "";
+	const std::string next = d ? obs_data_get_string(d, chzzk ? "refreshToken" : "refresh_token") : "";
+	if (status == 400 || status == 401) {
+		credential_store::remove(link_name(platform, "refresh-token"));
+		err = {"rejected", "account_signin|"};
+		return false;
+	}
+	if (status != 200 || token.empty()) {
+		err = service_error(status);
+		return false;
+	}
+	// CHZZK's refresh token works once: the new one is stored before anything else happens.
+	if (!next.empty() && !credential_store::set(link_name(platform, "refresh-token"), next, error, "streaming account")) {
+		err = {"rejected", "credential|" + error};
+		return false;
+	}
+	return true;
+}
+
+bool AccountHost::link_handle(const protocol::Request &req, const std::string &panel, OBSDataAutoRelease &result,
+			      protocol::Error &err)
+{
+	const std::string &c = req.cmd;
+	std::string platform;
+	if (!protocol::get_string(req.params, "platform", platform, err, 16))
+		return true;
+	if (platform != "chzzk" && platform != "soop") {
+		err = {"invalid_params", "platform"};
+		return true;
+	}
+	const bool chzzk = platform == "chzzk";
+	const auto answer_status = [&]() {
+		result = obs_data_create();
+		link_status(platform, result);
+		return true;
+	};
+	if (c == "account.linkGet")
+		return answer_status();
+	if (busy_) {
+		err = {"rejected", "account_busy|"};
+		return true;
+	}
+	if (c == "account.linkSetClient") {
+		const std::string id = obs_data_get_string(req.params, "clientId"), secret = obs_data_get_string(req.params, "clientSecret"),
+				  partner = obs_data_get_string(req.params, "partner");
+		const auto clean = [](const std::string &s) {
+			return s.size() <= 256 && std::all_of(s.begin(), s.end(), [](unsigned char ch) { return ch > 0x20 && ch < 0x7F; });
+		};
+		if (!clean(id) || !clean(secret) || partner.size() > 128) {
+			err = {"invalid_params", "invalid|client"};
+			return true;
+		}
+		// Another application cannot use the old grant.
+		credential_store::remove(link_name(platform, "refresh-token"));
+		credential_store::remove(link_name(platform, "partner"));
+		std::string error;
+		if (id.empty() || secret.empty()) {
+			credential_store::remove(link_name(platform, "client-id"));
+			credential_store::remove(link_name(platform, "client-secret"));
+		} else if (!credential_store::set(link_name(platform, "client-id"), id, error, "streaming account client") ||
+			   !credential_store::set(link_name(platform, "client-secret"), secret, error, "streaming account client") ||
+			   (!partner.empty() && !credential_store::set(link_name(platform, "partner"), partner, error, "streaming account client"))) {
+			err = {"rejected", "credential|" + error};
+			return true;
+		}
+		return answer_status();
+	}
+	if (c == "account.linkConnect") {
+		std::string id, secret;
+		if (!credential_store::get(link_name(platform, "client-id"), id) ||
+		    !credential_store::get(link_name(platform, "client-secret"), secret)) {
+			err = {"rejected", "account_no_client|"};
+			return true;
+		}
+		start([this, platform, id, secret](Done &done) { link_connect(done, platform, id, secret); }, req.id, panel);
+		return false;
+	}
+	if (c == "account.linkDisconnect") {
+		std::string refresh, id, secret;
+		if (!credential_store::get(link_name(platform, "refresh-token"), refresh))
+			return answer_status();
+		// The stored copy goes first: the link is gone here even if the service cannot be reached.
+		credential_store::remove(link_name(platform, "refresh-token"));
+		// SOOP documents no revoke call: its grant is withdrawn on its own site.
+		if (!chzzk || !credential_store::get(link_name(platform, "client-id"), id) ||
+		    !credential_store::get(link_name(platform, "client-secret"), secret))
+			return answer_status();
+		const std::string url = link_base(platform) + "/auth/v1/token/revoke";
+		const std::string body = json({{"clientId", id}, {"clientSecret", secret}, {"token", refresh}, {"tokenTypeHint", "refresh_token"}});
+		start(
+			[url, body](Done &done) {
+				std::string reply;
+				const DWORD status = http("POST", url, "", "application/json", body, reply);
+				OBSDataAutoRelease r = obs_data_create();
+				obs_data_set_bool(r, "revoked", status == 200);
+				done.result = r.Get();
+			},
+			req.id, panel);
+		return false;
+	}
+	if (c == "account.linkApply" || c == "account.linkTitle" || c == "account.linkSetTitle") {
+		const bool apply = c == "account.linkApply", set = c == "account.linkSetTitle";
+		std::string preset, title;
+		if (apply && !protocol::get_string(req.params, "presetId", preset, err, 128))
+			return true;
+		if (set && !protocol::get_string(req.params, "title", title, err, 400))
+			return true;
+		start(
+			[this, platform, chzzk, apply, set, preset, title](Done &done) {
+				std::string token, reply, partner;
+				if (!link_access_token(platform, token, done.err))
+					return;
+				credential_store::get(link_name(platform, "partner"), partner);
+				DWORD status = 0;
+				if (chzzk) {
+					const std::string url = link_base(platform) + (apply ? "/open/v1/streams/key" : "/open/v1/lives/setting");
+					status = set ? http("PATCH", url, token, "application/json", json({{"defaultLiveTitle", title}}), reply)
+						     : http("GET", url, token, "application/json", "", reply);
+				} else {
+					// The title comes with the ingest information. "platform_type" is the partner name SOOP approved.
+					status = http("POST", link_base(platform) + (set ? "/broad/info/update" : "/broad/rtmp"), "",
+						      "application/x-www-form-urlencoded",
+						      set ? form({{"access_token", token}, {"title", title}})
+							  : form({{"access_token", token}, {"auth_type", "api"}, {"platform_type", partner.empty() ? "SOOP" : partner}}),
+						      reply);
+				}
+				OBSDataAutoRelease d = chzzk ? content_of(reply) : OBSDataAutoRelease(obs_data_create_from_json(reply.c_str()));
+				if (status != 200 || (!chzzk && (!d || obs_data_get_int(d, "result") != 1))) {
+					done.err = service_error(status == 200 ? 400 : status);
+					return;
+				}
+				OBSDataAutoRelease out = obs_data_create();
+				OBSDataAutoRelease data = d && !chzzk ? obs_data_get_obj(d, "data") : nullptr;
+				if (set) {
+					obs_data_set_bool(out, "saved", true);
+				} else if (apply) {
+					if (chzzk) {
+						// No server address in the reference: the hand-typed one stays.
+						done.key = d ? obs_data_get_string(d, "streamKey") : "";
+					} else if (data) {
+						done.server = obs_data_get_string(data, "rtmp");
+						done.key = obs_data_get_string(data, "key");
+						if (done.server.rfind("rtmp://", 0) != 0 && done.server.rfind("rtmps://", 0) != 0)
+							done.key.clear();
+					}
+					if (done.key.empty()) {
+						done.err = {"rejected", "account_no_key|"};
+						return;
+					}
+					done.preset = preset;
+					return;
+				} else if (chzzk) {
+					obs_data_set_string(out, "title", d ? obs_data_get_string(d, "defaultLiveTitle") : "");
+				} else {
+					// The reference names the block "info", its example "data".
+					OBSDataAutoRelease info = data ? obs_data_get_obj(data, "data") : nullptr;
+					if (data && !info)
+						info = obs_data_get_obj(data, "info");
+					obs_data_set_string(out, "title", info ? obs_data_get_string(info, "title") : "");
+				}
+				done.result = out.Get();
+			},
+			req.id, panel);
+		return false;
+	}
+	err = {"unknown_command", c};
 	return true;
 }
