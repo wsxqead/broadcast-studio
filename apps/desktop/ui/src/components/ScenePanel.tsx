@@ -114,7 +114,15 @@ function TransitionBar() {
 }
 
 export function ScenePanel() {
-  const { state, actions, openFilters, run } = useApp();
+  const { state, actions, openFilters, run, bridge } = useApp();
+  // As in OBS, a scene just added or duplicated is shown (in studio mode: prepared), so new sources go into it.
+  const thenShow = async (made: Promise<boolean>, name: string) => {
+    if (!(await made)) return false;
+    const list = await bridge.request<{ scenes: { id: string; name: string }[] }>('scene.list').catch(() => undefined);
+    const scene = list?.scenes.find((s) => s.name === name.trim());
+    if (scene) await actions.sceneSelect(scene.id);
+    return true;
+  };
   const t = useT();
   const scenes = state.scenes;
   const list = scenes?.scenes ?? [];
@@ -249,7 +257,7 @@ export function ScenePanel() {
         <NameDialog
           title={t('scenes.addTitle')}
           initial={nextName((n) => t('scenes.defaultName', { n }), list.map((s) => s.name))}
-          onSubmit={(name) => actions.sceneCreate(name)}
+          onSubmit={(name) => thenShow(actions.sceneCreate(name), name)}
           onCancel={() => setDialog(null)}
         />
       )}
@@ -266,7 +274,7 @@ export function ScenePanel() {
           title={t('scenes.duplicateTitle')}
           initial={t('scenes.copyName', { name: dialog.scene.name })}
           hint={t('scenes.duplicateHint')}
-          onSubmit={(name) => actions.sceneDuplicate(dialog.scene?.id ?? '', name)}
+          onSubmit={(name) => thenShow(actions.sceneDuplicate(dialog.scene?.id ?? '', name), name)}
           onCancel={() => setDialog(null)}
         />
       )}

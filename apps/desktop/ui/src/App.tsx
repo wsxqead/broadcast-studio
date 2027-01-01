@@ -704,7 +704,12 @@ export function App() {
           void run('screenshot.take');
           break;
         case 'screenshot.source':
-          if (arg) void run('screenshot.take', { source: arg });
+          // The argument is a source id; older bindings hold the name.
+          if (arg)
+            void bridge
+              .request<{ sources: { id: string; name: string }[] }>('source.listAll')
+              .catch(() => ({ sources: [] }))
+              .then((r) => run('screenshot.take', { source: r.sources.find((x) => x.id === arg)?.name ?? arg }));
           break;
         case 'studio.toggle':
           void run('studio.set', { enabled: !s.scenes?.studio?.enabled });

@@ -118,7 +118,8 @@ export function HotkeyDialog({ onClose, onSaved }: { onClose: () => void; onSave
       : a === 'filter.toggle'
         ? filters
         : a === 'screenshot.source'
-          ? inputs.map((s) => ({ id: s.name, name: s.name }))
+          // Stored by id so that renaming the source keeps the shortcut; an older binding by name stays as it is.
+          ? inputs.map((s) => ({ id: rows.some((r) => r.action === a && r.arg === s.name) ? s.name : s.id, name: s.name }))
           : a === 'scene.select'
       ? scenes.map((s) => ({ id: s.id, name: s.name }))
       : a.startsWith('media.')

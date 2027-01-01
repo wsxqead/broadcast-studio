@@ -79,10 +79,21 @@ std::filesystem::path default_root(const std::filesystem::path &override_dir);
 Scan scan(const std::filesystem::path &where);
 
 struct GlobalAudio {
-	bool has_desktop = false, has_mic = false;
-	std::string desktop_device = "disabled", mic_device = "disabled";
-	double desktop_db = 0, mic_db = 0;
-	bool desktop_muted = false, mic_muted = false;
+	struct Channel {
+		std::string slot; // "desktop", "desktop2", "mic" ... "mic4"
+		std::string device;
+		double db = 0;
+		bool muted = false;
+		OBSData holder; // {filters:[...]} of that device
+	};
+	std::vector<Channel> channels;
+	const Channel *find(const std::string &slot) const
+	{
+		for (const auto &c : channels)
+			if (c.slot == slot)
+				return &c;
+		return nullptr;
+	}
 };
 
 struct Result {

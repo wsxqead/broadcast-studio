@@ -547,6 +547,11 @@ struct Node {
 	std::string our_type;
 };
 
+// OBS's keys for its global audio devices and this program's channel slots.
+constexpr std::pair<const char *, const char *> kGlobalDevices[] = {
+	{"DesktopAudioDevice1", "desktop"}, {"DesktopAudioDevice2", "desktop2"}, {"AuxAudioDevice1", "mic"},
+	{"AuxAudioDevice2", "mic2"},        {"AuxAudioDevice3", "mic3"},         {"AuxAudioDevice4", "mic4"}};
+
 class CollectionConverter {
 public:
 	CollectionConverter(obs_data_t *obs, const Capabilities &caps, Result &out, GlobalAudio &global)
@@ -562,7 +567,7 @@ public:
 			return false;
 		}
 		const size_t n = obs_data_array_count(arr);
-		nodes_.reserve(n);
+		nodes_.reserve(n + std::size(kGlobalDevices)); // the global devices are added below; pointers stay valid
 		for (size_t i = 0; i < n; ++i) {
 			OBSDataAutoRelease s = obs_data_array_item(arr, i);
 			Node node;
@@ -574,6 +579,21 @@ public:
 				continue;
 			node.kind = node.id == "scene" ? Node::Scene : node.id == "group" ? Node::Group : Node::Input;
 			nodes_.push_back(std::move(node));
+		}
+		for (const auto &[key, slot] : kGlobalDevices) {
+			OBSDataAutoRelease s = obs_data_get_obj(obs_, key);
+			if (!s)
+				continue;
+			Node node;
+			node.obj = OBSData(s.Get());
+			node.id = str(s, "id");
+			node.name = trim(str(s, "name"));
+			node.uuid = str(s, "uuid");
+			if (node.id.empty() || node.name.empty())
+				continue;
+			node.kind = Node::Input;
+			nodes_.push_back(std::move(node));
+			globals_[&nodes_.back()] = slot;
 		}
 		for (auto &nd : nodes_) {
 			by_name_[nd.name] = &nd;
@@ -683,24 +703,13 @@ private:
 
 	bool is_global(Node *n) const
 	{
-		return n == global_desktop_ || n == global_mic_;
+		return globals_.count(n) != 0;
 	}
 
 	void find_global_audio()
 	{
-		// OBS keeps the "Desktop Audio" / "Mic/Aux" devices as sources that no scene shows.
-		for (auto &nd : nodes_) {
-			if (nd.kind != Node::Input || referenced_.count(&nd))
-				continue;
-			const std::string t = strip_version(nd.id);
-			if (t == "wasapi_output_capture" && !global_desktop_)
-				global_desktop_ = &nd;
-			else if (t == "wasapi_input_capture" && !global_mic_)
-				global_mic_ = &nd;
-		}
-		const auto fill = [&](Node *n, bool desktop) {
-			if (!n)
-				return;
+		const auto fill = [&](Node *n, const std::string &slot) {
+			const bool desktop = slot.rfind("desktop", 0) == 0;
 			OBSDataAutoRelease st = obs_data_get_obj(n->obj, "settings");
 			std::string dev = str(st, "device_id");
 			if (dev.empty())
@@ -714,23 +723,24 @@ private:
 			double db = vol <= 0 ? -96.0 : 20.0 * std::log10(vol);
 			bool clamped = db > 26.0;
 			db = std::clamp(db, -96.0, 26.0);
-			if (desktop) {
-				global_.has_desktop = true;
-				global_.desktop_device = dev;
-				global_.desktop_db = db;
-				global_.desktop_muted = obs_data_get_bool(n->obj, "muted");
-			} else {
-				global_.has_mic = true;
-				global_.mic_device = dev;
-				global_.mic_db = db;
-				global_.mic_muted = obs_data_get_bool(n->obj, "muted");
-			}
-			report_.add("audio", clamped || !exists ? "partial" : "ok", n->name, clamped ? "volume_clamped" : exists ? "global_audio" : "global_audio");
+			GlobalAudio::Channel c;
+			c.slot = slot;
+			c.device = dev;
+			c.db = db;
+			c.muted = obs_data_get_bool(n->obj, "muted");
+			OBSDataAutoRelease holder = obs_data_create();
+			OBSDataArrayAutoRelease filters = convert_filters(*n);
+			obs_data_set_array(holder, "filters", filters);
+			c.holder = OBSData(holder.Get());
+			global_.channels.push_back(std::move(c));
+			report_.add("audio", clamped || !exists ? "partial" : "ok", n->name, clamped ? "volume_clamped" : "global_audio");
+			if (!desktop)
+				report_.add("audio", "manual", n->name, "mic_will_open");
 		};
-		fill(global_desktop_, true);
-		fill(global_mic_, false);
-		if (global_mic_)
-			report_.add("audio", "manual", global_mic_->name, "mic_will_open");
+		for (const auto &[key, slot] : kGlobalDevices)
+			for (auto &nd : nodes_)
+				if (const auto it = globals_.find(&nd); it != globals_.end() && it->second == slot)
+					fill(&nd, slot);
 	}
 
 	void report_modules()
@@ -1138,7 +1148,8 @@ private:
 			if (!hk)
 				continue;
 			if (nd.kind == Node::Input) {
-				const std::string arg = &nd == global_desktop_ ? "global:desktop" : &nd == global_mic_ ? "global:mic" : nd.out_id;
+				const auto global = globals_.find(&nd);
+				const std::string arg = global != globals_.end() ? "global:" + global->second : nd.out_id;
 				if (arg.empty())
 					continue;
 				add_hotkeys(hk, "libobs.mute", "audio.mute", arg, nd.name);
@@ -1146,7 +1157,7 @@ private:
 				add_hotkeys(hk, "libobs.push-to-talk", "audio.pushToTalk", arg, nd.name);
 				add_hotkeys(hk, "libobs.push-to-mute", "audio.pushToMute", arg, nd.name);
 				// Media controls of media and playlist sources (not of the two global devices).
-				if (&nd != global_desktop_ && &nd != global_mic_) {
+				if (global == globals_.end()) {
 					add_hotkeys(hk, "MediaSource.Play", "media.playPause", arg, nd.name);
 					add_hotkeys(hk, "MediaSource.Pause", "media.playPause", arg, nd.name);
 					add_hotkeys(hk, "MediaSource.Restart", "media.restart", arg, nd.name);
@@ -1222,7 +1233,7 @@ private:
 	std::vector<Node> nodes_;
 	std::map<std::string, Node *> by_name_, by_uuid_;
 	std::set<Node *> referenced_;
-	Node *global_desktop_ = nullptr, *global_mic_ = nullptr;
+	std::map<const Node *, std::string> globals_; // the global device sources and their slots
 	std::vector<OBSData> sources_doc_, scenes_doc_;
 	std::vector<OBSData> groups_doc_;
 	std::vector<Node *> scene_nodes_; // parallel to scenes_doc_ (emission order)
@@ -1602,23 +1613,22 @@ bool convert_profile(const Ini &ini, const std::string &fallback_name, obs_data_
 	obs_data_set_int(audio, "sampleRate", 48000);
 	rep.add("audio", sample_rate == 48000 ? "ok" : "partial", std::to_string(sample_rate) + " Hz", sample_rate == 48000 ? "" : "sample_rate_48000");
 	obs_data_set_string(audio, "name", ("OBS: " + out.profile_name).c_str());
-	obs_data_set_string(audio, "desktopDevice", global.has_desktop ? global.desktop_device.c_str() : "disabled");
-	obs_data_set_string(audio, "micDevice", global.has_mic ? global.mic_device.c_str() : "disabled");
-	obs_data_set_string(audio, "monitoringDevice", "default");
-	if (global.has_desktop || global.has_mic) {
-		OBSDataAutoRelease ch = obs_data_create();
-		const auto put = [&](const char *slot, bool on, double db, bool muted) {
-			if (!on)
-				return;
-			OBSDataAutoRelease st = obs_data_create();
-			obs_data_set_double(st, "volumeDb", db);
-			obs_data_set_bool(st, "muted", muted);
-			obs_data_set_obj(ch, slot, st);
-		};
-		put("desktop", global.has_desktop, global.desktop_db, global.desktop_muted);
-		put("mic", global.has_mic, global.mic_db, global.mic_muted);
-		obs_data_set_obj(audio, "channels", ch);
+	OBSDataAutoRelease ch = obs_data_create();
+	for (const auto &[key, slot] : kGlobalDevices) {
+		const GlobalAudio::Channel *c = global.find(slot);
+		obs_data_set_string(audio, (std::string(slot) + "Device").c_str(), c ? c->device.c_str() : "disabled");
+		if (!c)
+			continue;
+		OBSDataAutoRelease st = obs_data_create();
+		obs_data_set_double(st, "volumeDb", c->db);
+		obs_data_set_bool(st, "muted", c->muted);
+		OBSDataArrayAutoRelease filters = obs_data_get_array(c->holder, "filters");
+		obs_data_set_array(st, "filters", filters);
+		obs_data_set_obj(ch, slot, st);
 	}
+	obs_data_set_string(audio, "monitoringDevice", "default");
+	if (!global.channels.empty())
+		obs_data_set_obj(audio, "channels", ch);
 	if (!has_collection)
 		rep.add("audio", "manual", "devices", "devices_need_collection");
 	out.audio = audio.Get();
@@ -1711,10 +1721,12 @@ int self_test()
 	      "filters":[{"id":"crop_filter","name":"Crop","enabled":true,"settings":{"left":10}},{"id":"vst_filter","name":"VST","enabled":true,"settings":{"plugin_path":"C:/elsewhere/unknown.dll"}}]},
 	   {"id":"browser_source","name":"Web","uuid":"u-web","settings":{"url":"https://user:pw@overlay.example/widget?theme=dark&token=abc&lang=ko","width":800,"height":600}},
 	   {"id":"image_source","name":"Img","uuid":"u-img","settings":{"file":"C:/missing/logo.png"}},
-	   {"id":"ndi_source","name":"Plug","uuid":"u-plug","settings":{}},
-	   {"id":"wasapi_output_capture","name":"Desktop Audio","uuid":"u-da","volume":0.5,"muted":false,"settings":{"device_id":"default"}},
-	   {"id":"wasapi_input_capture","name":"Mic/Aux","uuid":"u-mic","volume":1.0,"muted":true,"settings":{"device_id":"gone"}}
-	  ]})";
+	   {"id":"ndi_source","name":"Plug","uuid":"u-plug","settings":{}}
+	  ],
+	  "DesktopAudioDevice1":{"id":"wasapi_output_capture","name":"Desktop Audio","uuid":"u-da","volume":0.5,"muted":false,"settings":{"device_id":"default"}},
+	  "AuxAudioDevice1":{"id":"wasapi_input_capture","name":"Mic/Aux","uuid":"u-mic","volume":1.0,"muted":true,"settings":{"device_id":"gone"}},
+	  "AuxAudioDevice3":{"id":"wasapi_input_capture","name":"Mic 3","uuid":"u-mic3","volume":1.0,"muted":false,"settings":{"device_id":"default"},
+	      "filters":[{"id":"gain_filter","name":"Gain","enabled":true,"settings":{"db":3}}]}})";
 	OBSDataAutoRelease doc = obs_data_create_from_json(json);
 	Result r;
 	GlobalAudio g;
@@ -1745,7 +1757,13 @@ int self_test()
 		      all.find("overlay.example/widget?theme=dark&lang=ko") != std::string::npos,
 	      "user:password@ and token parameter removed from the URL, other parameters kept");
 	check(all.find("vst_filter") != std::string::npos && all.find("unknown.dll") == std::string::npos, "VST DLL path not taken from a file");
-	check(g.has_desktop && g.has_mic && g.mic_muted && g.mic_device == "default" && std::fabs(g.desktop_db + 6.02) < 0.1,
+	const GlobalAudio::Channel *desk = g.find("desktop"), *mic = g.find("mic"), *mic3 = g.find("mic3");
+	const auto filters_of = [](const GlobalAudio::Channel &c) {
+		OBSDataArrayAutoRelease f = obs_data_get_array(c.holder, "filters");
+		return obs_data_array_count(f);
+	};
+	check(desk && mic && mic3 && g.channels.size() == 3 && mic->muted && mic->device == "default" && std::fabs(desk->db + 6.02) < 0.1 &&
+		      filters_of(*mic3) == 1,
 	      "global audio devices (missing device falls back to default), volume in dB");
 	bool missing_noted = false, plugin_noted = false, script_noted = false, shared_ok = false;
 	for (const auto &e : r.report.entries) {
