@@ -245,7 +245,7 @@
   align-items: center;
   justify-content: center;
   background: var(--color-overlay);
-  z-index: 10;
+  z-index: 18; /* above the side panels (properties, co-broadcast: 15) */
 }
 .ui-dialog {
   display: flex;

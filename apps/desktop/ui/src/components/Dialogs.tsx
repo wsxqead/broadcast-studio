@@ -68,7 +68,7 @@ export function SettingsDialog({
                 </Select>
               )}
             </Field>
-            <Field label={t('settings.language')}>
+            <Field label={t('settings.language')} hint={t('settings.language.hint')}>
               {(p) => (
                 <Select {...p} value={lang} onChange={(e) => onLang(e.target.value as Lang)}>
                   {LANGUAGES.map((l) => (

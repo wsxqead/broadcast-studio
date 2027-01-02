@@ -1342,12 +1342,27 @@ bool EngineController::handle(const protocol::Request &req, OBSDataAutoRelease &
 		// Outputs the profile includes in "start all" and that can start (have a key).
 		result = obs_data_create();
 		OBSDataAutoRelease per = obs_data_create();
+		// Included channels that could not start: without their names a press of the button does nothing
+		// that can be seen (a missing key, for one).
+		OBSDataArrayAutoRelease not_started = obs_data_array_create();
+		int included = 0;
 		for (const auto &id : streams_.ids()) {
 			OutputSession *s = streams_.session(id);
-			const bool eligible = s && s->destination().enabled && !output_blocked_.count(id) && !color_blocked(s->destination());
-			obs_data_set_bool(per, id.c_str(), eligible && streams_.start(id));
+			const bool enabled = s && s->destination().enabled;
+			const bool idle = s && (s->state() == SessionState::Idle || s->state() == SessionState::Failed);
+			const bool eligible = enabled && !output_blocked_.count(id) && !color_blocked(s->destination());
+			const bool started = eligible && streams_.start(id);
+			obs_data_set_bool(per, id.c_str(), started);
+			included += enabled ? 1 : 0;
+			if (enabled && idle && !started) {
+				OBSDataAutoRelease n = obs_data_create();
+				obs_data_set_string(n, "name", s->destination().name.c_str());
+				obs_data_array_push_back(not_started, n);
+			}
 		}
 		obs_data_set_obj(result, "requested", per);
+		obs_data_set_array(result, "notStarted", not_started);
+		obs_data_set_bool(result, "noneIncluded", !streams_.ids().empty() && included == 0);
 		emit_state_changes();
 		return true;
 	}

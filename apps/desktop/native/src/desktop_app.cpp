@@ -1573,21 +1573,20 @@ void DesktopApp::tray_action(const char *action)
 
 void DesktopApp::tray_menu()
 {
-	const bool ko = !config_ || config_->app_text("language") != "en";
+	const std::string lang = config_ ? config_->app_text("language") : std::string();
+	const auto text = [&lang](const char *key) { return widen(host_text::get(lang, key)); };
 	const bool ready = engine_ && engine_->ready();
 	const bool streaming = ready && !engine_->active_outputs().empty();
 	const bool recording = ready && engine_->recording_only();
 	const bool visible = IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
 	enum : UINT { kShow = 1, kStream, kRecord, kQuit };
 	const UINT picked = tray_.menu({
-		{kShow, visible ? (ko ? L"\uCC3D \uC228\uAE30\uAE30" : L"Hide window") : (ko ? L"\uCC3D \uC5F4\uAE30" : L"Show window")},
+		{kShow, text(visible ? "tray.hide" : "tray.show")},
 		{0, L""},
-		{kStream,
-		 streaming ? (ko ? L"\uC1A1\uCD9C \uC911\uC9C0" : L"Stop streaming") : (ko ? L"\uC1A1\uCD9C \uC2DC\uC791" : L"Start streaming"), ready},
-		{kRecord,
-		 recording ? (ko ? L"\uB179\uD654 \uC911\uC9C0" : L"Stop recording") : (ko ? L"\uB179\uD654 \uC2DC\uC791" : L"Start recording"), ready},
+		{kStream, text(streaming ? "tray.stopStream" : "tray.startStream"), ready},
+		{kRecord, text(recording ? "tray.stopRecord" : "tray.startRecord"), ready},
 		{0, L""},
-		{kQuit, ko ? L"\uC885\uB8CC" : L"Quit"},
+		{kQuit, text("tray.quit")},
 	});
 	if (picked == kShow)
 		show_main_window(!visible);

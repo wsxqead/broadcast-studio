@@ -407,7 +407,7 @@
     },
     "output.startAll": {
       "params": {},
-      "result": "{requested:{<outputId>:bool}}",
+      "result": "{requested:{<outputId>:bool}, notStarted:[{name}], noneIncluded:bool}",
       "notes": "engine_controller.cpp:932"
     },
     "output.stopAll": {

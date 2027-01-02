@@ -141,6 +141,7 @@ try {
     }
     return false;
   };
+  await app.evaluate(`localStorage.setItem('feature.accountLink', 'on')`); // account screens are hidden in the release build
   const docks = async () => (await app.req('dock.list')).docks;
   await app.req('config.update', { kind: 'streamPreset', id: preset.id, data: { service: { ...preset.service, adapter: 'youtube' } } });
   await app.evaluate(`(async () => { for (const b of document.querySelectorAll('.topbar button')) { b.click(); await new Promise((r) => setTimeout(r, 150));

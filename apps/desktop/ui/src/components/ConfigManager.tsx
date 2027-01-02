@@ -26,6 +26,7 @@ import { Tabs } from './ui/Tabs';
 import { ServicePicker } from './ServicePicker';
 import { FlextvAccount } from './FlextvAccount';
 import { LinkedAccount } from './LinkedAccount';
+import { accountLinkEnabled } from '../app/releaseScope';
 import { YouTubeAccount } from './YouTubeAccount';
 import { AutomationFields, RecordingFields, RecordingFolderField } from './RecordingSettings';
 import { AudioPresetFields } from './AudioDeviceSettings';
@@ -290,13 +291,13 @@ export function ConfigManager({
               onApply={(n) => set({ ...doc, video: { ...s.video, bitrateKbps: n.videoKbps, keyintSec: n.keyintSec }, audio: { ...s.audio, bitrateKbps: n.audioKbps } })}
             />
           </Field>
-          {s.service.adapter === 'youtube' && (
+          {accountLinkEnabled() && s.service.adapter === 'youtube' && (
             <YouTubeAccount presetId={current.id} onServer={(server) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, server } } })} />
           )}
-          {(s.service.adapter === 'chzzk' || s.service.adapter === 'soop') && (
+          {accountLinkEnabled() && (s.service.adapter === 'chzzk' || s.service.adapter === 'soop') && (
             <LinkedAccount key={s.service.adapter} platform={s.service.adapter} presetId={current.id} onServer={(server) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, server } } })} />
           )}
-          {s.service.adapter === 'flextv' && (
+          {accountLinkEnabled() && s.service.adapter === 'flextv' && (
             <FlextvAccount presetId={current.id} onServer={(server) => set({ ...doc, service: { ...s.service, settings: { ...s.service.settings, server } } })} />
           )}
           <Field label={t('cfg.key')} hint={hasKey(current.id) ? t('cfg.keyStored') : t('cfg.keyMissing')}>

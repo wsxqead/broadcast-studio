@@ -1757,7 +1757,7 @@ textarea.ui-input {
 /* Long transition names (other languages) narrow the list instead of pushing the duration to a new line. */
 .transition-bar select {
   flex: 1 1 0;
-  min-width: 6em;
+  min-width: 9em; /* the transition's name stays readable; the duration wraps below */
   max-width: max-content;
 }
 .transition-bar__ms {

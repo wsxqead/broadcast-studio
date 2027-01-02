@@ -112,9 +112,10 @@ def build_fake_obs():
         ]}
     write(os.path.join(sc, "Show.json"), json.dumps(show, ensure_ascii=False))
     full = {"name": "Full", "current_scene": "S", "sources": [
-        scene("S", "f-s", [item("bg", "f-bg")]), src("color_source_v3", "bg", "f-bg", {"color": 4278255360, "width": 1920, "height": 1080}),
-        src("wasapi_output_capture", "Desktop Audio", "f-da", {"device_id": "default"}, volume=0.5),
-        src("wasapi_input_capture", "Mic/Aux", "f-mic", {"device_id": "default"}, muted=True)]}
+        scene("S", "f-s", [item("bg", "f-bg")]), src("color_source_v3", "bg", "f-bg", {"color": 4278255360, "width": 1920, "height": 1080})],
+        # OBS saves its global devices beside "sources", not inside it.
+        "DesktopAudioDevice1": src("wasapi_output_capture", "Desktop Audio", "f-da", {"device_id": "default"}, volume=0.5),
+        "AuxAudioDevice1": src("wasapi_input_capture", "Mic/Aux", "f-mic", {"device_id": "default"}, muted=True)}
     write(os.path.join(sc, "Full.json"), json.dumps(full))
     cap = {"name": "Capture", "current_scene": "C", "sources": [
         scene("C", "c-s", [item("screen", "c-1"), item("win", "c-2"), item("cam", "c-3")]),

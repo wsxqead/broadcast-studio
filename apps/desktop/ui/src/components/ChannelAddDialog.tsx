@@ -1,3 +1,4 @@
+import { accountLinkEnabled } from '../app/releaseScope';
 import { useMemo, useState } from 'react';
 import { freeChannelName } from '../app/channelDefaults';
 import { useApp } from '../app/context';
@@ -147,7 +148,7 @@ export function ChannelAddDialog({ onClose, defaults }: { onClose: () => void; d
             <PlatformMark adapter={platform.id} size="sm" /> <strong>{platformText(t, 'name', platform.id, platform.name)}</strong> · {platform.verified ? t('platform.verified', { d: platform.checked }) : t('platform.unverified')}
             <div className="muted">{platformText(t, 'note', platform.id, platform.note)}</div>
             {platform.source && <div className="mono muted">{platform.source}</div>}
-            <div className="muted">{t(`p13.add.account.${platform.account}` as MessageKey)}</div>
+            <div className="muted">{t(`p13.add.account.${platform.account === 'needs-app' && !accountLinkEnabled() ? 'none' : platform.account}` as MessageKey)}</div>
           </div>
           <label className="cfg-field">
             <span className="cfg-field__label small muted">{t('p13.add.name')}</span>

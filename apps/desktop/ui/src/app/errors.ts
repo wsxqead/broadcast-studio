@@ -10,7 +10,8 @@ export function describeError(lang: Lang, e: unknown): string {
   if (!(e instanceof BridgeError)) return String(e);
   const bar = e.message.indexOf('|');
   if (bar > 0) {
-    const key = `reason.${e.message.slice(0, bar)}` as MessageKey;
+    // A refused server address gets its own sentence: the field name alone tells a user nothing.
+    const key = (e.message === 'invalid|server' ? 'reason.invalid_server' : `reason.${e.message.slice(0, bar)}`) as MessageKey;
     const text = translate(lang, key, { d: e.message.slice(bar + 1) });
     if (text !== key) return text;
   }

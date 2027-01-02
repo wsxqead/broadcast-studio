@@ -337,7 +337,12 @@ export function App() {
   const run = useCallback(
     async (cmd: Command, params: Record<string, unknown> = {}) => {
       try {
-        await bridge.request(cmd, params);
+        const res = await bridge.request<{ notStarted?: { name: string }[]; noneIncluded?: boolean }>(cmd, params);
+        if (cmd === 'output.startAll') {
+          const names = res?.notStarted?.map((n) => n.name).join(', ');
+          if (names) dispatch({ type: 'notice', level: 'error', text: translate(lang, 'notice.notStarted', { names }), at: Date.now() });
+          else if (res?.noneIncluded) dispatch({ type: 'notice', level: 'error', text: translate(lang, 'notice.noneIncluded'), at: Date.now() });
+        }
         return true;
       } catch (e) {
         const msg = describeError(lang, e);

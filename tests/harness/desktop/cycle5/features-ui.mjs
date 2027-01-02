@@ -59,6 +59,7 @@ try {
   const service = await app.evaluate(`[...${q('[data-testid=service-select]')}.options].map((o) => o.value).find((v) => v === 'Twitch')`);
   await choose('[data-testid=service-select]', service);
   check('the chosen service shows its limits', await until(async () => (await text('[data-testid=service-limits]')).includes('6000')), await text('[data-testid=service-limits]'));
+  await app.evaluate(`localStorage.setItem('feature.accountLink', 'on')`); // account screens are hidden in the release build
   const youtube = await app.evaluate(`(() => { const s = [...document.querySelectorAll('[data-testid=config-manager] select')].find((x) => [...x.options].some((o) => o.value === 'youtube')); if (!s) return false;
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'youtube'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   if (!youtube) await app.evaluate(`[...document.querySelectorAll('[data-testid=config-manager] button')].find((b) => b.textContent.includes('YouTube'))?.click()`);
